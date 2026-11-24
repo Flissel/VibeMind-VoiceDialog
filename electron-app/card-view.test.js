@@ -547,6 +547,38 @@ test('eine Dokument-Karte heisst nach ihrer Art und sagt, aus wie vielen Karten 
     assert.equal(cv.cardShort({ ...doc, metadata: { art: 'zusammenfassung' } }).quelle, null);
 });
 
+// Lauf 28: the card of a white paper said "30 Abschnitte · aus 41 Karten" (every heading), the chat
+// "3 Abschnitte" (the chapters). Built in the shape idea_document sends (node_added: type "dokument",
+// content.title/text, metadata art and quellen); the words are invented.
+const WHITE_PAPER = [
+    '# White Paper: Beispielbubble', '', '*Erstellt aus der Bubble „Beispielbubble“.*', '',
+    '## Inhalt', '', '- [Einleitung](#einleitung)', '- [Kapitel Eins](#kapitel-eins)', '',
+    '## Einleitung', '', 'Worum es geht.', '',
+    '## Kapitel Eins', '', '### Teil A', 'Text.', '### Teil B', 'Text.', '### Teil C', 'Text.', '',
+    '## Kapitel Zwei', '', '### Teil D', 'Text.', '### Teil E', 'Text.', '',
+    '## Kapitel Drei', '', '### Teil F', 'Text.', '',
+    '## Anhang', '', '### Karten ohne Inhalt', '- Karte 7', '',
+].join('\n');
+
+test('a document card counts its chapters as the chat does: "3 Kapitel · aus 41 Karten"', () => {
+    const quellen = Array.from({ length: 41 }, (_, i) => '00000000-0000-4000-8000-' + String(i).padStart(12, '0'));
+    const sent = { node: { id: '00000000-0000-4000-8000-0000000000d0', type: 'dokument', position: { x: 100, y: -300 },
+        content: { title: 'White Paper: Beispielbubble', text: WHITE_PAPER }, metadata: { art: 'white_paper', quellen } } };
+    const short = cv.cardShort(sent.node);
+    assert.equal(short.art, 'White Paper');
+    assert.equal(short.umfang, '3 Kapitel', 'only the ## chapters, without Inhalt, Einleitung and Anhang');
+    assert.equal(short.quelle, 'aus 41 Karten');
+    assert.equal(cv.cardRead(sent.node, [], new Map()).umfang, '3 Kapitel', 'the same in the reader');
+
+    // the frame in other words, and the cards when the app does not know them
+    const framed = WHITE_PAPER.replace('## Anhang', '## Quellen\n\n- x\n\n## Karten ohne Inhalt\n\n- y\n\n## Inhaltsverzeichnis:');
+    const bare = cv.cardShort({ ...sent.node, content: { title: 'White Paper', text: framed }, metadata: { art: 'white_paper' } });
+    assert.equal(bare.umfang, '3 Kapitel');
+    assert.equal(bare.quelle, null, 'no number of cards the app does not know');
+    // a note keeps counting its headings as before
+    assert.equal(cv.cardShort({ id: 'n1', title: 'Notiz', content: '## A\nx\n## B\ny\n### C\nz' }).umfang, '3 Abschnitte');
+});
+
 // Gruppieren nach Thema legt Ueberschrift-Karten an (metadata.gruppen_kopf), je eine ueber ihrer Spalte.
 test('Gruppieren: die Ueberschrift-Karte steht als Kopf ueber den Karten ihrer Spalte, nicht als Karte', () => {
     const karte = (id, title, x, y, kopf = false) => ({ id, title, content: kopf ? '' : 'Text ' + title, node_type: 'note',

@@ -340,8 +340,31 @@
                 if (found.length) return [fmt, found, beforeSaid, false];
             }
         }
+        if (row.node_type === 'dokument') {
+            const n = chaptersOf(cardText(row));
+            return [fmt, sections, n ? `${n} Kapitel` : null, true];
+        }
         const headings = sections.filter(([head]) => head).length;
         return [fmt, sections, headings > 1 ? `${headings} Abschnitte` : null, true];
+    }
+
+    // The frame of a document, not its chapters (idea_document writes them as ## headings too).
+    const NOT_CHAPTERS = new Set(['inhalt', 'inhaltsverzeichnis', 'einleitung', 'anhang', 'karten ohne inhalt', 'quellen']);
+
+    /**
+     * The chapters of a document card: its ## headings without the frame (Inhalt, Einleitung, Anhang,
+     * Karten ohne Inhalt, Quellen). Lauf 28: the card said "30 Abschnitte" (every heading), the chat
+     * "3 Abschnitte" (the chapters); one way of counting now.
+     */
+    function chaptersOf(text) {
+        let n = 0;
+        for (const raw of String(text || '').split(/\r\n|\r|\n/)) {
+            const heading = headingOf(raw.trim());
+            if (!heading || heading.level !== 2) continue;
+            const name = String(plain(heading.text) || '').toLowerCase().replace(/[:.]+$/, '').trim();
+            if (name && !NOT_CHAPTERS.has(name)) n += 1;
+        }
+        return n;
     }
 
     /** The text of a card: the text of its format if it says more than the title, else the stored text. */
