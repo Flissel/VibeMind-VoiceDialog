@@ -754,7 +754,7 @@ class MultiverseApp {
     }
 
     // ========================================================================
-    // ROARBOOT SPACE (Rowing Boat)
+    // ROARBOOT SPACE (business data: a data vault)
     // ========================================================================
 
     createRoarbootSpace() {
@@ -763,67 +763,18 @@ class MultiverseApp {
 
         const boatColor = 0x22ccaa;
 
-        // --- Hull (elongated half-ellipsoid) ---
-        const hullGeom = new THREE.SphereGeometry(1.2, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-        const hullMat = new THREE.MeshPhongMaterial({
-            color: boatColor,
-            transparent: true,
-            opacity: 0.7,
-            emissive: boatColor,
-            emissiveIntensity: 0.3,
-            side: THREE.DoubleSide,
-        });
-        const hull = new THREE.Mesh(hullGeom, hullMat);
-        hull.scale.set(1, 0.4, 2.2);
-        hull.rotation.x = Math.PI;
-        hull.position.y = 0.1;
-        hull.userData = { type: 'rowboat', title: 'Rowboat' };
-        spaceGroup.add(hull);
-        this.spaces.roarboot.objects.push(hull);
-        this.spaces.roarboot.boat = hull;
-
-        // --- Mast ---
-        const mastGeom = new THREE.CylinderGeometry(0.03, 0.03, 2.0, 8);
-        const mastMat = new THREE.MeshBasicMaterial({
-            color: 0xffffff, transparent: true, opacity: 0.6,
-        });
-        const mast = new THREE.Mesh(mastGeom, mastMat);
-        mast.position.set(0, 1.0, -0.3);
-        spaceGroup.add(mast);
-
-        // --- Sail (triangle) ---
-        const sailShape = new THREE.Shape();
-        sailShape.moveTo(0, 0);
-        sailShape.lineTo(0.8, 0.6);
-        sailShape.lineTo(0, 1.6);
-        sailShape.lineTo(0, 0);
-        const sailGeom = new THREE.ShapeGeometry(sailShape);
-        const sailMat = new THREE.MeshBasicMaterial({
-            color: 0x44ffcc, transparent: true, opacity: 0.35, side: THREE.DoubleSide,
-        });
-        const sail = new THREE.Mesh(sailGeom, sailMat);
-        sail.position.set(0.02, 0.2, -0.3);
-        sail.rotation.y = Math.PI / 2;
-        spaceGroup.add(sail);
-        this.spaces.roarboot.sail = sail;
-
-        // --- Water ripple ring ---
-        const rippleGeom = new THREE.RingGeometry(1.8, 2.6, 32);
-        const rippleMat = new THREE.MeshBasicMaterial({
-            color: boatColor, transparent: true, opacity: 0.15, side: THREE.DoubleSide,
-        });
-        const ripple = new THREE.Mesh(rippleGeom, rippleMat);
-        ripple.rotation.x = -Math.PI / 2;
-        ripple.position.y = -0.3;
-        spaceGroup.add(ripple);
-        this.spaces.roarboot.ripple = ripple;
-
-        // --- Glow sphere ---
-        const glowGeom = new THREE.IcosahedronGeometry(2.5, 2);
-        const glowMat = new THREE.MeshBasicMaterial({
-            color: boatColor, transparent: true, opacity: 0.08, side: THREE.BackSide,
-        });
-        spaceGroup.add(new THREE.Mesh(glowGeom, glowMat));
+        // The figure: a filing cabinet as a data vault, drawers light up in turn, data cards rise
+        // (renderer/space-figures/datentresor.js, with its halo hull and base ring). It was a boat.
+        const models = window.VibeSpaceModels;
+        const figure = models ? models.buildFigure(THREE, 'datentresor', boatColor) : null;
+        if (figure) {
+            figure.group.name = 'raum-modell-roarboot';
+            spaceGroup.add(figure.group);
+            const cabinet = figure.group.getObjectByName('datentresor-schrank');
+            cabinet.userData = { type: 'rowboat', title: 'Rowboat' };
+            this.spaces.roarboot.objects.push(cabinet);
+            this.spaces.roarboot.model = figure;
+        }
 
         // --- Knowledge particles ---
         const pCount = 200;
@@ -843,16 +794,6 @@ class MultiverseApp {
             blending: THREE.AdditiveBlending,
         });
         spaceGroup.add(new THREE.Points(pGeom, pMat));
-
-        // --- Base marker ring ---
-        const baseGeom = new THREE.RingGeometry(3, 3.4, 32);
-        const baseMat = new THREE.MeshBasicMaterial({
-            color: boatColor, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
-        });
-        const base = new THREE.Mesh(baseGeom, baseMat);
-        base.rotation.x = -Math.PI / 2;
-        base.position.y = -2;
-        spaceGroup.add(base);
 
         this.scene.add(spaceGroup);
         this.spaces.roarboot.group = spaceGroup;
@@ -3144,19 +3085,8 @@ class MultiverseApp {
             });
         }
 
-        // Animate Roarboot Space (gentle bobbing + ripple pulse)
-        if (this.spaces.roarboot.boat) {
-            this.spaces.roarboot.boat.position.y = 0.1 + Math.sin(elapsed * 0.8) * 0.15;
-            this.spaces.roarboot.boat.rotation.z = Math.sin(elapsed * 0.5) * 0.05;
-        }
-        if (this.spaces.roarboot.sail) {
-            this.spaces.roarboot.sail.material.opacity = 0.25 + Math.sin(elapsed * 1.2) * 0.1;
-        }
-        if (this.spaces.roarboot.ripple) {
-            const s = 1 + Math.sin(elapsed * 0.6) * 0.1;
-            this.spaces.roarboot.ripple.scale.set(s, s, 1);
-            this.spaces.roarboot.ripple.material.opacity = 0.1 + Math.sin(elapsed * 0.6) * 0.05;
-        }
+        // Animate Roarboot Space (the data vault: drawers in turn, data cards rising)
+        if (this.spaces.roarboot.model) this.spaces.roarboot.model.tick(elapsed);
 
         // Animate MiroFish (fish swarm orbiting + rising bubbles)
         if (this.spaces.mirofish.fish) {

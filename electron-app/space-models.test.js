@@ -20,19 +20,18 @@ const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8
  * different times must give two different readings.
  */
 const EXPECT = {
-    disco: {
+    geldregen: {
         space: 'sales',
-        parts: ['disco-kugel', 'disco-strahlen', 'disco-tanzflaeche', 'disco-lichtflecken'],
-        triangles: [1500, 1700],
-        state: (g) => [g.getObjectByName('disco-kugel').rotation.y, g.getObjectByName('disco-strahlen').rotation.y,
-            ...g.getObjectByName('disco-tanzflaeche').children.map((s) => s.material.emissiveIntensity)],
+        parts: ['geldregen-wolke', 'geldregen-muenzen', 'geldregen-scheine', 'geldregen-stapel'],
+        triangles: [3000, 3300],
+        state: (g) => [...g.getObjectByName('geldregen-muenzen').instanceMatrix.array.slice(12, 15),
+            ...g.getObjectByName('geldregen-scheine').instanceMatrix.array.slice(12, 15)],
     },
-    leuchtturm: {
+    pinsel: {
         space: 'marketing',
-        parts: ['leuchtturm-fels', 'leuchtturm-turm', 'leuchtturm-lampe', 'leuchtturm-strahl', 'leuchtturm-wellen'],
-        triangles: [1600, 1800],
-        state: (g) => [g.getObjectByName('leuchtturm-strahl').rotation.y, g.getObjectByName('leuchtturm-lampe').material.emissiveIntensity,
-            ...g.getObjectByName('leuchtturm-wellen').instanceMatrix.array.slice(0, 1)],
+        parts: ['pinsel-leinwand', 'pinsel-strich', 'pinsel-kleckse', 'pinsel-pinsel'],
+        triangles: [1750, 1950],
+        state: (g) => [...g.getObjectByName('pinsel-pinsel').position.toArray(), g.getObjectByName('pinsel-strich').geometry.drawRange.count],
     },
     buch: {
         space: 'learning',
@@ -191,4 +190,39 @@ test('figures stay plain geometry: no chance, no lights, no loaded files; each r
     for (const name of fs.readdirSync(dir).map((f) => f.replace(/\.js$/, ''))) {
         assert.match(read('renderer', 'space-figures', `${name}.js`), new RegExp(`\\.VibeSpaceFigures \\|\\| \\{\\}\\)\\.${name} = ${name};`), name);
     }
+});
+
+// 24.11.: Rowboat is no sailing ship any more but business data: a data vault. Rowboat is a space of
+// the scene itself (multiverse.js), so it builds its figure there, by name.
+test('Rowboat: the data vault, its drawers light up in turn and data cards rise; cheap and tidy', () => {
+    const { buildFigure } = require('./renderer/space-models');
+    const model = buildFigure(THREE, 'datentresor', 0x22ccaa);
+    for (const part of ['datentresor-schrank', 'datentresor-schubladen', 'datentresor-daten']) assert.ok(model.group.getObjectByName(part), part);
+    const glow = (t) => { model.tick(t); return model.group.getObjectByName('datentresor-schubladen').children.map((d) => d.position.z); };
+    const first = glow(1.1);
+    const later = glow(1.1 + 2.2);
+    assert.ok(first[0] > first[1], 'the first drawer is out first');
+    assert.ok(later[1] > later[0], 'then the next one');
+    polishObject(THREE, model.group, null);
+    const count = triangles(model.group);
+    assert.ok(count >= 600 && count <= 800, `triangles ${count}`);
+    let drawCalls = 0;
+    model.group.traverse((o) => { if (o.isMesh) drawCalls++; if (o.isLight) assert.fail('no light of its own'); });
+    assert.ok(drawCalls <= 18, `draw calls ${drawCalls}`);
+    const scene = new THREE.Scene();
+    scene.add(model.group);
+    model.dispose();
+    assert.equal(scene.children.length, 0);
+});
+
+test('the scene builds the data vault for Rowboat instead of the boat, and moves it', () => {
+    const scene = read('renderer', 'multiverse.js');
+    const rowboat = scene.slice(scene.indexOf('createRoarbootSpace() {'), scene.indexOf('this.spaces.roarboot.group = spaceGroup;'));
+    assert.match(rowboat, /models.buildFigure(THREE, 'datentresor', boatColor)/);
+    assert.match(rowboat, /cabinet.userData = { type: 'rowboat', title: 'Rowboat' };/, 'still the click target of Rowboat');
+    assert.doesNotMatch(rowboat, /sail|ShapeGeometry|mast/i, 'no ship left');
+    assert.match(scene, /if (this.spaces.roarboot.model) this.spaces.roarboot.model.tick(elapsed);/);
+    const page = read('renderer', 'index.html');
+    assert.ok(page.indexOf('src="space-figures/datentresor.js"') > 0);
+    assert.ok(page.indexOf('src="space-figures/datentresor.js"') < page.indexOf('src="space-models.js"'));
 });

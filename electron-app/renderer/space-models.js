@@ -15,7 +15,7 @@
     'use strict';
 
     /** Space -> figure. A figure is the file renderer/space-figures/<name>.js. */
-    const FIGURES = { sales: 'disco', marketing: 'leuchtturm', learning: 'buch', events: 'buehne', orders: 'klemmbrett' };
+    const FIGURES = { sales: 'geldregen', marketing: 'pinsel', learning: 'buch', events: 'buehne', orders: 'klemmbrett' };
 
     const COLORS = {
         CYAN: 0x4fc3f7, PINK: 0xff7eb6, VIOLET: 0x8866ff, ORANGE: 0xff9f43, GOLD: 0xffc857, GREEN: 0x9ccc65,
@@ -85,17 +85,28 @@
         return (root.VibeSpaceFigures || {})[name] || null;
     }
 
+    /**
+     * A figure by its name, in a colour, at the origin: { group, tick(t), dispose() } or null. The
+     * spaces of the scene itself use it too (Rowboat: datentresor, see multiverse.js).
+     */
+    function buildFigure(THREE, name, color) {
+        const make = name ? figure(name) : null;
+        if (!make) return null;
+        const { group, tick } = make(THREE, color, kit);
+        group.userData = { type: 'space-model', figure: name };
+        tick(0);
+        return { group, tick, dispose: () => disposeGroup(group) };
+    }
+
     /** The figure of a space, placed at the space, or null when it has none (it keeps its gate). */
     function build(THREE, space) {
         const name = space ? FIGURES[space.id] : null;
-        const make = name ? figure(name) : null;
-        if (!make) return null;
-        const { group, tick } = make(THREE, space.color, kit);
-        group.name = `raum-modell-${space.id}`;
-        group.position.set(space.position[0], space.position[1], space.position[2]);
-        group.userData = { type: 'space-model', space: space.id, figure: name };
-        tick(0);
-        return { group, tick, dispose: () => disposeGroup(group) };
+        const model = name ? buildFigure(THREE, name, space.color) : null;
+        if (!model) return null;
+        model.group.name = `raum-modell-${space.id}`;
+        model.group.position.set(space.position[0], space.position[1], space.position[2]);
+        model.group.userData = { type: 'space-model', space: space.id, figure: name };
+        return model;
     }
 
     /** Triangles drawn per frame, instances counted, hidden parts not. */
@@ -110,7 +121,7 @@
         return Math.round(total);
     }
 
-    const api = { build, triangles, FIGURES, kit };
+    const api = { build, buildFigure, triangles, FIGURES, kit };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.VibeSpaceModels = api;
 })(typeof window !== 'undefined' ? window : globalThis);
