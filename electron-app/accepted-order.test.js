@@ -457,6 +457,61 @@ test('no end for 3 minutes: the same line says "noch in Arbeit", then its end re
     assert.deepEqual(w.chatLog(), ['Was hältst du von Karte 1?', '✕ Das Modell hat nicht geantwortet.']);
 });
 
+// Lauf 28: in an order chain /stand laeuft names the step (meldung) and the order running now
+// (laufender_auftrag); auftrag_id stays the first. The line said "noch in Arbeit, Nr. <first>" throughout.
+test('an order chain: the line says where it stands, and "noch in Arbeit" names the order running now', async () => {
+    const NEXT = '0000beef-0000-4000-8000-0000000000bb';
+    const stands = [{ stand: 'laeuft', meldung: 'Dokument: Abschnitt 1 von 3 läuft.', laufender_auftrag: ORDER },
+        { stand: 'laeuft', meldung: 'Dokument: Abschnitt 2 von 3 läuft.', laufender_auftrag: NEXT }];
+    for (let i = 0; i < 40; i += 1) stands.push({ stand: 'laeuft', meldung: 'Dokument: Abschnitt 2 von 3 läuft.', laufender_auftrag: NEXT });
+    const { w, asked } = await acceptedWithStand(stands);
+    w.advance(5000); await tick();
+    assert.equal(w.line(), '● Ideas: Dokument: Abschnitt 1 von 3 läuft.');
+    w.advance(5000); await tick();
+    assert.equal(w.line(), '● Ideas: Dokument: Abschnitt 2 von 3 läuft.');
+    assert.ok(asked.every((id) => id === ORDER), 'the line asks for the first order, as the Brain wants');
+    // a new step is a report: "noch in Arbeit" waits 3 minutes from the step, not from the start
+    for (let i = 0; i < 34; i += 1) { w.advance(5000); await tick(); }
+    assert.equal(w.line(), '● Ideas: Dokument: Abschnitt 2 von 3 läuft.', '2 min 50 s after the step');
+    for (let i = 0; i < 2; i += 1) { w.advance(5000); await tick(); }
+    assert.equal(w.line(), 'Ideas: noch in Arbeit, Nr. 0000beef');
+    assert.deepEqual(w.chatLog(), ['Was hältst du von Karte 1?', '● noch in Arbeit, Nr. 0000beef — das Ergebnis erscheint, sobald es da ist.']);
+});
+
+test('without meldung and laufender_auftrag the line stays as before', async () => {
+    const { w } = await acceptedWithStand([{ stand: 'laeuft' }, { stand: 'laeuft', meldung: '' }]);
+    w.advance(5000); await tick();
+    w.advance(5000); await tick();
+    assert.equal(w.line(), '● Ideas: arbeitet … (Auftrag angenommen)');
+});
+
+test('the main process lets laufender_auftrag through only while it runs, and only as an order id', () => {
+    const { standOf } = require('./task-navigation');
+    assert.equal(standOf({ stand: 'laeuft', laufender_auftrag: '0000beef-0000-4000-8000-0000000000bb' }).laufender_auftrag, '0000beef-0000-4000-8000-0000000000bb');
+    assert.equal('laufender_auftrag' in standOf({ stand: 'laeuft', laufender_auftrag: '../x y' }), false);
+    assert.equal('laufender_auftrag' in standOf({ stand: 'fertig', laufender_auftrag: '0000beef' }), false);
+});
+
+// Lauf 28: the end of an order chain leads to its document card and rings it, with the real follower.
+test('an order chain ends at /stand fertig: the document card gets the ring for a while', async () => {
+    const DOC = '00000000-0000-4000-8000-0000000000d0';
+    const ring = new Set();
+    const docCard = { classList: { add: (c) => ring.add(c), remove: (c) => ring.delete(c) }, scrollIntoView() {} };
+    const { w } = await acceptedWithStand([{ stand: 'laeuft', meldung: 'Dokument: Abschnitt 3 von 3 läuft.', laufender_auftrag: ORDER },
+        { stand: 'fertig', meldung: 'Das Dokument steht als Karte in der Bubble.', dauer_s: 450, ziel: { space: 'ideas', bubble_id: BUBBLE, node_id: DOC } }]);
+    const RT = require('./renderer/result-target');
+    w.window.VibeResultTarget = RT;
+    w.window.document.querySelector = (sel) => (sel === `[data-card-id="${DOC}"]` ? docCard : null);
+    w.advance(5000); await tick();
+    assert.equal(ring.has(RT.MARK), false);
+    w.advance(5000); await tick();
+    assert.equal(ring.has(RT.MARK), true, 'the person sits in the bubble of the document: its card is ringed');
+    for (let t = 0; t < RT.MARK_MS - RT.STEP_MS; t += RT.STEP_MS) w.advance(RT.STEP_MS);
+    assert.equal(ring.has(RT.MARK), true, 'still there shortly before the end');
+    w.advance(RT.STEP_MS);
+    assert.equal(ring.has(RT.MARK), false, 'the ring goes after a while');
+});
+
 // cc/ideen-paket-3: zwei neue Staende an /stand; ein unbekannter mit Satz endet ruhig.
 test('/stand uebernommen ends with ✓ and the message, no buttons; ungeprueft calm with ℹ; unknown with a sentence ends calmly', async () => {
     const { standOf } = require('./task-navigation');

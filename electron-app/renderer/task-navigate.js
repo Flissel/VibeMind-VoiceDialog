@@ -81,10 +81,18 @@
         const arrow = away ? ' →' : '';
         // The Brain took the order, a model works on it; the result comes later at the card. Never "fehlgeschlagen".
         // Past ACCEPTED_STALE_MS without an end the line stops pretending to work and says so plainly.
+        // In a chain the number of the order running now (/stand laufender_auftrag), else the first.
+        const running = message.running_order ? [message.running_order] : message.orders;
         if (state === 'accepted' && message.stale) {
-            const nr = orderNumber(message.orders);
+            const nr = orderNumber(running);
             return { state: 'stale', text: `${label}: noch in Arbeit${nr ? ', Nr. ' + nr : ''}${arrow}`,
                 title: 'Kein Abschluss gemeldet. Das Ergebnis erscheint an der Karte, sobald es da ist.' };
+        }
+        // Where the order stands, in the Brain's sentence (/stand laeuft meldung)
+        if (state === 'accepted' && message.meldung) {
+            const nr = orderNumber(running);
+            return { state: 'accepted', text: `● ${label}: ${shorten(message.meldung)}${arrow}`,
+                title: nr ? 'Auftrag Nr. ' + nr : '' };
         }
         if (state === 'accepted' || (state === 'running' && message.accepted)) {
             return { state: 'accepted', text: `● ${label}: ${ACCEPTED_TEXT.slice(2)}${arrow}`, title: message.step || '' };
@@ -566,6 +574,36 @@
             }, RUN_AFTER_ANSWER_MS);
         }
 
+        /** No end reported for a while: "noch in Arbeit, Nr. …", not an endless "arbeitet". */
+        function armStale() {
+            root.clearTimeout(staleTimer);
+            staleTimer = root.setTimeout(() => {
+                if (current && current.state === 'accepted') {
+                    current = { ...current, stale: true };
+                    root.dispatchEvent(new root.CustomEvent('vibemind:task-status', { detail: current }));
+                    render();
+                }
+            }, ACCEPTED_STALE_MS);
+        }
+
+        /**
+         * An order still running names where it stands (/stand laeuft with meldung, e.g. "White Paper:
+         * Abschnitt 2 von 3 läuft.") and, in a chain, the order running now (laufender_auftrag). The line
+         * says it; a new step is a report, so "noch in Arbeit" waits again. Lauf 28: the line said
+         * "noch in Arbeit, Nr. <first order>" for the whole chain.
+         */
+        function progress(stand, id) {
+            if (!current || current.state !== 'accepted' || firstOrder() !== id) return;
+            const said = typeof stand.meldung === 'string' ? stand.meldung.trim() : '';
+            const running = typeof stand.laufender_auftrag === 'string' ? stand.laufender_auftrag.trim() : '';
+            if (!said && !running) return;
+            if ((current.meldung || '') === said && (current.running_order || '') === running) return;
+            current = { ...current, meldung: said, running_order: running, stale: false };
+            armStale();
+            root.dispatchEvent(new root.CustomEvent('vibemind:task-status', { detail: current }));
+            render();
+        }
+
         function startAccepted() {
             const canvas = root.spaceCanvas;
             const nodes = canvas && Array.isArray(canvas.lastNodes) ? canvas.lastNodes : [];
@@ -579,15 +617,7 @@
             acceptedTimer = root.setTimeout(() => {
                 if (current && current.state === 'accepted') { watch = null; clear(); }
             }, ACCEPTED_MAX_MS);
-            // No end reported for a while: "noch in Arbeit, Nr. …", not an endless "arbeitet".
-            root.clearTimeout(staleTimer);
-            staleTimer = root.setTimeout(() => {
-                if (current && current.state === 'accepted') {
-                    current = { ...current, stale: true };
-                    root.dispatchEvent(new root.CustomEvent('vibemind:task-status', { detail: current }));
-                    render();
-                }
-            }, ACCEPTED_STALE_MS);
+            armStale();
             pollStand();
             // Outside Ideas without an order number there is no card and no /stand to watch: the
             // line says plainly where the result comes, instead of "arbeitet …" for minutes.
@@ -652,7 +682,10 @@
             // a state the app does not know, but with a sentence of the Brain: that sentence, calmly, and the end
             const strange = Boolean(stand) && !STAND_ENDS.includes(stand.stand) && !STAND_OPEN.includes(stand.stand)
                 && typeof stand.meldung === 'string' && stand.meldung.trim() !== '';
-            if (!silent && !strange && (!stand || !STAND_ENDS.includes(stand.stand))) return false;
+            if (!silent && !strange && (!stand || !STAND_ENDS.includes(stand.stand))) {
+                if (stand && stand.stand === 'laeuft') progress(stand, id);
+                return false;
+            }
             openOrders.delete(id);
             const mine = Boolean(current) && current.state === 'accepted' && firstOrder() === id;
             if (mine) stopAccepted();
@@ -789,7 +822,7 @@
                 message = { ...message, state: 'accepted', result: '', elapsed_s: null,
                     targets: current.targets, orders: current.orders, plan_id: current.plan_id || message.plan_id,
                     trace_id: current.trace_id || message.trace_id || '',
-                    stale: current.stale };
+                    stale: current.stale, meldung: current.meldung, running_order: current.running_order };
             }
             // The status of the main process does not know the order numbers; the answer to the sentence did.
             if ((message.state === 'accepted' || message.accepted) && !Array.isArray(message.orders)

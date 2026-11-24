@@ -74,12 +74,27 @@
 
         /** Mark the card: scrolled into view, a ring for a while, selected on the canvas. */
         function mark(nodeId) {
-            const card = doc.querySelector ? doc.querySelector(`[data-card-id="${nodeId}"]`) : null;
+            const find = () => (doc.querySelector ? doc.querySelector(`[data-card-id="${nodeId}"]`) : null);
+            const card = find();
             if (win.spaceCanvas && typeof win.spaceCanvas.selectNode === 'function') win.spaceCanvas.selectNode(nodeId);
             if (!card) return false;
             card.classList.add(MARK);
             if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            win.setTimeout(() => card.classList.remove(MARK), MARK_MS);
+            // The board draws its cards anew when the bubble changes (an order chain still writes after
+            // its document card): the ring goes to the card drawn now, for the whole while.
+            let shown = card;
+            let left = Math.ceil(MARK_MS / STEP_MS);
+            const keep = () => {
+                const now = find();
+                if (--left <= 0) {
+                    shown.classList.remove(MARK);
+                    if (now && now !== shown) now.classList.remove(MARK);
+                    return;
+                }
+                if (now && now !== shown) { now.classList.add(MARK); shown = now; }
+                win.setTimeout(keep, STEP_MS);
+            };
+            win.setTimeout(keep, STEP_MS);
             return true;
         }
 

@@ -27,6 +27,7 @@ function scene() {
         scrollIntoView: () => calls.push('scroll'),
     };
     let cardsShown = false;
+    let shownCard = card;
     const app = {
         currentSpace: 'video', isNavigating: false, isInsideBubble: false,
         spaces: { ideas: { name: 'Ideas' }, video: { name: 'Video' }, sales: { name: 'Sales', external: true }, roarboot: { name: 'Rowboat' }, projects: { name: 'Projects' }, marketing: { name: 'Marketing', hidden: true } },
@@ -46,10 +47,11 @@ function scene() {
         setTimeout(fn, ms) { const t = { fn, at: now + ms }; timers.push(t); return t; },
         clearTimeout(t) { timers = timers.filter((x) => x !== t); },
     };
-    const doc = { querySelector: (sel) => (cardsShown && sel === `[data-card-id="${CARD}"]` ? card : null) };
+    const doc = { querySelector: (sel) => (cardsShown && sel === `[data-card-id="${CARD}"]` ? shownCard : null) };
     return {
         win, app, calls, classes, follower: target.create(win, doc),
         showCards() { cardsShown = true; },
+        redraw(next) { shownCard = next; },
         advance(ms) {
             const until = now + ms;
             while (true) {
@@ -89,6 +91,30 @@ test('from another space: into Ideas, into the bubble the way of the enter butto
     assert.equal(s.follower.pending(), null, 'there');
     s.advance(target.MARK_MS);
     assert.equal(s.classes.has(target.MARK), false, 'the ring goes after a while');
+});
+
+// Lauf 28: the document card of a chain was seen without its ring; the board draws its cards anew
+// when the bubble changes. The ring moves to the card drawn now and goes after MARK_MS all the same.
+test('the ring stays on the card while the board draws it anew, and goes after the same while', () => {
+    const s = scene();
+    s.app.currentSpace = 'ideas';
+    s.app.isInsideBubble = true;
+    s.win.spaceCanvas.bubbleId = BUBBLE_DB;
+    s.showCards();
+    s.follower.follow({ space: 'ideas', bubble_id: BUBBLE_DB, node_id: CARD });
+    assert.equal(s.classes.has(target.MARK), true, 'marked at once, inside its bubble');
+    // the board draws anew: a fresh element for the same card
+    const fresh = new Set();
+    const old = s.classes;
+    const drawn = { classList: { add: (c) => fresh.add(c), remove: (c) => fresh.delete(c) }, scrollIntoView() {} };
+    s.redraw(drawn);
+    s.advance(target.STEP_MS);
+    assert.equal(fresh.has(target.MARK), true, 'the card drawn now has the ring');
+    s.advance(target.MARK_MS - 2 * target.STEP_MS);
+    assert.equal(fresh.has(target.MARK), true, 'still there shortly before the end');
+    s.advance(2 * target.STEP_MS);
+    assert.equal(fresh.has(target.MARK), false, 'gone after the while');
+    assert.equal(old.has(target.MARK), false);
 });
 
 test('out of another open bubble first; a bubble as a whole (node_id null) ends inside it', () => {

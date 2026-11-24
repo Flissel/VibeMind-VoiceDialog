@@ -398,6 +398,9 @@ function standOf(body) {
     dauer_s: body.dauer_s != null && Number.isFinite(seconds) && seconds >= 0 ? seconds : null,
     hinweis: body.hinweis === true,
     saetze,
+    // in an order chain the order running now (auftrag_id stays the first); the status line names it
+    ...(stand === 'laeuft' && typeof body.laufender_auftrag === 'string' && ORDER_ID.test(body.laufender_auftrag)
+      ? { laufender_auftrag: body.laufender_auftrag } : {}),
     // where the result of the order lies, once the Brain names it at /stand
     ...(zielOf(body.ziel) ? { ziel: zielOf(body.ziel) } : {}),
   };

@@ -866,7 +866,9 @@
             // No end reported for minutes: the chat says so once, with the number of the order.
             if (status.state === 'accepted' && status.stale && acceptedKey !== null && staleKey !== acceptedKey) {
                 staleKey = acceptedKey;
-                const nr = Array.isArray(status.orders) && status.orders.length ? String(status.orders[0]).slice(0, 8) : '';
+                // in an order chain the order running now (/stand laufender_auftrag), else the first
+                const nr = status.running_order ? String(status.running_order).slice(0, 8)
+                    : Array.isArray(status.orders) && status.orders.length ? String(status.orders[0]).slice(0, 8) : '';
                 const text = '● noch in Arbeit' + (nr ? ', Nr. ' + nr : '') + ' — das Ergebnis erscheint, sobald es da ist.';
                 // the "angenommen" line says it; no second line
                 const stored = acceptedLine && acceptedLine.key === acceptedKey ? history.replace(acceptedKey, acceptedLine.line, { text, kind: 'agent' }) : null;
