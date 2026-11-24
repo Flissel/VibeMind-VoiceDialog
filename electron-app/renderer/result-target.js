@@ -91,7 +91,7 @@
                     if (now && now !== shown) now.classList.remove(MARK);
                     return;
                 }
-                if (now && now !== shown) { now.classList.add(MARK); shown = now; }
+                if (now && now !== shown) { shown.classList.remove(MARK); now.classList.add(MARK); shown = now; }
                 win.setTimeout(keep, STEP_MS);
             };
             win.setTimeout(keep, STEP_MS);

@@ -218,10 +218,10 @@ test('Rowboat: the data vault, its drawers light up in turn and data cards rise;
 test('the scene builds the data vault for Rowboat instead of the boat, and moves it', () => {
     const scene = read('renderer', 'multiverse.js');
     const rowboat = scene.slice(scene.indexOf('createRoarbootSpace() {'), scene.indexOf('this.spaces.roarboot.group = spaceGroup;'));
-    assert.match(rowboat, /models.buildFigure(THREE, 'datentresor', boatColor)/);
-    assert.match(rowboat, /cabinet.userData = { type: 'rowboat', title: 'Rowboat' };/, 'still the click target of Rowboat');
+    assert.ok(rowboat.includes("models.buildFigure(THREE, 'datentresor', boatColor)"));
+    assert.ok(rowboat.includes("cabinet.userData = { type: 'rowboat', title: 'Rowboat' };"), 'still the click target of Rowboat');
     assert.doesNotMatch(rowboat, /sail|ShapeGeometry|mast/i, 'no ship left');
-    assert.match(scene, /if (this.spaces.roarboot.model) this.spaces.roarboot.model.tick(elapsed);/);
+    assert.ok(scene.includes('if (this.spaces.roarboot.model) this.spaces.roarboot.model.tick(elapsed);'));
     const page = read('renderer', 'index.html');
     assert.ok(page.indexOf('src="space-figures/datentresor.js"') > 0);
     assert.ok(page.indexOf('src="space-figures/datentresor.js"') < page.indexOf('src="space-models.js"'));
