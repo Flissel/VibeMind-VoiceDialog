@@ -22,10 +22,9 @@ const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8
 const EXPECT = {
     geldregen: {
         space: 'sales',
-        parts: ['geldregen-wolke', 'geldregen-muenzen', 'geldregen-scheine', 'geldregen-stapel'],
-        triangles: [3000, 3300],
-        state: (g) => [...g.getObjectByName('geldregen-muenzen').instanceMatrix.array.slice(12, 15),
-            ...g.getObjectByName('geldregen-scheine').instanceMatrix.array.slice(12, 15)],
+        parts: ['geldregen-wolke', 'geldregen-scheine', 'geldregen-gelandet'],
+        triangles: [1550, 1750],
+        state: (g) => [...g.getObjectByName('geldregen-scheine').instanceMatrix.array.slice(0, 15)],
     },
     pinsel: {
         space: 'marketing',
@@ -78,6 +77,18 @@ test('Auftraege stands clear of Video and of every other space: at least 8 units
         const d = Math.hypot(x - ox, z - oz);
         assert.ok(d >= 8, `Auftraege (${x}, ${z}) is ${d.toFixed(1)} from (${ox}, ${oz})`);
     }
+});
+
+// 24.11. abends: a rain of notes, not of coins; a few landed notes lie below, no stack of coins.
+test('Sales rains notes only: no coins, a few notes lie where they landed', () => {
+    const model = build(THREE, space('sales'));
+    const names = [];
+    model.group.traverse((o) => { if (o.name) names.push(o.name); });
+    assert.equal(names.some((n) => /muenze|stapel/.test(n)), false, names.join(', '));
+    assert.ok(model.group.getObjectByName('geldregen-gelandet').count >= 3, 'landed notes');
+    let cylinders = 0;
+    model.group.traverse((o) => { if (o.isMesh && o.geometry.type === 'CylinderGeometry') cylinders++; });
+    assert.equal(cylinders, 0, 'nothing round like a coin');
 });
 
 test('the table names a figure file for every space in it, and only for known spaces', () => {

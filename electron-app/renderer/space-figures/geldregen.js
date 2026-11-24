@@ -1,17 +1,19 @@
 /**
- * Figure "geldregen" (Sales): a small, calm rain of money. Coins and notes fall slowly from a soft
- * cloud, turning as they fall, and gather on a stack of coins that glows a little.
+ * Figure "geldregen" (Sales): a small, calm rain of bank notes. Notes float down from a soft cloud,
+ * fluttering and turning as they fall; a few that have landed lie on the ground below.
  *
  * make(THREE, color, kit) -> { group, tick(t) }; kit comes from space-models.js.
  */
 (function (root) {
     'use strict';
 
-    const TOP = 1.75;        // where coins and notes leave the cloud
-    const BOTTOM = -1.55;    // where they reach the stack and start again
+    const TOP = 1.75;        // where the notes leave the cloud
+    const BOTTOM = -1.7;     // where they reach the ground and start again
+    const FALLING = 16;
 
     function geldregen(THREE, color, kit) {
-        const { GOLD, GREEN, CYAN } = kit.COLORS;
+        const { GREEN, CYAN } = kit.COLORS;
+        const NOTE = 0x8fd18a;
         const group = new THREE.Group();
 
         // the cloud: a few soft spheres in the colour of the space
@@ -21,58 +23,49 @@
         cloud.name = 'geldregen-wolke';
         group.add(cloud);
 
-        // falling coins and notes: one instanced mesh each, placed anew every frame
-        const coinCount = 12;
-        const coins = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.16, 0.035, 18),
-            kit.glowing(THREE, GOLD, 0.55, { metalness: 0.7, roughness: 0.3 }), coinCount);
-        coins.name = 'geldregen-muenzen';
-        const noteCount = 6;
-        const notes = new THREE.InstancedMesh(new THREE.BoxGeometry(0.42, 0.012, 0.22),
-            kit.glowing(THREE, GREEN, 0.4, { side: THREE.DoubleSide }), noteCount);
-        notes.name = 'geldregen-scheine';
-        group.add(coins, notes);
+        // a note: a thin sheet with a darker band in the middle (two boxes, merged into one instanced mesh each)
+        const sheet = new THREE.BoxGeometry(0.46, 0.012, 0.24);
+        const band = new THREE.BoxGeometry(0.12, 0.016, 0.24);
+        const paper = kit.glowing(THREE, NOTE, 0.4, { side: THREE.DoubleSide });
+        const ink = kit.glowing(THREE, GREEN, 0.25);
 
-        // the stack below: coins on top of each other, three small piles
-        const piles = [[-0.35, 0.1, 5], [0.25, -0.15, 7], [0.05, 0.38, 3]];
-        const stacked = [];
-        for (const [x, z, n] of piles) for (let i = 0; i < n; i++) stacked.push({ p: [x + (kit.hash(i + x * 10) - 0.5) * 0.04, -1.9 + i * 0.045, z] });
-        const stack = kit.instanced(THREE, new THREE.CylinderGeometry(0.16, 0.16, 0.04, 18),
-            kit.glowing(THREE, GOLD, 0.3, { metalness: 0.7, roughness: 0.3 }), stacked);
-        stack.name = 'geldregen-stapel';
-        group.add(stack);
+        const notes = new THREE.InstancedMesh(sheet, paper, FALLING);
+        notes.name = 'geldregen-scheine';
+        const bands = new THREE.InstancedMesh(band, ink, FALLING);
+        group.add(notes, bands);
+
+        // landed notes: lying flat, a little turned, some overlapping
+        const landed = [[-0.5, 0.2, 0.4], [0.35, -0.25, 1.9], [0.05, 0.45, 2.8], [-0.2, -0.45, 1.1], [0.7, 0.3, 0.2], [-0.8, -0.1, 2.3], [0.25, 0.05, 0.9]]
+            .map(([x, z, r], i) => ({ p: [x, -1.94 + i * 0.004, z], r: [0, r, 0] }));
+        const ground = kit.instanced(THREE, sheet, paper, landed);
+        ground.name = 'geldregen-gelandet';
+        const groundBands = kit.instanced(THREE, band, ink, landed.map((one) => ({ ...one, p: [one.p[0], one.p[1] + 0.002, one.p[2]] })));
+        group.add(ground, groundBands);
 
         kit.frame(THREE, group, color);
 
-        // each falling piece: its column, its own speed and phase (fixed, no chance in the scene)
-        const fall = (i, salt) => ({
-            x: (kit.hash(i * 3 + salt) - 0.5) * 1.6,
-            z: (kit.hash(i * 5 + salt + 1) - 0.5) * 1.2,
-            speed: 0.32 + kit.hash(i * 7 + salt + 2) * 0.18,
-            phase: kit.hash(i * 11 + salt + 3),
-        });
-        const coinFalls = Array.from({ length: coinCount }, (_, i) => fall(i, 0));
-        const noteFalls = Array.from({ length: noteCount }, (_, i) => fall(i, 50));
+        // each falling note: its column, its own speed and phase (fixed, no chance in the scene)
+        const falls = Array.from({ length: FALLING }, (_, i) => ({
+            x: (kit.hash(i * 3) - 0.5) * 1.7,
+            z: (kit.hash(i * 5 + 1) - 0.5) * 1.3,
+            speed: 0.22 + kit.hash(i * 7 + 2) * 0.14,
+            phase: kit.hash(i * 11 + 3),
+        }));
         const place = new THREE.Object3D();
         const span = TOP - BOTTOM;
 
         function tick(t) {
-            coinFalls.forEach((f, i) => {
+            falls.forEach((f, i) => {
                 const k = (f.phase + t * f.speed / span) % 1;
-                place.position.set(f.x, TOP - k * span, f.z);
-                place.rotation.set(t * 2.4 + i, 0, Math.PI / 2 * 0.8);
-                place.updateMatrix();
-                coins.setMatrixAt(i, place.matrix);
-            });
-            noteFalls.forEach((f, i) => {
-                const k = (f.phase + t * f.speed * 0.8 / span) % 1;   // notes float down slower, swaying
-                place.position.set(f.x + Math.sin(t * 1.3 + i) * 0.25, TOP - k * span, f.z);
-                place.rotation.set(Math.sin(t * 1.6 + i) * 0.6, t * 0.5 + i, Math.cos(t * 1.1 + i) * 0.4);
+                // flutter: swaying sideways, tipping to and fro, turning slowly
+                place.position.set(f.x + Math.sin(t * 1.3 + i) * 0.22, TOP - k * span, f.z + Math.cos(t * 0.9 + i) * 0.12);
+                place.rotation.set(Math.sin(t * 2.1 + i) * 0.7, t * 0.6 + i, Math.cos(t * 1.7 + i * 1.3) * 0.5);
                 place.updateMatrix();
                 notes.setMatrixAt(i, place.matrix);
+                bands.setMatrixAt(i, place.matrix);
             });
-            coins.instanceMatrix.needsUpdate = true;
             notes.instanceMatrix.needsUpdate = true;
-            stack.material.emissiveIntensity = 0.25 + 0.12 * Math.sin(t * 1.5);
+            bands.instanceMatrix.needsUpdate = true;
         }
         return { group, tick };
     }
