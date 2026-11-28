@@ -8,6 +8,7 @@
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
+const { MAX_ZEICHEN } = require('./konzept-ansicht');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
@@ -35,12 +36,16 @@ class RowboatManager {
     this._viewPreload = null;
     this._detachIpc = null;
     this._browserNoteShown = false;
+    // Gezeichnete Konzepte (konzept-ansicht.js): abgeschottete Ansicht ueber diesem Reiter, nur solange er sichtbar ist.
+    this.konzept = dependencies.konzeptAnsicht || null;
+    if (this.konzept) this.konzept.onAktion = (aktion, pfad) => this._konzeptAktion(aktion, pfad);
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
     this.topOffset = 32 + 43;
 
     this.client.on('connected', () => this._onConnected());
-    this.client.on('disconnected', () => { this._pendingUrl = null; if (this.rowboatView) this._load(); });
+    // Verbindung weg: erst das Konzept schliessen, sonst laege die Statuskarte darunter und „Im Graphen“ ginge ins Leere.
+    this.client.on('disconnected', () => { this._pendingUrl = null; this._konzeptSchliessen(); if (this.rowboatView) this._load(); });
     this.client.on('push', (channel, payload) => this._onPush(channel, payload));
 
     if (this.mainWindow) {
@@ -126,6 +131,7 @@ class RowboatManager {
       this._detachIpc = attachEmbedIpc(view.webContents, this.client, this.client.invokeChannels, {
         onBrowserPane: () => this._browserPaneNote(),
         consumePendingUrl: () => this.consumePendingUrl(),
+        onKonzeptZeigen: (pfad) => this.konzeptZeigen(pfad),
       });
       this.overlayResult = { ok: true, target: APP_URL };
       this.overlayReady = view.webContents.loadURL(APP_URL).then(
@@ -183,6 +189,7 @@ class RowboatManager {
   }
 
   _disposeView() {
+    this._konzeptSchliessen();
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
     if (!this.rowboatView) return;
     if (this.isVisible && this.mainWindow) this.mainWindow.setBrowserView(null);
@@ -200,6 +207,47 @@ class RowboatManager {
     }).catch(() => {});
   }
 
+  /**
+   * „Gezeichnet“ aus der Lesefassung (Pfad schon geprueft): Datei ueber den Einbettungszugang lesen und in der
+   * abgeschotteten Ansicht ueber dem Reiter zeichnen. Fehler gehen an die Lesefassung zurueck (ein Satz dort).
+   */
+  async konzeptZeigen(pfad) {
+    if (!this.konzept) return { gezeigt: false };
+    if (!this.isVisible || !this.mainWindow) throw new Error('Rowboat-Reiter nicht sichtbar');
+    // Erst fragen, dann lesen: keine Verknuepfung, nur eine Datei, nicht zu gross (sonst gar nicht erst holen).
+    const stat = await this.client.invoke('workspace:stat', { path: pfad });
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) throw new Error('Keine Datei');
+    if (typeof stat.size !== 'number' || stat.size > MAX_ZEICHEN) throw new Error('Datei zu gross');
+    const datei = await this.client.invoke('workspace:readFile', { path: pfad, encoding: 'utf8' });
+    const html = datei && typeof datei.data === 'string' ? datei.data : null;
+    if (html === null) throw new Error('Datei nicht gelesen');
+    if (!this.isVisible) throw new Error('Rowboat-Reiter nicht sichtbar');
+    await this.konzept.zeigen({ mainWindow: this.mainWindow, pfad, html });
+    if (!this.isVisible) {
+      this._konzeptSchliessen();
+      throw new Error('Rowboat-Reiter nicht sichtbar');
+    }
+    this.updateBounds();
+    _rbLog('Konzept gezeichnet');
+    return { gezeigt: true };
+  }
+
+  _konzeptSchliessen() {
+    if (this.konzept && this.konzept.offen()) {
+      this.konzept.schliessen().catch((err) => _rbLog(`Konzept nicht geschlossen – ${err.message}`));
+    }
+  }
+
+  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen) oder in Rowboats Graphen. */
+  _konzeptAktion(aktion, pfad) {
+    this._konzeptSchliessen();
+    if (aktion !== 'graph' || !pfad || !this.rowboatView) return;
+    // Dasselbe Ereignis wie Rowboats Knopf „Im Graphen zeigen“; geht in Rowboats Oberflaeche, nie ins Konzept.
+    const skript = `window.dispatchEvent(new CustomEvent('rowboat:show-in-graph', { detail: { path: ${JSON.stringify(pfad)} } }))`;
+    Promise.resolve(this.rowboatView.webContents.executeJavaScript(skript))
+      .catch((err) => _rbLog(`Im Graphen zeigen fehlgeschlagen – ${err.message}`));
+  }
+
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */
   openInRowboat() {
     return this.client.showApp();
@@ -210,6 +258,8 @@ class RowboatManager {
       console.error('[RowboatManager] No main window available');
       return;
     }
+    // setBrowserView nimmt alle anderen Ansichten ab: ein offenes Konzept erst richtig schliessen (Renderer zu).
+    this._konzeptSchliessen();
     if (!this.rowboatView) this._createView();
     else if (this.overlayResult && !this.overlayResult.ok) this._onConnectedOrCard();
     this.mainWindow.setBrowserView(this.rowboatView);
@@ -226,6 +276,7 @@ class RowboatManager {
 
   hide() {
     if (!this.mainWindow || !this.rowboatView) return;
+    this._konzeptSchliessen();
     this.mainWindow.setBrowserView(null);
     this.isVisible = false;
     _rbLog('Rowboat hidden');
@@ -239,7 +290,9 @@ class RowboatManager {
   updateBounds() {
     if (!this.mainWindow || !this.rowboatView) return;
     const bounds = this.mainWindow.getContentBounds();
-    this.rowboatView.setBounds({ x: 0, y: this.topOffset, width: bounds.width, height: bounds.height - this.topOffset });
+    const rect = { x: 0, y: this.topOffset, width: bounds.width, height: bounds.height - this.topOffset };
+    this.rowboatView.setBounds(rect);
+    if (this.konzept && this.konzept.offen()) this.konzept.setBounds(rect);
   }
 
   getIsVisible() {
@@ -253,6 +306,7 @@ class RowboatManager {
   destroy() {
     this._pendingUrl = null;
     this._disposeView();
+    if (this.konzept) this.konzept.destroy().catch(() => {});
     this.isVisible = false;
   }
 }

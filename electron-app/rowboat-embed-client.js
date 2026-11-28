@@ -112,14 +112,10 @@ class RowboatEmbedClient extends EventEmitter {
     });
   }
 
-  /**
-   * Holt Rowboats eigenes Fenster nach vorn („In Rowboat öffnen“). Mit `path` (vorher geprueft, siehe
-   * konzeptOeffnenPfad) oeffnet Rowboat dort diese Datei; ein aelteres Rowboat ignoriert das Feld.
-   */
-  showApp(path) {
+  /** Holt Rowboats eigenes Fenster nach vorn (Browser-Bereich). Ohne Pfad: Konzepte zeichnet voice selbst. */
+  showApp() {
     if (!this.connected || !this._ws) return false;
-    const msg = typeof path === 'string' ? { type: 'show-app', path } : { type: 'show-app' };
-    this._ws.send(JSON.stringify(msg));
+    this._ws.send(JSON.stringify({ type: 'show-app' }));
     return true;
   }
 

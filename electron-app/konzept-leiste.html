@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Konzept</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box;
+    background: #0f0d1a; border-bottom: 1px solid rgba(255, 51, 102, 0.28);
+    font: 12px system-ui, "Segoe UI", sans-serif; color: #dde3f0; }
+  .titel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+  .titel b { font-weight: 600; }
+  .gruppe { display: inline-flex; margin-left: 8px; }
+  button { height: 22px; padding: 0 12px; cursor: pointer; font: inherit; color: #dde3f0;
+    border: 1px solid rgba(255, 51, 102, 0.35); background: rgba(255, 51, 102, 0.08); border-radius: 6px; }
+  .gruppe button:first-child { border-radius: 6px 0 0 6px; }
+  .gruppe button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+  button:hover { background: rgba(255, 51, 102, 0.2); }
+  button[aria-pressed="true"] { background: rgba(255, 51, 102, 0.32); border-color: rgba(255, 51, 102, 0.7); cursor: default; }
+  .rechts { margin-left: auto; }
+</style>
+</head>
+<body>
+  <span class="titel">Konzept: <b id="titel">…</b></span>
+  <span class="gruppe" role="group" aria-label="Ansicht">
+    <button type="button" id="gezeichnet" aria-pressed="true">Gezeichnet</button>
+    <button type="button" id="lesefassung" aria-pressed="false" title="Zurück zur Lesefassung in Rowboat">Lesefassung</button>
+  </span>
+  <button type="button" id="graph" class="rechts">Im Graphen zeigen</button>
+  <script src="konzept-leiste-seite.js"></script>
+</body>
+</html>

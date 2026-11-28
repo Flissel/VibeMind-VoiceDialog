@@ -64,6 +64,8 @@ const DashboardManager = require('./dashboard-manager');
 
 // Rowboat (Roarboot Space) Integration
 const RowboatManager = require('./rowboat-manager');
+// Gezeichnete Konzepte ueber dem Rowboat-Reiter: abgeschottete Ansicht (kein Preload, eigene Sitzung, toter Proxy)
+const { KonzeptAnsicht } = require('./konzept-ansicht');
 
 // SWE Design (Factory Space) Integration
 const SweDesignManager = require('./swe-design-manager');
@@ -3063,7 +3065,12 @@ app.whenReady().then(async () => {
         rowboatEmbedClient = new RowboatEmbedClient({ logger: console });
         registerRowboatAppProtocol(session.fromPartition(ROWBOAT_PARTITION), rowboatEmbedClient);
         rowboatEmbedClient.start();
-        rowboatManager = new RowboatManager(mainWindow, { client: rowboatEmbedClient, onNavigate: () => bringRowboatToFront() });
+        const { BrowserView } = require('electron');
+        rowboatManager = new RowboatManager(mainWindow, {
+            client: rowboatEmbedClient,
+            onNavigate: () => bringRowboatToFront(),
+            konzeptAnsicht: new KonzeptAnsicht({ BrowserView, session, logger: console }),
+        });
     });
     await startupPolicy.runExternalStartup('SWE Design manager', async () => {
         sweDesignManager = new SweDesignManager(mainWindow);

@@ -155,9 +155,10 @@ test('showApp schickt show-app nur, wenn verbunden', async () => {
     assert.equal(c.showApp(), true);
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(rb.seen.at(-1), { type: 'show-app' });
+    // Ein Pfad geht nicht mehr mit (zurueckgebaut): Rowboat bekommt nie eine Datei zum Oeffnen.
     assert.equal(c.showApp('knowledge/Konzepte/Quitte.html'), true);
     await new Promise((r) => setTimeout(r, 30));
-    assert.deepEqual(rb.seen.at(-1), { type: 'show-app', path: 'knowledge/Konzepte/Quitte.html' });
+    assert.deepEqual(rb.seen.at(-1), { type: 'show-app' });
   } finally { c.stop(); await rb.kill(); }
 });
 

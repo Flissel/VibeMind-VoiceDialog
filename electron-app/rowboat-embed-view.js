@@ -9,18 +9,18 @@
  */
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
 
-/** „In Rowboat öffnen“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
-const KONZEPT_OEFFNEN_KANAL = 'konzept:inRowboatOeffnen';
+/** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
+const KONZEPT_ZEIGEN_KANAL = 'konzept:gezeichnetZeigen';
 
 /**
- * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und bittet Rowboat per show-app, die Datei im
- * eigenen Fenster zu oeffnen. Abgelehnter Pfad oder keine Verbindung: Fehler, die Lesefassung zeigt einen Hinweis.
+ * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und laesst ihn gezeichnet zeigen
+ * (konzept-ansicht.js). Abgelehnter Pfad: Fehler, die Lesefassung zeigt einen Satz. Ohne Ansicht: gezeigt false.
  */
-function konzeptInRowboatOeffnen(client, args) {
+async function konzeptGezeichnetZeigen(args, onKonzeptZeigen) {
   const pfad = konzeptOeffnenPfad(args && typeof args === 'object' ? args.path : undefined);
   if (pfad === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
-  if (!client.showApp(pfad)) throw new Error('Rowboat ist nicht verbunden');
-  return { geoeffnet: true };
+  if (typeof onKonzeptZeigen !== 'function') return { gezeigt: false };
+  return onKonzeptZeigen(pfad);
 }
 
 const APP_PARTITION = 'persist:rowboat-embed';
@@ -30,10 +30,14 @@ const APP_SCHEME_PRIVILEGES = {
 };
 const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
-function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl } = {}) {
+function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl, onKonzeptZeigen } = {}) {
   // Der Konzept-Kanal ist immer da (auch wenn Rowboat ihn nicht meldet) und wird nie weitergereicht.
-  const eigene = [KONZEPT_OEFFNEN_KANAL];
-  webContents.ipc.handle(KONZEPT_OEFFNEN_KANAL, (_event, args) => konzeptInRowboatOeffnen(client, args));
+  const eigene = [KONZEPT_ZEIGEN_KANAL];
+  webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, (event, args) => {
+    // Zweites Schloss: nur Rowboats Hauptrahmen (Unterrahmen haben heute ohnehin kein Preload).
+    if (!event || event.senderFrame !== webContents.mainFrame) throw new Error('Nur aus Rowboats Oberflaeche');
+    return konzeptGezeichnetZeigen(args, onKonzeptZeigen);
+  });
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {
@@ -103,8 +107,8 @@ function focusWindow(win) {
 }
 
 module.exports = {
-  KONZEPT_OEFFNEN_KANAL,
-  konzeptInRowboatOeffnen,
+  KONZEPT_ZEIGEN_KANAL,
+  konzeptGezeichnetZeigen,
   APP_PARTITION, APP_SCHEME_PRIVILEGES, BROWSER_PANE_NOTE, EMBED_ALLOWED_PERMISSIONS,
   attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol,
 };
