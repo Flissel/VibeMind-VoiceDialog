@@ -157,3 +157,25 @@ test('the bar page: two buttons, no inline script, the bridge has only waehlen a
   const main = read('main.js');
   assert.match(main, /ipcMain\.on\('video-quelle', \(event, quelle\) => \{\n\s+if \(videoManager\) videoManager\.chooseSource\(event\.sender, quelle\);/);
 });
+
+test('Erklärvideos: the workbench page of the same service in the same view; back to Laura as before', async () => {
+  const h = harness();
+  const v = manager(h);
+  v.show();
+  const [laura, bar] = h.views;
+  v.chooseSource(bar.webContents, 'werkbank');
+  const mk = h.views[2];
+  await v.quellen.marketingReady;
+  assert.deepEqual(mk.loads.at(-1), ['url', 'https://marketing.example.test/oberflaeche/werkbank']);
+  assert.deepEqual(h.attached(), [bar, mk]);
+  assert.deepEqual(bar.sent.at(-1), ['video-quelle-stand', { quelle: 'werkbank', marketing: true }]);
+  v.chooseSource(bar.webContents, 'marketing');
+  await v.quellen.marketingReady;
+  assert.equal(h.views.length, 3, 'no second view for the reels');
+  assert.deepEqual(mk.loads.at(-1), ['url', 'https://marketing.example.test/oberflaeche/reels']);
+  assert.deepEqual(h.attached(), [bar, mk]);
+  v.chooseSource(bar.webContents, 'laura');
+  assert.deepEqual(h.attached(), [bar, laura]);
+  assert.match(read('video-quellen.html'), /id="werkbank" aria-pressed="false">Erklärvideos</);
+  assert.match(read('video-quellen-preload.js'), /\['marketing', 'werkbank'\]\.includes\(quelle\) \? quelle : 'laura'/);
+});

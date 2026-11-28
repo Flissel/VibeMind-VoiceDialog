@@ -19,17 +19,20 @@ const { resolveSpaces, authFor, fromOwnPage, withAuthorization } = require('./ex
 const { loadOverlay } = require('./overlay-status');
 
 const BAR_HEIGHT = 28;
-const QUELLEN = Object.freeze(['laura', 'marketing']);
+const QUELLEN = Object.freeze(['laura', 'marketing', 'werkbank']);
 const MARKETING_PARTITION = 'persist:video-marketing';
 const MARKETING_PFAD = '/oberflaeche/reels';
+// Both marketing sources are pages of the same service in the same view: the reels and the explainer
+// videos of the video workbench (Werkbank).
+const PFADE = Object.freeze({ marketing: MARKETING_PFAD, werkbank: '/oberflaeche/werkbank' });
 const HINT = 'Die Videos kommen vom Marketing-Dienst, der außerhalb der App läuft. Sobald er gestartet ist, „Aus dem Marketing" erneut wählen.';
 
 /** Where the reels of the marketing service are, with its key; null when no address is known. */
-function marketingTarget(env = process.env) {
+function marketingTarget(env = process.env, pfad = MARKETING_PFAD) {
   const space = resolveSpaces(env).find((s) => s.id === 'marketing');
   if (!space || !space.url) return null;
   let url;
-  try { url = new URL(MARKETING_PFAD, space.url); } catch (_) { return null; }
+  try { url = new URL(pfad, space.url); } catch (_) { return null; }
   return { url: url.href, origin: url.origin, auth: authFor(space, env) };
 }
 
@@ -106,7 +109,7 @@ class VideoQuellen {
   }
 
   _loadMarketing() {
-    const target = marketingTarget(this.env);
+    const target = marketingTarget(this.env, PFADE[this.quelle] || MARKETING_PFAD);
     const targets = target ? [{ kind: 'url', url: target.url,
       ...(target.auth ? { headers: { Authorization: target.auth.header } } : {}) }] : [];
     this.marketingResult = null;
@@ -115,14 +118,14 @@ class VideoQuellen {
   }
 
   _content() {
-    return this.quelle === 'marketing' ? this._marketing() : this.lauraView;
+    return this.quelle !== 'laura' ? this._marketing() : this.lauraView;
   }
 
   /** Shows the bar and the chosen source; lauraView is the view of the Video manager. */
   show(lauraView) {
     this.lauraView = lauraView;
     this.mainWindow.setBrowserView(this._bar());
-    if (this.quelle === 'marketing' && this.marketingResult && !this.marketingResult.ok) this._loadMarketing();
+    if (this.quelle !== 'laura' && this.marketingResult && !this.marketingResult.ok) this._loadMarketing();
     const content = this._content();
     if (content) this.mainWindow.addBrowserView(content);
     this.visible = true;
@@ -140,16 +143,18 @@ class VideoQuellen {
     const next = quelleOf(wanted);
     if (next === this.quelle) { this._sendState(); return false; }
     const before = this.visible ? this._content() : null;
+    const otherPage = this.quelle !== 'laura' && next !== 'laura';
     this.quelle = next;
-    if (this.visible) {
+    // Reels <-> Werkbank: the same view, another page of the service
+    if (this.marketingView && next !== 'laura' && (otherPage || (this.marketingResult && !this.marketingResult.ok))) this._loadMarketing();
+    if (this.visible && !otherPage) {
       if (before) this.mainWindow.removeBrowserView(before);
-      if (next === 'marketing' && this.marketingView && this.marketingResult && !this.marketingResult.ok) this._loadMarketing();
       const content = this._content();
       if (content) this.mainWindow.addBrowserView(content);
       this.updateBounds();
     }
     this._sendState();
-    this.logger.info(`[VideoQuellen] ${next === 'marketing' ? 'Aus dem Marketing' : 'Laura'} gezeigt`);
+    this.logger.info(`[VideoQuellen] ${{ laura: 'Laura', marketing: 'Aus dem Marketing', werkbank: 'Erklärvideos' }[next]} gezeigt`);
     return true;
   }
 
@@ -177,4 +182,4 @@ class VideoQuellen {
   }
 }
 
-module.exports = { VideoQuellen, marketingTarget, quelleOf, BAR_HEIGHT, MARKETING_PARTITION, MARKETING_PFAD, QUELLEN };
+module.exports = { VideoQuellen, marketingTarget, quelleOf, BAR_HEIGHT, MARKETING_PARTITION, MARKETING_PFAD, PFADE, QUELLEN };
