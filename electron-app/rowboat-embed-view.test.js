@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
-const { APP_PARTITION, APP_SCHEME_PRIVILEGES, EMBED_ALLOWED_PERMISSIONS, KONZEPT_OEFFNEN_KANAL, attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol } = require('./rowboat-embed-view');
+const { APP_PARTITION, APP_SCHEME_PRIVILEGES, EMBED_ALLOWED_PERMISSIONS, KONZEPT_ZEIGEN_KANAL, attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol } = require('./rowboat-embed-view');
 
 function fakeWebContents() {
   const handlers = new Map();
@@ -30,33 +30,30 @@ test('jeder Kanal bekommt einen Handler auf genau dieser Ansicht, Aufrufe gehen 
   const wc = fakeWebContents();
   const client = fakeClient();
   attachEmbedIpc(wc, client, ['workspace:exists', 'runs:list']);
-  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_OEFFNEN_KANAL, 'workspace:exists', 'runs:list']);
+  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_ZEIGEN_KANAL, 'workspace:exists', 'runs:list']);
   assert.deepEqual(await wc.handlers.get('workspace:exists')({}, { path: 'a' }), { ok: true, ch: 'workspace:exists' });
   assert.deepEqual(client.calls, [['workspace:exists', { path: 'a' }]]);
 });
 
-function showAppClient(connected = true) {
-  const c = fakeClient(connected);
-  c.shown = [];
-  c.showApp = (p) => { if (!c.connected) return false; c.shown.push(p); return true; };
-  return c;
-}
-
-test('In Rowboat öffnen: voice beantwortet den Kanal selbst, nie als invoke, auch wenn Rowboat ihn meldet', async () => {
+test('Gezeichnet: voice beantwortet den Kanal selbst, nie als invoke, auch wenn Rowboat ihn meldet', async () => {
   const wc = fakeWebContents();
-  const client = showAppClient();
-  attachEmbedIpc(wc, client, [KONZEPT_OEFFNEN_KANAL, 'workspace:exists']);
-  const h = wc.handlers.get(KONZEPT_OEFFNEN_KANAL);
-  assert.deepEqual(await h({}, { path: 'knowledge\\Konzepte\\.\\Quitte.html' }), { geoeffnet: true });
-  assert.deepEqual(client.shown, ['knowledge/Konzepte/Quitte.html']);
+  const client = fakeClient();
+  const gezeigt = [];
+  attachEmbedIpc(wc, client, [KONZEPT_ZEIGEN_KANAL, 'workspace:exists'], {
+    onKonzeptZeigen: async (pfad) => { gezeigt.push(pfad); return { gezeigt: true }; },
+  });
+  const h = wc.handlers.get(KONZEPT_ZEIGEN_KANAL);
+  assert.deepEqual(await h({}, { path: 'knowledge\\Konzepte\\.\\Quitte.html' }), { gezeigt: true });
+  assert.deepEqual(gezeigt, ['knowledge/Konzepte/Quitte.html']);
   assert.deepEqual(client.calls, []);
 });
 
-test('In Rowboat öffnen: Ausbrueche, Kanal, fremde Ordner und Nicht-HTML werden abgelehnt', async () => {
+test('Gezeichnet: Ausbrueche, Kanal, fremde Ordner und Nicht-HTML werden abgelehnt', async () => {
   const wc = fakeWebContents();
-  const client = showAppClient();
-  attachEmbedIpc(wc, client, []);
-  const h = wc.handlers.get(KONZEPT_OEFFNEN_KANAL);
+  const client = fakeClient();
+  const gezeigt = [];
+  attachEmbedIpc(wc, client, [], { onKonzeptZeigen: async (pfad) => { gezeigt.push(pfad); return { gezeigt: true }; } });
+  const h = wc.handlers.get(KONZEPT_ZEIGEN_KANAL);
   const boese = [
     'knowledge/../config/x.html', 'knowledge\\..\\config\\x.html', '../knowledge/a.html', 'knowledge/Kanal/a.html',
     'Knowledge\\KANAL \\a.html', 'knowledge/Kanal::$INDEX_ALLOCATION/a.html', 'knowledge/a.html:strom.html', 'config/a.html', 'C:\\Windows\\a.html', 'knowledge/a.md', 'knowledge/a\u0000.html',
@@ -64,14 +61,17 @@ test('In Rowboat öffnen: Ausbrueche, Kanal, fremde Ordner und Nicht-HTML werden
   ];
   for (const p of boese) await assert.rejects(async () => h({}, { path: p }), /Pfad abgelehnt/, String(p));
   await assert.rejects(async () => h({}, null), /Pfad abgelehnt/);
-  assert.deepEqual(client.shown, []);
+  assert.deepEqual(gezeigt, []);
   assert.deepEqual(client.calls, []);
 });
 
-test('In Rowboat öffnen ohne Verbindung: Fehler', async () => {
+test('Gezeichnet ohne Ansicht: gezeigt false; Fehler der Ansicht kommen als Fehler an', async () => {
   const wc = fakeWebContents();
-  attachEmbedIpc(wc, showAppClient(false), []);
-  await assert.rejects(async () => wc.handlers.get(KONZEPT_OEFFNEN_KANAL)({}, { path: 'knowledge/a.html' }), /nicht verbunden/);
+  attachEmbedIpc(wc, fakeClient(), []);
+  assert.deepEqual(await wc.handlers.get(KONZEPT_ZEIGEN_KANAL)({}, { path: 'knowledge/a.html' }), { gezeigt: false });
+  const wc2 = fakeWebContents();
+  attachEmbedIpc(wc2, fakeClient(), [], { onKonzeptZeigen: async () => { throw new Error('Abschottung nicht bestaetigt'); } });
+  await assert.rejects(async () => wc2.handlers.get(KONZEPT_ZEIGEN_KANAL)({}, { path: 'knowledge/a.html' }), /Abschottung/);
 });
 
 test('Push geht an die Ansicht, nach detach nicht mehr; Handler sind entfernt', () => {

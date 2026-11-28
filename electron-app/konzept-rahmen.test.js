@@ -304,7 +304,8 @@ test('kein Hauptprozess-Modul der voice-App schaltet webviewTag ein oder setzt d
   for (const name of fs.readdirSync(__dirname)) {
     if (!name.endsWith('.js') || name.endsWith('.test.js') || name === 'konzept-rahmen.js') continue;
     const text = fs.readFileSync(path.join(__dirname, name), 'utf8');
-    if (/webviewTag\s*:\s*(?!false\b)/.test(text)) treffer.push(`${name}: webviewTag`);
+    // Leerraum gehoert in den Ausblick: sonst passt `\s*` auf null Zeichen und auch „webviewTag: false“ waere ein Treffer.
+    if (/webviewTag\s*:(?!\s*false\b)/.test(text)) treffer.push(`${name}: webviewTag`);
     if (text.includes(KONZEPT_GAST_ARG)) treffer.push(`${name}: ${KONZEPT_GAST_ARG}`);
   }
   assert.deepEqual(treffer, []);
