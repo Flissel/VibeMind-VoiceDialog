@@ -7,7 +7,21 @@
  * - app:// (Oberflaeche, Workspace-Dateien, Vorschauen) laeuft in der eigenen Sitzung
  *   APP_PARTITION und wird hier im Hauptprozess mit dem Token weitergeleitet.
  */
-const { rueckhaltAnmelden } = require('./konzept-rahmen');
+const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
+
+/** „In Rowboat öffnen“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
+const KONZEPT_OEFFNEN_KANAL = 'konzept:inRowboatOeffnen';
+
+/**
+ * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und bittet Rowboat per show-app, die Datei im
+ * eigenen Fenster zu oeffnen. Abgelehnter Pfad oder keine Verbindung: Fehler, die Lesefassung zeigt einen Hinweis.
+ */
+function konzeptInRowboatOeffnen(client, args) {
+  const pfad = konzeptOeffnenPfad(args && typeof args === 'object' ? args.path : undefined);
+  if (pfad === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
+  if (!client.showApp(pfad)) throw new Error('Rowboat ist nicht verbunden');
+  return { geoeffnet: true };
+}
 
 const APP_PARTITION = 'persist:rowboat-embed';
 const APP_SCHEME_PRIVILEGES = {
@@ -17,7 +31,11 @@ const APP_SCHEME_PRIVILEGES = {
 const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
 function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl } = {}) {
-  for (const channel of channels) {
+  // Der Konzept-Kanal ist immer da (auch wenn Rowboat ihn nicht meldet) und wird nie weitergereicht.
+  const eigene = [KONZEPT_OEFFNEN_KANAL];
+  webContents.ipc.handle(KONZEPT_OEFFNEN_KANAL, (_event, args) => konzeptInRowboatOeffnen(client, args));
+  const weiter = channels.filter((channel) => !eigene.includes(channel));
+  for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {
       if (channel === 'app:consumePendingDeepLink' && consumePendingUrl) {
         // Link, der ankam, bevor die Ansicht Rowboats Push hoeren konnte: voice antwortet selbst, einmalig.
@@ -33,7 +51,7 @@ function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumeP
   };
   client.on('push', onPush);
   return function detach() {
-    for (const channel of channels) webContents.ipc.removeHandler(channel);
+    for (const channel of [...eigene, ...weiter]) webContents.ipc.removeHandler(channel);
     client.removeListener('push', onPush);
   };
 }
@@ -85,6 +103,8 @@ function focusWindow(win) {
 }
 
 module.exports = {
+  KONZEPT_OEFFNEN_KANAL,
+  konzeptInRowboatOeffnen,
   APP_PARTITION, APP_SCHEME_PRIVILEGES, BROWSER_PANE_NOTE, EMBED_ALLOWED_PERMISSIONS,
   attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol,
 };
