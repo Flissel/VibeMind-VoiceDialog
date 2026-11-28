@@ -112,10 +112,14 @@ class RowboatEmbedClient extends EventEmitter {
     });
   }
 
-  /** Holt Rowboats eigenes Fenster nach vorn („In Rowboat öffnen“). */
-  showApp() {
+  /**
+   * Holt Rowboats eigenes Fenster nach vorn („In Rowboat öffnen“). Mit `path` (vorher geprueft, siehe
+   * konzeptOeffnenPfad) oeffnet Rowboat dort diese Datei; ein aelteres Rowboat ignoriert das Feld.
+   */
+  showApp(path) {
     if (!this.connected || !this._ws) return false;
-    this._ws.send(JSON.stringify({ type: 'show-app' }));
+    const msg = typeof path === 'string' ? { type: 'show-app', path } : { type: 'show-app' };
+    this._ws.send(JSON.stringify(msg));
     return true;
   }
 

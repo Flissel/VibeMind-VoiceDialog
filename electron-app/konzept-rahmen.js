@@ -48,6 +48,27 @@ function istEingesperrterRahmen(url) {
   return !(formen[1].length >= 2 && /\.pdf$/i.test(letzte) && !/[\u0000-\u001f\u007f]/.test(letzte));
 }
 
+const KONZEPT_OEFFNEN_MAX_PFAD = 1024;
+
+/**
+ * konzeptOeffnenPfad („In Rowboat öffnen“): Abschrift aus dem Fork (packages/shared/src/konzept.ts, Zweig
+ * cc/konzept-in-rowboat). Wissens-HTML ausserhalb von knowledge/Kanal/, als knowledge/... mit `/`; sonst null
+ * (kein Text, zu lang, Steuerzeichen, `..`, andere Endung, anderer Ordner).
+ */
+function konzeptOeffnenPfad(pfad) {
+  if (typeof pfad !== 'string' || pfad.length > KONZEPT_OEFFNEN_MAX_PFAD) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(pfad)) return null;
+  // In Windows-Namen verbotene Zeichen; `:` oeffnet Datenstroeme (Kanal::$INDEX_ALLOCATION ist der Ordner Kanal).
+  if (/[:<>"|?*]/.test(pfad)) return null;
+  const segs = segmente(pfad);
+  if (segs.includes('..')) return null;
+  if (segs.length < 2 || segName(segs[0]) !== 'knowledge') return null;
+  if (!/\.(html?|xhtml)$/i.test(pfad)) return null;
+  if (segName(segs[1]) === 'kanal') return null;
+  return segs.join('/');
+}
+
 /**
  * frameNavigationDecision: 'block' fuer einen Rahmen unter knowledge/ oder einen, den der Rueckhalt-Zustand (auch
  * ueber einen Vorfahren) sperrt (R47, eingesperrtNachStand); sonst 'allow'.
@@ -306,6 +327,8 @@ module.exports = {
   gastAnhaengenErlaubt,
   gastKennzeichen,
   istEingesperrterRahmen,
+  KONZEPT_OEFFNEN_MAX_PFAD,
+  konzeptOeffnenPfad,
   ketteEingesperrt,
   neuerStand,
   ohneGastbereich,
