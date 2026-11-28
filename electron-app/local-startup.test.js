@@ -46,7 +46,7 @@ test('n8n-local aus: kein Compose-Aufruf, keine Besitzer-Anmeldung', () => {
   const provisioned = [];
   const result = startN8nLocal({
     policy,
-    env: { N8N_ENABLED: 'true', N8N_API_URL: 'http://100.67.177.45:5678' },
+    env: { N8N_ENABLED: 'true', N8N_API_URL: 'http://n8n.example.test:5678' },
     composePath: 'C:\\v\\docker-compose.n8n.yml', cwd: 'C:\\v',
     existsSync: () => true,
     exec: (...args) => execCalls.push(args),
@@ -56,7 +56,7 @@ test('n8n-local aus: kein Compose-Aufruf, keine Besitzer-Anmeldung', () => {
   assert.equal(result, 'skipped');
   assert.deepEqual(execCalls, []);
   assert.deepEqual(provisioned, []);
-  assert.ok(logger.lines.some((l) => l.includes('n8n-local uebersprungen') && l.includes('http://100.67.177.45:5678/rest/owner/setup')));
+  assert.ok(logger.lines.some((l) => l.includes('n8n-local uebersprungen') && l.includes('http://n8n.example.test:5678/rest/owner/setup')));
 });
 
 test('n8n-local erlaubt: Compose und erst danach Besitzer-Anmeldung', () => {

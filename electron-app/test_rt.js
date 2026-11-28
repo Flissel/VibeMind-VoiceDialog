@@ -1,5 +1,12 @@
 const { createClient } = require('@supabase/supabase-js');
-const supabase = createClient('http://localhost:54321', 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH');
+// Handprobe fuer Supabase Realtime. Adresse und Schluessel nur aus der Umgebung, nie im Code (oeffentliches Repo).
+const url = process.env.SUPABASE_URL;
+const key = process.env.SUPABASE_ANON_KEY;
+if (!url || !key) {
+  console.error('SUPABASE_URL und SUPABASE_ANON_KEY setzen, dann: node test_rt.js');
+  process.exit(2);
+}
+const supabase = createClient(url, key);
 let n = 0;
 const ch = supabase.channel('test');
 ch.on('postgres_changes', { event: '*', schema: 'public', table: 'ideas' }, (p) => {

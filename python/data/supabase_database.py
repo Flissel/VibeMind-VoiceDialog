@@ -30,11 +30,26 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "http://192.168.178.65:54321").rstrip("/")
-SUPABASE_KEY = os.environ.get(
-    "SUPABASE_ANON_KEY",
-    "sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH",
-)
+# No fallback address or key in the code (public repo): both come from the environment (.env).
+# Missing ones are refused with SupabaseConfigError at the first request, never guessed.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+
+
+class SupabaseConfigError(RuntimeError):
+    """SUPABASE_URL or SUPABASE_ANON_KEY is not set."""
+
+
+def _config() -> Tuple[str, str]:
+    """(url, key) from the environment; read at each request so a later .env load counts."""
+    url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/") or SUPABASE_URL
+    key = os.environ.get("SUPABASE_ANON_KEY", "").strip() or SUPABASE_KEY
+    missing = [name for name, value in (("SUPABASE_URL", url), ("SUPABASE_ANON_KEY", key)) if not value]
+    if missing:
+        raise SupabaseConfigError(
+            "Datenbank nicht eingerichtet: " + " und ".join(missing) + " fehlen in der Umgebung (.env)"
+        )
+    return url, key
 
 # Columns in SQLite schema that don't exist in Supabase (discovered at runtime).
 # Populated when PGRST204 errors surface.
@@ -97,11 +112,12 @@ def _api(
     params: str = "",
     prefer: str = "return=representation",
 ) -> Any:
-    url = f"{SUPABASE_URL}/rest/v1/{path}"
+    base_url, api_key = _config()
+    url = f"{base_url}/rest/v1/{path}"
     if params:
         url += f"?{params}"
     headers = {
-        "apikey": SUPABASE_KEY,
+        "apikey": api_key,
     # KEIN Authorization-Bearer. SUPABASE_KEY ist hier der ANON-Schluessel,
     # also ein API-Schluessel fuers Gateway und kein Nutzer-Token - er bringt
     # als Bearer keine zusaetzlichen Rechte, kostet aber die Anfrage:
@@ -574,11 +590,12 @@ class SupabaseDatabase:
             filter_str = _sql_where_to_postgrest(where, params, remaining)
 
         # Use exact count via Prefer header
-        url = f"{SUPABASE_URL}/rest/v1/{table}?select=id&limit=0"
+        base_url, api_key = _config()
+        url = f"{base_url}/rest/v1/{table}?select=id&limit=0"
         if filter_str:
             url += f"&{filter_str}"
         headers = {
-            "apikey": SUPABASE_KEY,
+            "apikey": api_key,
             "Prefer": "count=exact",
         }
         req = urllib.request.Request(url, headers=headers, method="GET")
@@ -639,7 +656,7 @@ def get_database(db_path=None) -> SupabaseDatabase:
     global _INSTANCE
     if _INSTANCE is None:
         _INSTANCE = SupabaseDatabase()
-        logger.info(f"[SupabaseDB] Initialized, url={SUPABASE_URL}")
+        logger.info(f"[SupabaseDB] Initialized, url={SUPABASE_URL or '(SUPABASE_URL fehlt)'}")
     return _INSTANCE
 
 

@@ -39,7 +39,7 @@ test('VIBEMIND_ENV_FILE ersetzt die Master-.env', () => {
 test('Master zuerst, voice ergaenzt nur fehlende Schluessel', () => {
   const env = { VIBEMIND_ENV_FILE: 'C:\\V1\\.env' };
   const dotenv = fakeDotenv({
-    'C:\\V1\\.env': { OPENAI_API_KEY: 'master', N8N_API_URL: 'http://100.67.177.45:5678' },
+    'C:\\V1\\.env': { OPENAI_API_KEY: 'master', N8N_API_URL: 'http://n8n.example.test:5678' },
     [path.join(DIR, '..', '.env')]: { OPENAI_API_KEY: 'voice', NUR_VOICE: '1' },
   });
   loadEnvFiles({ dirname: DIR, env, dotenv, existsSync: () => true, logger: quiet });

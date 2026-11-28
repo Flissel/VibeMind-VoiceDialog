@@ -674,8 +674,9 @@ class CanvasManager:
         edges = []
         try:
             import os as _os_e, requests as _r_e
-            supa_url = _os_e.environ.get("SUPABASE_URL", "http://192.168.178.65:54321").rstrip("/")
-            supa_key = _os_e.environ.get("SUPABASE_ANON_KEY", "anon").strip() or "anon"
+            # Address and key only from the environment (no fallback in code); missing: refused here.
+            from data.supabase_database import _config as _supa_config
+            supa_url, supa_key = _supa_config()
             headers = {"apikey": supa_key}
             if supa_key.count(".") == 2:
                 headers["Authorization"] = f"Bearer {supa_key}"
@@ -760,15 +761,18 @@ class CanvasManager:
                 # the layout this turn.
                 import os as _os
                 import requests as _requests
-                supa_url = _os.environ.get(
-                    "SUPABASE_URL", "http://192.168.178.65:54321"
-                ).rstrip("/")
-                supa_key = _os.environ.get("SUPABASE_ANON_KEY", "anon").strip() or "anon"
+                # Address and key only from the environment (no fallback in code).
+                from data.supabase_database import SupabaseConfigError, _config as _supa_config
+                try:
+                    supa_url, supa_key = _supa_config()
+                except SupabaseConfigError as e:
+                    logger.warning(f"canvas positions not saved: {e}")
+                    supa_url, supa_key = "", ""
                 headers = {"apikey": supa_key, "Content-Type": "application/json"}
                 if supa_key and supa_key.count(".") == 2:
                     headers["Authorization"] = f"Bearer {supa_key}"
                 patched = 0
-                for db_id, (nx, ny) in new_positions.items():
+                for db_id, (nx, ny) in (new_positions.items() if supa_url else ()):
                     try:
                         r = _requests.patch(
                             f"{supa_url}/rest/v1/canvas_nodes?id=eq.{db_id}",
