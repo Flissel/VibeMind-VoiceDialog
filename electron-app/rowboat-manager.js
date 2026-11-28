@@ -8,6 +8,7 @@
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
+const { MAX_ZEICHEN } = require('./konzept-ansicht');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
@@ -43,7 +44,8 @@ class RowboatManager {
     this.topOffset = 32 + 43;
 
     this.client.on('connected', () => this._onConnected());
-    this.client.on('disconnected', () => { this._pendingUrl = null; if (this.rowboatView) this._load(); });
+    // Verbindung weg: erst das Konzept schliessen, sonst laege die Statuskarte darunter und „Im Graphen“ ginge ins Leere.
+    this.client.on('disconnected', () => { this._pendingUrl = null; this._konzeptSchliessen(); if (this.rowboatView) this._load(); });
     this.client.on('push', (channel, payload) => this._onPush(channel, payload));
 
     if (this.mainWindow) {
@@ -212,6 +214,10 @@ class RowboatManager {
   async konzeptZeigen(pfad) {
     if (!this.konzept) return { gezeigt: false };
     if (!this.isVisible || !this.mainWindow) throw new Error('Rowboat-Reiter nicht sichtbar');
+    // Erst fragen, dann lesen: keine Verknuepfung, nur eine Datei, nicht zu gross (sonst gar nicht erst holen).
+    const stat = await this.client.invoke('workspace:stat', { path: pfad });
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) throw new Error('Keine Datei');
+    if (typeof stat.size !== 'number' || stat.size > MAX_ZEICHEN) throw new Error('Datei zu gross');
     const datei = await this.client.invoke('workspace:readFile', { path: pfad, encoding: 'utf8' });
     const html = datei && typeof datei.data === 'string' ? datei.data : null;
     if (html === null) throw new Error('Datei nicht gelesen');
@@ -252,6 +258,8 @@ class RowboatManager {
       console.error('[RowboatManager] No main window available');
       return;
     }
+    // setBrowserView nimmt alle anderen Ansichten ab: ein offenes Konzept erst richtig schliessen (Renderer zu).
+    this._konzeptSchliessen();
     if (!this.rowboatView) this._createView();
     else if (this.overlayResult && !this.overlayResult.ok) this._onConnectedOrCard();
     this.mainWindow.setBrowserView(this.rowboatView);

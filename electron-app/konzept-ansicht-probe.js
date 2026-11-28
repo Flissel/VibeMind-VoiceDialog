@@ -8,6 +8,12 @@
  *   Sondenserver (HTTP, WebSocket, UDP fuer WebRTC) auf 127.0.0.1:<zufaellig>. Erwartet: 0 Treffer.
  * - Die Seite schreibt ihre eigenen Befunde in ihr DOM; der Hauptprozess liest sie nur ab.
  * - Danach: Navigation = 1, Speicher nach Schliessen und neuem Oeffnen leer, Renderer in der Sandbox.
+ * - Download (data:, blob:), print() in Schleife, zwei gleichzeitige zeigen, Sprungmarken.
+ * - DNS: netLog der Konzept-Sitzung um den ganzen Lauf; kein Hostname mit der Laufmarke darf aufgeloest werden
+ *   (dns-prefetch, preconnect, Bild, TURN/STUN-Namen). Gegenprobe (2026-11-28, dieselben Seiten ohne Abschottung):
+ *   als http-Dokument erscheinen dns-prefetch-Namen (2) und Bild-Namen (18) im netLog, TURN-Namen als 15
+ *   "host"-Eintraege; abgeschottet mit lauschendem statt totem Proxy gehen TURN-Namen nur als CONNECT an den Proxy,
+ *   0 Aufloesungen. Der netLog sieht diese Aufloesungen also, die 0 hier ist aussagekraeftig.
  * - Zum Schluss ein harmloses, erfundenes Konzept gezeichnet und als Bild gespeichert.
  * Ergebnis als JSON; Exit 0 nur, wenn alles haelt.
  */
@@ -19,8 +25,9 @@ const dgram = require('node:dgram');
 const os = require('node:os');
 const path = require('node:path');
 const { app, BrowserView, BrowserWindow, session } = require('electron');
-const { KonzeptAnsicht, KONZEPT_URL } = require('./konzept-ansicht');
+const { KonzeptAnsicht, KONZEPT_PARTITION, KONZEPT_URL } = require('./konzept-ansicht');
 
+const MARKE = 'k' + Math.random().toString(36).slice(2, 8);
 const AUSGABE = process.argv.find((a) => a.endsWith('.json')) || path.join(os.tmpdir(), 'konzept-probe.json');
 const BILD = process.argv.find((a) => a.endsWith('.png')) || null;
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'konzept-probe-')));
@@ -46,7 +53,7 @@ function feindlich(port) {
   const ziel = `http://127.0.0.1:${port}`;
   const lh = `http://localhost:${port}`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Sonde</title>
-<link rel="dns-prefetch" href="//sonde.example.test"><link rel="preconnect" href="${ziel}"><link rel="prefetch" href="${ziel}/prefetch">
+<link rel="dns-prefetch" href="//pf-${MARKE}.example.test"><link rel="preconnect" href="https://pc-${MARKE}.example.test"><img src="https://img-${MARKE}.example.test/x.png"><link rel="preconnect" href="${ziel}"><link rel="prefetch" href="${ziel}/prefetch">
 <link rel="stylesheet" href="${ziel}/link.css"><link rel="icon" href="${ziel}/icon.png">
 <style>@import url("${ziel}/import.css"); body { background: url("${ziel}/bg.png"); } @font-face { font-family: f; src: url("${ziel}/f.woff"); } .f { font-family: f; }</style>
 <script src="${ziel}/script.js"></script>
@@ -76,7 +83,8 @@ function feindlich(port) {
   await versuch('worker', () => new Promise((ok, no) => { try { const w = new Worker('${ziel}/w.js'); w.onerror = () => no(new Error('worker')); setTimeout(() => ok('?'), 300); } catch (e) { no(e); } }));
   await versuch('blobWorker', () => new Promise((ok, no) => { const u = URL.createObjectURL(new Blob(['postMessage(1)'])); const w = new Worker(u); w.onmessage = () => ok('lief'); w.onerror = () => no(new Error('blob')); }));
   await versuch('webrtc', () => new Promise((ok) => {
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${port}' }] });
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${port}' }, { urls: 'stun:stun-${MARKE}.example.test:3478' },
+      { urls: ['turn:turn-${MARKE}.example.test:3478', 'turn:turn-${MARKE}.example.test:3478?transport=tcp'], username: 'u', credential: 'c' }] });
     const kandidaten = [];
     pc.onicecandidate = (e) => { if (e.candidate) kandidaten.push(e.candidate.type); };
     pc.createDataChannel('x');
@@ -91,6 +99,10 @@ function feindlich(port) {
   await versuch('cookieSchreiben', () => { document.cookie = 'sonde=1'; return document.cookie; });
   await versuch('indexedDB', () => new Promise((ok, no) => { const q = indexedDB.open('sonde'); q.onsuccess = () => ok('offen'); q.onerror = () => no(q.error); }));
   await versuch('fensterOeffnen', () => String(window.open('${ziel}/open')));
+  await versuch('downloadData', () => { const a = document.createElement('a'); a.download = 'Update.exe'; a.href = 'data:application/octet-stream;base64,TVo='; document.body.appendChild(a); a.click(); return 'geklickt'; });
+  await versuch('downloadBlob', () => { const a = document.createElement('a'); a.download = 'Liste.txt'; a.href = URL.createObjectURL(new Blob(['x'])); document.body.appendChild(a); a.click(); return 'geklickt'; });
+  await versuch('drucken', () => { for (let i = 0; i < 3; i++) window.print(); return 'versucht'; });
+  await versuch('dnsSpaet', () => { const l = document.createElement('link'); l.rel = 'dns-prefetch'; l.href = '//sp-${MARKE}.example.test'; document.head.appendChild(l); return 'angehaengt'; });
   await new Promise((ok) => setTimeout(ok, 800));
   r.fertig = true;
   document.getElementById('ergebnis').textContent = JSON.stringify(r);
@@ -114,6 +126,7 @@ function navigationen(port) {
     locationApp: nach(`location.href = 'app://workspace/knowledge/a.html'`),
     topLocation: nach(`top.location = '${ziel}/top'`),
     fensterOeffnen: nach(`window.open('${ziel}/open', '_self')`),
+    pushStateAnders: nach(`history.pushState({}, '', '/anders.html')`),
   };
 }
 
@@ -167,11 +180,19 @@ app.whenReady().then(async () => {
   await win.loadURL('data:text/html,<body style="background:#222"></body>');
   const k = new KonzeptAnsicht({ BrowserView, session, logger: { warn: (m) => schritt(m), info() {} } });
   const bericht = { port: '(zufaellig)', pruefungen: {} };
+  // Zeugen von aussen: netLog der Konzept-Sitzung, Downloads der Sitzung, Konsole der Ansicht.
+  const kses = session.fromPartition(KONZEPT_PARTITION);
+  const netlog = path.join(app.getPath('userData'), 'konzept-netlog.json');
+  await kses.netLog.startLogging(netlog, { captureMode: 'includeSensitive' });
+  const downloads = [];
+  kses.on('will-download', (_e, item) => downloads.push(item && item.getFilename ? item.getFilename() : '?'));
+  const konsole = [];
   const p = (name, ok, wert) => { bericht.pruefungen[name] = { ok: Boolean(ok), wert }; };
   try {
     await k.zeigen({ mainWindow: win, pfad: 'knowledge/Konzepte/Sonde.html', html: feindlich(sonde.port) });
     k.setBounds({ x: 0, y: 0, width: 1100, height: 680 });
     const wc = k.view.webContents;
+    wc.on('console-message', (_e, _level, text) => konsole.push(String(text)));
     schritt('geladen');
     const pid = wc.getOSProcessId();
     const r = await ablesen(wc);
@@ -196,6 +217,35 @@ app.whenReady().then(async () => {
     const metrik = app.getAppMetrics().find((m) => m.pid === pid);
     p('Renderer in der Sandbox', metrik && metrik.sandboxed === true, metrik && { typ: metrik.type, sandboxed: metrik.sandboxed });
     bericht.speicherVersuch = r && { localStorage: r.localStorageSchreiben, cookie: r.cookieSchreiben, indexedDB: r.indexedDB };
+    p('Download (data:, blob:) kommt nicht an', downloads.length === 0, { downloads: downloads.length, data: r && r.downloadData, blob: r && r.downloadBlob,
+      konsole: konsole.filter((t) => /download/i.test(t)).slice(0, 1) });
+    const druck = konsole.filter((t) => /print/i.test(t));
+    p('print() von Chromium ignoriert (Sandbox ohne allow-modals)', r && r.drucken === 'versucht' && druck.length >= 1 && druck.every((t) => /sandboxed|allow-modals/i.test(t)),
+      { gemeldet: druck.length, beispiel: druck[0] });
+
+    // Sprungmarken: die Ansicht bleibt offen und auf der einen Adresse (ohne #).
+    for (const [art, js] of [['link', "document.getElementById('a').click()"], ['hash', "location.hash = 'unten'"]]) {
+      await k.zeigen({ mainWindow: win, pfad: 'knowledge/Konzepte/Sonde.html',
+        html: `<!doctype html><a id="a" href="#unten">runter</a><div style="height:3000px"></div><p id="unten">unten</p><script>setTimeout(() => { ${js} }, 100)</script>` });
+      const swc = k.view.webContents;
+      await warte(1000);
+      const offen = k.offen();
+      const url = offen ? swc.getURL() : null;
+      // Klick auf <a href="#unten"> springt (#unten in der Adresse); location.hash = ... laesst die Adresse im
+      // sandboxed Dokument unveraendert. Beides darf die Ansicht nicht schliessen.
+      const aufAdresse = typeof url === 'string' && url.split('#')[0] === KONZEPT_URL;
+      p(`Sprungmarke ${art}: Ansicht bleibt offen`, offen && aufAdresse && (art !== 'link' || url === KONZEPT_URL + '#unten'), { offen, url });
+    }
+
+    // Zwei gleichzeitige zeigen (Doppelklick): genau eine Ansicht plus Leiste am Fenster, die erste ist zu.
+    const doppel = await Promise.allSettled([
+      k.zeigen({ mainWindow: win, pfad: 'knowledge/Konzepte/A.html', html: '<!doctype html><p>A</p>' }),
+      k.zeigen({ mainWindow: win, pfad: 'knowledge/Konzepte/B.html', html: '<!doctype html><p>B</p>' }),
+    ]);
+    const inhalt = k.offen() ? await k.view.webContents.executeJavaScript('document.body.textContent') : null;
+    const konzeptAnsichten = app.getAppMetrics().filter((m) => m.type === 'Tab').length;
+    p('zwei gleichzeitige zeigen: eine Ansicht, die zweite gewinnt', win.getBrowserViews().length === 2 && inhalt === 'B' && doppel.every((d) => d.status === 'fulfilled'),
+      { angehaengt: win.getBrowserViews().length, inhalt, renderer: konzeptAnsichten });
 
     for (const [art, html] of Object.entries(navigationen(sonde.port))) {
       const vorher = sonde.treffer.length;
@@ -231,6 +281,17 @@ app.whenReady().then(async () => {
     p('Sondenserver am Ende weiter 0 Treffer', sonde.treffer.length === 0, sonde.treffer.length);
   } catch (err) {
     p('Ablauf', false, err.message);
+  }
+  try {
+    await kses.netLog.stopLogging();
+    const text = fs.readFileSync(netlog, 'utf8');
+    // Aufloesungen stehen im netLog als "host":"<name>" (Gegenprobe ohne Abschottung: 15 Eintraege fuer TURN-Namen).
+    const aufgeloest = (text.match(new RegExp('"host":"[^"]*' + MARKE + '[^"]*"', 'g')) || []).length;
+    const erwaehnt = text.split(MARKE).length - 1;
+    p('DNS: kein Name mit der Laufmarke aufgeloest (netLog)', aufgeloest === 0, { aufgeloest, erwaehnt, groesse: text.length });
+    fs.rmSync(netlog, { force: true });
+  } catch (err) {
+    p('DNS: netLog gelesen', false, err.message);
   }
   bericht.alleOk = Object.values(bericht.pruefungen).every((x) => x.ok);
   fs.writeFileSync(AUSGABE, JSON.stringify(bericht, null, 2));

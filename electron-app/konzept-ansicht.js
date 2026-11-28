@@ -7,10 +7,15 @@
  * - eigene BrowserView ohne Preload, sandbox, contextIsolation, kein nodeIntegration, kein webviewTag;
  * - eigene Sitzung nur im Speicher (Partition ohne persist:), nach dem Schliessen geleert;
  * - toter Proxy (auch fuer Loopback) mit Bestaetigung: steht er nicht, wird nicht gezeichnet (fail-closed);
- * - jede Anfrage, die nicht die eine Konzept-Adresse ist, wird abgebrochen (auch data:, blob:, file:, app:);
- * - die Datei kommt aus dem Speicher (der Hauptprozess hat sie gelesen), mit strenger CSP und nosniff;
+ * - jede Netz- und Schema-Anfrage der Sitzung, die nicht die eine Konzept-Adresse ist, bricht der Filter ab
+ *   (http, ws, file:, app:, andere konzept:-Pfade); data: und blob: sieht der Filter nicht – die haelt die CSP auf;
+ * - die Datei kommt aus dem Speicher (der Hauptprozess hat sie gelesen), mit strenger CSP (auch sandbox
+ *   allow-scripts: keine Dialoge, kein Drucken, keine Downloads, keine Formulare) und nosniff;
  *   kein Token, keine Adresse von Rowboat, kein Kanal in der Ansicht;
- * - keine Navigation, keine Fenster, keine Rechte, WebRTC nur ueber den (toten) Proxy.
+ * - keine Navigation (Sprungmarken im Dokument ausgenommen), keine Fenster, keine Rechte, keine Downloads,
+ *   kein Ton, keine Entwicklerwerkzeuge; WebRTC nur ueber den (toten) Proxy – TURN-Namen gehen nur an ihn,
+ *   gemessen mit netLog (konzept-ansicht-probe.js);
+ * - immer nur ein Konzept zugleich: zeigen() laeuft hintereinander, ein neues schliesst das alte.
  *
  * Darueber eine 28-px-Leiste (konzept-leiste.html, eigene Datei der App) mit „Gezeichnet | Lesefassung" und
  * „Im Graphen zeigen". Nur diese Leiste darf etwas ausloesen (ihr eigener webContents.ipc), sie bekommt nur
@@ -25,7 +30,7 @@ const KONZEPT_PARTITION = 'konzept-vibemind';
 const KONZEPT_SCHEMA = 'konzept';
 const KONZEPT_URL = 'konzept://ansicht/konzept.html';
 const KONZEPT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
-  + "font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  + "font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts";
 // Port 9 (discard): dort hoert niemand zu. <-loopback> schickt auch 127.0.0.1 und localhost durch den Proxy.
 const TOTER_PROXY = { proxyRules: '127.0.0.1:9', proxyBypassRules: '<-loopback>' };
 const TOTER_PROXY_ERWARTET = 'PROXY 127.0.0.1:9';
@@ -41,6 +46,7 @@ const WEB_PREFERENCES = Object.freeze({
   nodeIntegration: false,
   nodeIntegrationInSubFrames: false,
   webviewTag: false,
+  devTools: false,
   javascript: true,
   webSecurity: true,
   allowRunningInsecureContent: false,
@@ -67,6 +73,8 @@ function konzeptAntwort(url, html) {
       'content-type': 'text/html; charset=utf-8',
       'content-security-policy': KONZEPT_CSP,
       'x-content-type-options': 'nosniff',
+      // Zweites Schloss: aus einem konzept:-Dokument loest Chromium dns-prefetch ohnehin nicht auf (gemessen).
+      'x-dns-prefetch-control': 'off',
       'referrer-policy': 'no-referrer',
       'cache-control': 'no-store',
       'cross-origin-opener-policy': 'same-origin',
@@ -83,6 +91,17 @@ function titelAus(pfad) {
   return name.replace(/\.html?$/i, '').slice(0, 120) || 'Konzept';
 }
 
+/**
+ * Bleibt die Ansicht auf ihrer Adresse? Genau die Adresse ja; eine Sprungmarke (#abschnitt) nur bei einer
+ * Navigation im selben Dokument. pushState auf einen anderen Pfad oder eine neue Seite: nein.
+ */
+function adresseBleibt(url, imDokument) {
+  if (url === KONZEPT_URL) return true;
+  if (!imDokument || typeof url !== 'string') return false;
+  const raute = url.indexOf('#');
+  return raute !== -1 && url.slice(0, raute) === KONZEPT_URL;
+}
+
 /** Was die Leiste schicken darf. */
 function leistenAktion(wert) {
   return wert === 'lesefassung' || wert === 'graph' ? wert : null;
@@ -97,6 +116,11 @@ async function sitzungEinrichten(ses, holeHtml) {
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   if (typeof ses.setDevicePermissionHandler === 'function') ses.setDevicePermissionHandler(() => false);
   if (typeof ses.setDisplayMediaRequestHandler === 'function') ses.setDisplayMediaRequestHandler((_req, callback) => callback({}));
+  // Keine Downloads (auch nicht <a download href="data:...">): die CSP-Sandbox sperrt sie schon, dies ist das zweite Schloss.
+  ses.on('will-download', (event, item) => {
+    event.preventDefault();
+    try { if (item && typeof item.cancel === 'function') item.cancel(); } catch { /* schon weg */ }
+  });
   ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !anfrageErlaubt(details.url) }));
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     if (!anfrageErlaubt(details.url)) { callback({ cancel: true }); return; }
@@ -126,12 +150,14 @@ function absperren(wc, { onFremdeAdresse } = {}) {
   wc.on('will-attach-webview', (event) => event.preventDefault());
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   if (typeof wc.setWebRTCIPHandlingPolicy === 'function') wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-  wc.on('did-start-navigation', (event, url, _isInPlace, isMainFrame) => {
-    // Electron 33: das Ereignis traegt url und isMainFrame; die Stellung (event, url, isInPlace, isMainFrame) gibt es
-    // weiterhin. Nur der Hauptrahmen zaehlt; Unterrahmen sind ueber will-frame-navigate und den Anfragen-Filter zu.
+  if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true);
+  wc.on('did-start-navigation', (event, url, isInPlace, isMainFrame) => {
+    // Electron 33: das Ereignis traegt url, isSameDocument und isMainFrame; die Stellung (event, url, isInPlace,
+    // isMainFrame) gibt es weiterhin. Nur der Hauptrahmen zaehlt; Unterrahmen sind ueber CSP und Filter zu.
     const haupt = typeof isMainFrame === 'boolean' ? isMainFrame : Boolean(event && event.isMainFrame);
+    const imDokument = typeof isInPlace === 'boolean' ? isInPlace : Boolean(event && event.isSameDocument);
     const ziel = typeof url === 'string' ? url : (event && event.url);
-    if (haupt && ziel !== KONZEPT_URL && onFremdeAdresse) onFremdeAdresse(ziel);
+    if (haupt && !adresseBleibt(ziel, imDokument) && onFremdeAdresse) onFremdeAdresse(ziel);
   });
 }
 
@@ -152,6 +178,7 @@ class KonzeptAnsicht {
     this.leiste = null;
     this.fenster = null;
     this.navigationen = 0;
+    this._reihe = Promise.resolve();
   }
 
   async _sitzung() {
@@ -174,7 +201,9 @@ class KonzeptAnsicht {
     leiste.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     leiste.webContents.on('did-finish-load', () => this._stand());
     // Nur diese Leiste: der Kanal sitzt auf ihrem eigenen webContents.ipc.
-    leiste.webContents.ipc.on(LEISTE_KANAL, (_event, wert) => {
+    leiste.webContents.ipc.on(LEISTE_KANAL, (event, wert) => {
+      // Zweites Schloss: nur der Hauptrahmen der Leiste (sie hat keine Unterrahmen).
+      if (event && event.senderFrame && event.senderFrame !== leiste.webContents.mainFrame) return;
       const aktion = leistenAktion(wert);
       if (aktion && this.onAktion) this.onAktion(aktion, this.pfad);
     });
@@ -197,8 +226,16 @@ class KonzeptAnsicht {
   /**
    * Zeichnet html (Datei pfad) und haengt Leiste und Ansicht an mainWindow. Wirft bei abgelehntem Pfad,
    * zu grosser Datei, nicht bestaetigtem Proxy oder Ladefehler – dann bleibt nichts offen.
+   * Aufrufe laufen hintereinander (Doppelklick): jeder schliesst das vorige Konzept, nie bleibt eine zweite
+   * Ansicht unsichtbar stehen.
    */
-  async zeigen({ mainWindow, pfad, html }) {
+  zeigen(args) {
+    const lauf = this._reihe.then(() => this._zeigen(args));
+    this._reihe = lauf.catch(() => {});
+    return lauf;
+  }
+
+  async _zeigen({ mainWindow, pfad, html }) {
     const geprueft = konzeptOeffnenPfad(pfad);
     if (geprueft === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
     if (typeof html !== 'string' || html.length === 0) throw new Error('Leere Datei');
@@ -212,18 +249,20 @@ class KonzeptAnsicht {
     const view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES } });
     this.view = view;
     const wc = view.webContents;
+    // Ereignisse dieser Ansicht schliessen nur sie selbst, nie ein spaeter geoeffnetes Konzept.
+    const nurDiese = () => { if (this.view === view) this.schliessen(); };
     absperren(wc, {
       onFremdeAdresse: (ziel) => {
         // Nur das Schema, nie die Adresse selbst ins Protokoll.
         const schema = /^([a-z][a-z0-9+.-]*):/i.exec(String(ziel || ''));
         this.logger.warn(`[KonzeptAnsicht] fremde Adresse (${schema ? schema[1] : '?'}) – geschlossen`);
-        this.schliessen();
+        nurDiese();
       },
     });
     wc.on('did-navigate', () => { this.navigationen += 1; });
     wc.on('render-process-gone', (_event, details) => {
       this.logger.warn(`[KonzeptAnsicht] Renderer weg (${details && details.reason}) – geschlossen`);
-      this.schliessen();
+      nurDiese();
     });
     this.fenster = mainWindow;
     mainWindow.addBrowserView(leiste);
@@ -232,9 +271,11 @@ class KonzeptAnsicht {
     try {
       await wc.loadURL(KONZEPT_URL);
     } catch (err) {
-      await this.schliessen();
+      if (this.view === view) await this.schliessen();
       throw new Error(`Konzept nicht geladen: ${err.message}`);
     }
+    // Waehrend des Ladens geschlossen (anderer Reiter, Lesefassung): nicht als gezeigt melden.
+    if (this.view !== view) throw new Error('Konzept nicht geladen: inzwischen geschlossen');
     return { gezeigt: true };
   }
 
@@ -279,5 +320,5 @@ module.exports = {
   KonzeptAnsicht,
   KONZEPT_CSP, KONZEPT_PARTITION, KONZEPT_SCHEMA, KONZEPT_URL, LEISTE_HOEHE, LEISTE_KANAL, LEISTE_STAND, MAX_ZEICHEN,
   TOTER_PROXY, TOTER_PROXY_ERWARTET, WEB_PREFERENCES,
-  absperren, anfrageErlaubt, konzeptAntwort, leistenAktion, sitzungEinrichten, titelAus,
+  absperren, adresseBleibt, anfrageErlaubt, konzeptAntwort, leistenAktion, sitzungEinrichten, titelAus,
 };

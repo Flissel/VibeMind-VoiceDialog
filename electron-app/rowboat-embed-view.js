@@ -33,7 +33,11 @@ const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl, onKonzeptZeigen } = {}) {
   // Der Konzept-Kanal ist immer da (auch wenn Rowboat ihn nicht meldet) und wird nie weitergereicht.
   const eigene = [KONZEPT_ZEIGEN_KANAL];
-  webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, (_event, args) => konzeptGezeichnetZeigen(args, onKonzeptZeigen));
+  webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, (event, args) => {
+    // Zweites Schloss: nur Rowboats Hauptrahmen (Unterrahmen haben heute ohnehin kein Preload).
+    if (!event || event.senderFrame !== webContents.mainFrame) throw new Error('Nur aus Rowboats Oberflaeche');
+    return konzeptGezeichnetZeigen(args, onKonzeptZeigen);
+  });
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {

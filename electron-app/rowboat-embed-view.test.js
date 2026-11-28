@@ -8,7 +8,7 @@ function fakeWebContents() {
   const handlers = new Map();
   const sent = [];
   return {
-    handlers, sent, destroyed: false,
+    handlers, sent, destroyed: false, mainFrame: { name: 'haupt' },
     ipc: {
       handle: (ch, fn) => { if (handlers.has(ch)) throw new Error(`doppelt: ${ch}`); handlers.set(ch, fn); },
       removeHandler: (ch) => handlers.delete(ch),
@@ -43,7 +43,7 @@ test('Gezeichnet: voice beantwortet den Kanal selbst, nie als invoke, auch wenn 
     onKonzeptZeigen: async (pfad) => { gezeigt.push(pfad); return { gezeigt: true }; },
   });
   const h = wc.handlers.get(KONZEPT_ZEIGEN_KANAL);
-  assert.deepEqual(await h({}, { path: 'knowledge\\Konzepte\\.\\Quitte.html' }), { gezeigt: true });
+  assert.deepEqual(await h({ senderFrame: wc.mainFrame }, { path: 'knowledge\\Konzepte\\.\\Quitte.html' }), { gezeigt: true });
   assert.deepEqual(gezeigt, ['knowledge/Konzepte/Quitte.html']);
   assert.deepEqual(client.calls, []);
 });
@@ -59,8 +59,8 @@ test('Gezeichnet: Ausbrueche, Kanal, fremde Ordner und Nicht-HTML werden abgeleh
     'Knowledge\\KANAL \\a.html', 'knowledge/Kanal::$INDEX_ALLOCATION/a.html', 'knowledge/a.html:strom.html', 'config/a.html', 'C:\\Windows\\a.html', 'knowledge/a.md', 'knowledge/a\u0000.html',
     'knowledge/' + 'a'.repeat(1100) + '.html', '', 42,
   ];
-  for (const p of boese) await assert.rejects(async () => h({}, { path: p }), /Pfad abgelehnt/, String(p));
-  await assert.rejects(async () => h({}, null), /Pfad abgelehnt/);
+  for (const p of boese) await assert.rejects(async () => h({ senderFrame: wc.mainFrame }, { path: p }), /Pfad abgelehnt/, String(p));
+  await assert.rejects(async () => h({ senderFrame: wc.mainFrame }, null), /Pfad abgelehnt/);
   assert.deepEqual(gezeigt, []);
   assert.deepEqual(client.calls, []);
 });
@@ -68,10 +68,21 @@ test('Gezeichnet: Ausbrueche, Kanal, fremde Ordner und Nicht-HTML werden abgeleh
 test('Gezeichnet ohne Ansicht: gezeigt false; Fehler der Ansicht kommen als Fehler an', async () => {
   const wc = fakeWebContents();
   attachEmbedIpc(wc, fakeClient(), []);
-  assert.deepEqual(await wc.handlers.get(KONZEPT_ZEIGEN_KANAL)({}, { path: 'knowledge/a.html' }), { gezeigt: false });
+  assert.deepEqual(await wc.handlers.get(KONZEPT_ZEIGEN_KANAL)({ senderFrame: wc.mainFrame }, { path: 'knowledge/a.html' }), { gezeigt: false });
   const wc2 = fakeWebContents();
   attachEmbedIpc(wc2, fakeClient(), [], { onKonzeptZeigen: async () => { throw new Error('Abschottung nicht bestaetigt'); } });
-  await assert.rejects(async () => wc2.handlers.get(KONZEPT_ZEIGEN_KANAL)({}, { path: 'knowledge/a.html' }), /Abschottung/);
+  await assert.rejects(async () => wc2.handlers.get(KONZEPT_ZEIGEN_KANAL)({ senderFrame: wc2.mainFrame }, { path: 'knowledge/a.html' }), /Abschottung/);
+});
+
+test('Gezeichnet: nur aus Rowboats Hauptrahmen; ein Unterrahmen oder ein Aufruf ohne Rahmen wird abgelehnt', async () => {
+  const wc = fakeWebContents();
+  const gezeigt = [];
+  attachEmbedIpc(wc, fakeClient(), [], { onKonzeptZeigen: async (pfad) => { gezeigt.push(pfad); return { gezeigt: true }; } });
+  const h = wc.handlers.get(KONZEPT_ZEIGEN_KANAL);
+  await assert.rejects(async () => h({ senderFrame: { name: 'unter' } }, { path: 'knowledge/a.html' }), /Rowboats Oberflaeche/);
+  await assert.rejects(async () => h({}, { path: 'knowledge/a.html' }), /Rowboats Oberflaeche/);
+  await assert.rejects(async () => h(null, { path: 'knowledge/a.html' }), /Rowboats Oberflaeche/);
+  assert.deepEqual(gezeigt, []);
 });
 
 test('Push geht an die Ansicht, nach detach nicht mehr; Handler sind entfernt', () => {
