@@ -47,6 +47,7 @@
     <script defer src="sentence-answer.js"></script>
     <script defer src="multiverse.js"></script>
     <script defer src="bubble-labels.js"></script>
+    <script defer src="datenbank-hinweis.js"></script>
     <script defer src="result-target.js"></script>
     <script defer src="task-navigate.js"></script>
     <!-- before ideas-chat.js: the chat of a bubble asks it for its "?" when it builds its row -->
@@ -758,7 +759,17 @@
             }
 
             switch (message.type) {
+                case 'database_status':
+                    // Datenbank weg/wieder da: Hinweis statt leerer Liste (renderer/datenbank-hinweis.js).
+                    if (window.DatenbankHinweis) window.DatenbankHinweis.zeige(document, message);
+                    break;
+
                 case 'bubbles_sync':
+                    // Liste fehlt, weil die Datenbank nicht antwortet: Szene behalten, Hinweis zeigen.
+                    if (window.DatenbankHinweis && !window.DatenbankHinweis.syncErlaubt(message)) {
+                        window.DatenbankHinweis.zeige(document, message);
+                        break;
+                    }
                     // Update bubbles from Python
                     if (window.multiverseApp && message.bubbles) {
                         window.multiverseApp.syncBubbles(message.bubbles);

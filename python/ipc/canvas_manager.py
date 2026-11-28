@@ -14,6 +14,28 @@ from electron_backend import debug_log
 
 logger = logging.getLogger(__name__)
 
+# Seconds between reconnect probes while the database is unreachable (the last value repeats).
+RECONNECT_DELAYS = [5, 10, 20, 30]
+
+# PostgREST/gateway answers that mean "the database behind it does not answer".
+_UNREACHABLE_MARKERS = ("PGRST000", "PGRST001", "upstream", "Connection refused", "timed out")
+
+
+def is_connection_error(err: Exception) -> bool:
+    """True when the database (or the gateway in front of it) is not reachable at all.
+
+    urllib raises URLError / OSError / TimeoutError for a host that is down; PostgREST answers
+    PGRST000/PGRST001 when it cannot reach Postgres, and the gateway mentions its upstream.
+    """
+    import urllib.error
+
+    if isinstance(err, (urllib.error.URLError, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(err, OSError):
+        return True
+    text = str(err)
+    return any(m in text for m in _UNREACHABLE_MARKERS)
+
 
 class CanvasManager:
     """Manages canvas/bubble state and operations for the Electron backend."""
@@ -25,6 +47,60 @@ class CanvasManager:
         # renderer's get_bubbles ran over each other: every bubble met its own copy).
         self._load_lock = threading.Lock()
         self._positions_written = set()   # bubbles whose new position was written once
+        # Database reachability: None = not tried yet, False = unreachable (a retry thread runs), True = answered.
+        self.db_erreichbar: Optional[bool] = None
+        self._last_load_ok = True
+        self._retry_thread: Optional[threading.Thread] = None
+        self._retry_stop = threading.Event()
+        self.retry_delays = RECONNECT_DELAYS
+
+    # ========================================================================
+    # DATABASE REACHABILITY
+    # ========================================================================
+
+    def _db_unreachable(self, err: Exception) -> None:
+        """Remember the outage, tell the renderer once, and start the retry thread."""
+        was = self.db_erreichbar
+        self.db_erreichbar = False
+        if was is not False:
+            logger.warning(f"Database unreachable, retrying in the background: {err}")
+            self.send_message({"type": "database_status", "reachable": False})
+        if self._retry_thread is None or not self._retry_thread.is_alive():
+            self._retry_stop.clear()
+            self._retry_thread = threading.Thread(target=self._retry_loop, name="db-reconnect", daemon=True)
+            self._retry_thread.start()
+
+    def _db_reachable(self) -> None:
+        was = self.db_erreichbar
+        self.db_erreichbar = True
+        if was is False:
+            logger.info("Database reachable again")
+            self.send_message({"type": "database_status", "reachable": True})
+
+    def _retry_loop(self) -> None:
+        """Probe until the database answers, then let the renderer reload its list."""
+        attempt = 0
+        while not self._retry_stop.is_set():
+            delay = self.retry_delays[min(attempt, len(self.retry_delays) - 1)]
+            attempt += 1
+            if self._retry_stop.wait(delay):
+                return
+            repo = self.backend.ideas_repo
+            if repo is None:
+                continue
+            try:
+                repo.list_top_level(limit=1, order_by="created_at DESC")
+            except Exception as e:
+                if is_connection_error(e):
+                    continue
+                logger.warning(f"Database answers again, but with an error: {e}")
+            self._db_reachable()
+            # The renderer re-requests the list (get_bubbles), which reloads from the database.
+            self.send_message({"type": "force_resync_bubbles"})
+            return
+
+    def stop_reconnect(self) -> None:
+        self._retry_stop.set()
 
     # ========================================================================
     # COLLISION / POSITION
@@ -92,11 +168,20 @@ class CanvasManager:
         """
         if not self._load_lock.acquire(blocking=False):
             with self._load_lock:
-                return          # the other load has just put the bubbles in place
+                return self._last_load_ok   # the other load has just put the bubbles in place
         try:
+            kept = None
             if clear:
+                # Kept so a failed load does not leave the app with nothing (database unreachable).
+                kept = (dict(self.backend.bubbles), dict(self.backend.bubble_id_map), self.backend.next_bubble_id)
                 self._clear_bubbles()
-            self._load_bubbles_locked()
+            ok = self._load_bubbles_locked() is not False
+            if not ok and kept is not None and not self.backend.bubbles:
+                self.backend.bubbles.update(kept[0])
+                self.backend.bubble_id_map.update(kept[1])
+                self.backend.next_bubble_id = kept[2]
+            self._last_load_ok = ok
+            return ok
         finally:
             self._load_lock.release()
 
@@ -153,22 +238,28 @@ class CanvasManager:
                 # PGRST002 = schema cache warm-up. Other errors are
                 # not worth retrying (network down, auth missing, ...).
                 if "PGRST002" not in err_str and "schema cache" not in err_str:
+                    if is_connection_error(e):
+                        # Database down: no empty list, a notice and a reconnect in the background.
+                        self._db_unreachable(e)
+                        return False
                     logger.warning(
                         f"Failed to load bubbles from database "
                         f"(non-retryable): {e}"
                     )
-                    return
+                    return False
                 # Last attempt: emit a warning and bail out
                 if attempt == len(retry_delays) - 1:
                     logger.warning(
                         f"Failed to load bubbles after "
                         f"{len(retry_delays)} attempts: {e}"
                     )
-                    return
+                    self._db_unreachable(e)
+                    return False
 
         if ideas is None:
             # All attempts exhausted; the loop already logged a warning.
-            return
+            return False
+        self._db_reachable()
 
         try:
             import math

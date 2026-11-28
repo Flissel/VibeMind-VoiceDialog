@@ -891,10 +891,11 @@ class ElectronBackend:
         if msg_type == "get_bubbles":
             bubbles_data = self._canvas_mgr.get_all_bubbles()
             debug_log(f"Sending {len(bubbles_data)} bubbles")
-            self.send_message({
-                "type": "bubbles_sync",
-                "bubbles": bubbles_data
-            })
+            sync = {"type": "bubbles_sync", "bubbles": bubbles_data}
+            # Database unreachable: the renderer keeps its scene and shows a notice instead of an empty list.
+            if self._canvas_mgr.db_erreichbar is False:
+                sync["database_unreachable"] = True
+            self.send_message(sync)
 
         elif msg_type == "bubble_selected":
             bubble_id = message.get("bubble_id")
