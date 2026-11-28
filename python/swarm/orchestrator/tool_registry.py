@@ -871,6 +871,19 @@ class ToolRegistry:
         if os.getenv("MINIBOOK_ENABLED", "false").lower() != "true":
             return
 
+        # spaces.desktop.messaging gibt es in vibemind-os nicht mehr (entfernt mit ec98a0c6, siehe
+        # spaces/desktop/UEBERARBEITUNG.md, Abschnitt 7). Fehlt das Paket, ist das ein bekannter
+        # Stand und keine Warnung: messaging.send/read sind dann nicht da.
+        import importlib.util
+        try:
+            vorhanden = importlib.util.find_spec("spaces.desktop.messaging") is not None
+        except (ImportError, ValueError):
+            vorhanden = False
+        if not vorhanden:
+            self._logger.info("Messaging pipeline not available (spaces.desktop.messaging is not part of "
+                              "vibemind-os); messaging.send/read skipped")
+            return
+
         try:
             from spaces.desktop.messaging.messaging_pipeline import get_messaging_pipeline
             pipeline = get_messaging_pipeline()
