@@ -2154,6 +2154,10 @@ function setupIpcHandlers() {
     ipcMain.handle('orders:read', (event, teil) => (fromOrdersPage(event)
         ? require('./orders-data').readOrders({ teil: teil === 'pm' ? 'pm' : undefined })
         : { sections: [] }));
+    let pmProject = null;
+    ipcMain.handle('orders:pm-project', (event, slug) => (fromOrdersPage(event)
+        ? (pmProject || (pmProject = require('./pm-data').createPmProject()))(slug)
+        : { ok: false, text: 'Nicht erlaubt.' }));
     let pmChat = null;
     const pmChatOf = () => pmChat || (pmChat = require('./pm-data').createPmChat({ log: (line) => console.warn(line) }));
     ipcMain.handle('orders:pm-chat-state', (event) => (fromOrdersPage(event) ? pmChatOf().state() : { aktiv: false, text: '' }));
