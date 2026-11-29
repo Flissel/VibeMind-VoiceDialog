@@ -2580,6 +2580,8 @@ function setupIpcHandlers() {
             return { success: false, error: e.message };
         }
     });
+    ipcMain.handle('eyeterm:calibrate-cancel',
+        eyetermRpc('eyeterm_calibrate_cancel', 'eyeterm_calibrate_cancel_result', 5000));
 
     // ── ClawPort IPC → Python handlers ──
 
@@ -3217,7 +3219,10 @@ app.whenReady().then(async () => {
     }
 
     await startupPolicy.runExternalStartup('eyeTerm manager', async () => {
-        eyetermManager = new EyeTermManager(mainWindow);
+        // Karte zu beendet eine laufende Kalibrierung (Lauf 44: die Ansicht blieb sonst stehen).
+        eyetermManager = new EyeTermManager(mainWindow, {
+            onHide: () => sendToPython({ type: 'eyeterm_calibrate_cancel' }),
+        });
     });
     await startupPolicy.runExternalStartup('n8n-local', async () => {
         startN8nLocal({

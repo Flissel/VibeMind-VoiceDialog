@@ -20,6 +20,8 @@ class EyeTermManager {
     this._env = dependencies.env || process.env;
     this._overlayDeps = dependencies.overlayDeps || {};
     this.overlayReady = null;
+    // Wird beim Schliessen der Karte gerufen: main.js beendet damit eine laufende Kalibrierung.
+    this._onHide = typeof dependencies.onHide === 'function' ? dependencies.onHide : null;
     this.mainWindow = mainWindow;
     this.eyetermView = null;
     this.isVisible = false;
@@ -132,11 +134,14 @@ class EyeTermManager {
     const api = window.vibemindEyeterm;
     const el = (id) => document.getElementById(id);
     let strom = null;
+    let kalibriert = false;
     function zeigen(s) {
       const laeuft = s && (s.status === 'running' || s.status === 'started' || s.status === 'already_running');
       el('start').disabled = !!laeuft;
       el('stopp').disabled = !laeuft;
       el('kal').disabled = !laeuft;
+      kalibriert = !!(laeuft && s.kalibrierung_aktiv);
+      el('kal').textContent = kalibriert ? 'Abbrechen' : 'Kalibrieren';
       el('punkt').disabled = !laeuft;
       el('punkt').classList.toggle('an', !!(s && s.punkt));
       const neu = laeuft ? (s.stream || strom) : null;
@@ -149,8 +154,9 @@ class EyeTermManager {
       if (!laeuft) text = (s && s.message) ? String(s.message) : 'Kamera aus.';
       else if (s.kalibrierung_aktiv) text = String(s.anweisung || 'Kalibrierung …');
       else if (s.kamera_offen === false) text = 'Kamera wird geoeffnet …';
+      else if (s.hinweis) text = String(s.hinweis);
       el('info').textContent = text;
-      el('info').style.display = (text && !(laeuft && strom && !s.kalibrierung_aktiv)) ? 'flex' : 'none';
+      el('info').style.display = (text && (!(laeuft && strom) || s.kalibrierung_aktiv || s.hinweis)) ? 'flex' : 'none';
     }
     async function holen() {
       try { zeigen(await api.status()); } catch (e) { /* Python noch nicht bereit */ }
@@ -158,7 +164,11 @@ class EyeTermManager {
     el('zu').onclick = () => api.toggle();
     el('start').onclick = async () => { el('start').disabled = true; zeigen(await api.start()); };
     el('stopp').onclick = async () => { zeigen(await api.stop()); };
-    el('kal').onclick = async () => { await api.calibrate(); holen(); };
+    // Waehrend der Kalibrierung heisst der Knopf "Abbrechen" (sonst begann sie beim zweiten Druck von vorn).
+    el('kal').onclick = async () => { await (kalibriert ? api.calibrateCancel() : api.calibrate()); holen(); };
+    document.addEventListener('keydown', async (e) => {
+      if (e.key === 'Escape' && kalibriert) { await api.calibrateCancel(); holen(); }
+    });
     el('punkt').onclick = async () => { await api.togglePunkt(); holen(); };
     holen();
     setInterval(holen, 2000);
@@ -195,6 +205,9 @@ class EyeTermManager {
     this.mainWindow.removeBrowserView(this.eyetermView);
     this.isVisible = false;
     _etLog('Camera preview hidden');
+    if (this._onHide) {
+      try { this._onHide(); } catch (e) { _etLog('onHide:', e.message); }
+    }
   }
 
   /**

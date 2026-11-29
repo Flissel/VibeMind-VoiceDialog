@@ -1503,6 +1503,8 @@ class ElectronBackend:
             asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_cursor())
         elif msg_type == "eyeterm_calibrate":
             asyncio.create_task(self._eyeterm.handle_eyeterm_calibrate())
+        elif msg_type == "eyeterm_calibrate_cancel":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_calibrate_cancel())
         elif msg_type == "eyeterm_toggle_punkt":
             asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_punkt(message))
         elif msg_type == "eyeterm_status":

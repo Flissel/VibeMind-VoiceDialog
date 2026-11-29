@@ -116,6 +116,7 @@ class EyeTermHandlers:
             "kalibriert": s.get("kalibriert"),
             "kalibrierung_aktiv": s.get("kalibrierung_aktiv"),
             "anweisung": s.get("anweisung"),
+            "hinweis": s.get("hinweis"),
             "punkt": s.get("punkt"),
             **_adressen(s),
         })
@@ -145,6 +146,25 @@ class EyeTermHandlers:
         self.send_message({"type": "eyeterm_calibrate_result", "success": bool(antwort.get("ok")),
                            "message": "Kalibrierung gestartet" if antwort.get("ok")
                            else antwort.get("grund", "EyeTerm nicht bereit")})
+
+    async def handle_eyeterm_calibrate_cancel(self):
+        """Beendet eine laufende Kalibrierung (Escape, Karte zu, Knopf "Abbrechen").
+
+        Die Ansicht in der App nimmt ``calibration_done`` weg. Das schickt EyeTerm selbst, wenn
+        eine Kalibrierung lief; sonst schicken wir es hier, damit keine alte Ansicht stehen bleibt.
+        """
+        inst = _INSTANZ
+        lief = False
+        abbrechen = getattr(inst, "kalibrierung_abbrechen", None) if inst is not None else None
+        if callable(abbrechen):
+            try:
+                lief = bool(abbrechen().get("abgebrochen"))
+            except Exception as e:  # noqa: BLE001
+                debug_log(f"eyeTerm calibrate cancel error: {type(e).__name__}")
+        if not lief:
+            self.send_message({"type": "calibration_done", "abgebrochen": True})
+        self.send_message({"type": "eyeterm_calibrate_cancel_result", "success": True,
+                           "abgebrochen": lief})
 
     async def handle_eyeterm_blick(self):
         """Der letzte Blickpunkt als Zahl: genau ``{x, y, gueltig, monitor, zeit}``."""

@@ -157,3 +157,51 @@ def test_tastenkuerzel_zeigt_nur_die_karte():
     block = text[start:text.index("});", start)]
     assert "eyetermManager.toggle()" in block
     assert "eyeterm_start" not in block  # keine Kamera ueber das Kuerzel
+
+
+class MitAbbruch(Attrappe):
+    def __init__(self, broadcast=None):
+        super().__init__(broadcast)
+        self.kalibrierung_laeuft = False
+
+    def calibrate(self):
+        self.kalibrierung_laeuft = True
+        return super().calibrate()
+
+    def kalibrierung_abbrechen(self):
+        lief, self.kalibrierung_laeuft = self.kalibrierung_laeuft, False
+        return {"ok": True, "abgebrochen": lief}
+
+
+def test_abbruch_beendet_laufende_kalibrierung():
+    Attrappe.instanzen = []
+    eh._setze_instanz(None)
+    b = Backend()
+    h = eh.EyeTermHandlers(b, fabrik=MitAbbruch, eingeschaltet=lambda: True)
+    lauf(h.handle_eyeterm_start({}))
+    lauf(h.handle_eyeterm_calibrate())
+    vorher = len(b.gesendet)
+    lauf(h.handle_eyeterm_calibrate_cancel())
+    neu = b.gesendet[vorher:]
+    # EyeTerm meldet calibration_done selbst; hier nur das Ergebnis
+    assert neu == [{"type": "eyeterm_calibrate_cancel_result", "success": True, "abgebrochen": True}]
+    assert Attrappe.instanzen[0].kalibrierung_laeuft is False
+
+
+def test_abbruch_ohne_kalibrierung_raeumt_alte_ansicht_weg():
+    b, h = bauen()
+    lauf(h.handle_eyeterm_calibrate_cancel())  # keine Instanz, z. B. nach Stopp
+    assert b.gesendet == [{"type": "calibration_done", "abgebrochen": True},
+                          {"type": "eyeterm_calibrate_cancel_result", "success": True,
+                           "abgebrochen": False}]
+    lauf(h.handle_eyeterm_start({}))  # Attrappe ohne kalibrierung_abbrechen: kein Absturz
+    lauf(h.handle_eyeterm_calibrate_cancel())
+    assert b.gesendet[-2]["type"] == "calibration_done"
+
+
+def test_abbruch_im_backend_verdrahtet():
+    pfad = os.path.join(os.path.dirname(__file__), "..", "electron_backend.py")
+    with open(pfad, encoding="utf-8") as f:
+        text = f.read()
+    assert '"eyeterm_calibrate_cancel"' in text
+    assert "handle_eyeterm_calibrate_cancel()" in text
