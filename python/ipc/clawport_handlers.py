@@ -37,6 +37,12 @@ def trusted_ui_context(message: dict):
     return context or None
 
 
+def ui_context_with_gaze(message: dict):
+    """trusted_ui_context plus where the person looked (ipc/satz_blick.py, only while EyeTerm runs)."""
+    from ipc.satz_blick import mit_blick
+    return mit_blick(trusted_ui_context(message))
+
+
 class ClawPortHandlers:
     """Handles IPC messages for the ClawPort dashboard tabs."""
 
@@ -224,7 +230,7 @@ class ClawPortHandlers:
             # What the app has on screen (open bubble, visible cards) travels with the sentence,
             # unchanged, up to the request to the Brain.
             # eingabe "getippt" stays only with the proof of the main process (trusted_ui_context).
-            ui_context = trusted_ui_context(message)
+            ui_context = ui_context_with_gaze(message)
             if isinstance(ui_context, dict) and ui_context:
                 from swarm.event_team.task_seeder import TaskContext
                 result = await orchestrator.process_intent(
