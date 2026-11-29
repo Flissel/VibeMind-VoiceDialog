@@ -7,25 +7,78 @@ dispatch, and coordinated shutdown.
 """
 
 import asyncio
+import json
 import os
+import re
 import threading
+import time
 import subprocess
 from typing import Dict
 
 from electron_backend import debug_log
 
 
-def voice_context():
+SESSION_ENV = "VIBEMIND_SITZUNG"          # set by the main process of the app (chat-input.js)
+ORT_MAX_BYTES = 200_000                    # a context larger than this goes as its space only
+ABSCHRIFT_MAX_AGE_S = 15.0
+ABSCHRIFT_MAX_CHARS = 2000
+_PLAIN_SPACE = re.compile(r"^[a-z0-9_]{1,32}$")
+_PLAIN_SESSION = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+# What the page may never say through this way: the mark of the person and its relatives
+# (chat-input.js sets them, only for a typed sentence), and what this module sets itself.
+_NOT_FROM_THE_PAGE = ("eingabe", "eingabe_beleg", "eingabe_art", "bestaetigt_nativ",
+                      "fernsteuerung_offen", "trace_id", "sitzung", "abschrift")
+
+
+def ort_saeubern(context):
+    """What the page said is on screen, cleaned for a spoken sentence, or None.
+
+    It came over the generic channel of the app, which any page could use: it proves nothing.
+    So every mark of the person is dropped, a context without a plain space is no context, and
+    one that is too large goes as its space only.
+    """
+    if not isinstance(context, dict):
+        return None
+    space = context.get("space")
+    if not isinstance(space, str) or not _PLAIN_SPACE.match(space):
+        return None
+    clean = {k: v for k, v in context.items() if isinstance(k, str) and k not in _NOT_FROM_THE_PAGE}
+    try:
+        size = len(json.dumps(clean, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return {"space": space}
+    return clean if size <= ORT_MAX_BYTES else {"space": space}
+
+
+def voice_context(ort=None, abschrift=None, sitzung=None):
     """The context of one spoken sentence: its own trace id, as the chat fields of the app send one.
 
     The Brain puts the trace on every event of the run and on its answer, so the trace of each
     sentence stays its own, also for voice (routing 24.11.). The same form as the text path
-    (clawport_handlers: TaskContext with ui_context); nothing on screen is claimed here.
+    (clawport_handlers: TaskContext with ui_context).
+
+    Without a place nothing on screen is claimed, only the trace. With one the sentence
+    carries what a typed one carries (vibemind-os core/satz_ereignis.py):
+      ort        what the page said is on screen when the sentence was spoken (ort_saeubern)
+      abschrift  the words as transcribed; the sentence itself is the wording of the voice model
+      sitzung    the session of this start of the app
+    It is marked `eingabe_art: "gesprochen"`. It never carries `eingabe`: a spoken sentence is
+    not a typed one, and the Brain runs Desktop tasks only for those.
     """
     import uuid
     from swarm.event_team.task_seeder import TaskContext
 
-    return TaskContext(metadata={"ui_context": {"trace_id": "sprache-" + uuid.uuid4().hex}})
+    # Only with a place: for the Brain a context is a signal of its own (it then looks for fixed
+    # sentences of the Ideas space). Without one the sentence goes as before, with its trace only.
+    ui_context = dict(ort_saeubern(ort) or {})
+    if ui_context:
+        ui_context["eingabe_art"] = "gesprochen"
+        if isinstance(abschrift, str) and abschrift.strip():
+            ui_context["abschrift"] = abschrift.strip()[:ABSCHRIFT_MAX_CHARS]
+        if isinstance(sitzung, str) and _PLAIN_SESSION.match(sitzung):
+            ui_context["sitzung"] = sitzung
+    ui_context["trace_id"] = "sprache-" + uuid.uuid4().hex
+    return TaskContext(metadata={"ui_context": ui_context})
 
 
 class VoiceManager:
@@ -601,9 +654,11 @@ class VoiceManager:
             # decoupled from the voice event loop. The thread sleeps 1.5s
             # (so Rachel finishes speaking), runs the orchestrator with its
             # own event loop, then delivers results back via main loop.
+            # Ask the page now what is on screen: the answer comes while the thread waits
+            # its 1.5 s, so the sentence carries the place of the moment it was spoken.
             thread = threading.Thread(
                 target=self._dispatch_in_thread,
-                args=(user_request,),
+                args=(user_request, self._ort_fragen()),
                 daemon=True,
             )
             thread.start()
@@ -638,7 +693,46 @@ class VoiceManager:
             debug_log(f"[REALTIME TOOL] Unknown tool: {name}")
             return f"Unbekanntes Tool: {name}"
 
-    def _dispatch_in_thread(self, user_request: str) -> None:
+    # ── The place of a spoken sentence (renderer/satz-ort.js answers) ──────────────────────
+
+    def _ort_fragen(self):
+        """Ask the page what is on screen; returns the id of the question, or None. Never raises."""
+        try:
+            import uuid
+
+            frage = uuid.uuid4().hex
+            self._ort_frage = frage
+            self._ort_antwort = None
+            self.send_message({"type": "ort_frage", "id": frage})
+            return frage
+        except Exception as e:  # noqa: BLE001 - the sentence goes on without a place
+            debug_log(f"[ORT] Frage nicht gestellt: {type(e).__name__}")
+            return None
+
+    def ort_stand(self, message) -> None:
+        """The answer of the page to `ort_frage`. Only the answer to the open question counts."""
+        try:
+            if not isinstance(message, dict) or message.get("id") != getattr(self, "_ort_frage", None):
+                return
+            self._ort_antwort = (message.get("id"), ort_saeubern(message.get("context")))
+        except Exception as e:  # noqa: BLE001
+            debug_log(f"[ORT] Antwort verworfen: {type(e).__name__}")
+
+    def _ort_holen(self, frage):
+        """The cleaned place for the question `frage`, or None (no answer in time, another question)."""
+        antwort = getattr(self, "_ort_antwort", None)
+        if not frage or not isinstance(antwort, tuple) or antwort[0] != frage:
+            return None
+        return antwort[1]
+
+    def _abschrift_holen(self):
+        """The last finished transcript, when it is fresh enough to belong to this sentence."""
+        letzte = getattr(self, "_abschrift", None)
+        if not isinstance(letzte, tuple) or time.monotonic() - letzte[1] > ABSCHRIFT_MAX_AGE_S:
+            return None
+        return letzte[0]
+
+    def _dispatch_in_thread(self, user_request: str, ort_frage=None) -> None:
         """
         Complete dispatch in a pure background thread.
 
@@ -659,7 +753,8 @@ class VoiceManager:
             _time.sleep(1.5)
 
             debug_log("[DISPATCH] Thread: running orchestrator...")
-            result = self._run_orchestrator_blocking(user_request)
+            result = self._run_orchestrator_blocking(
+                user_request, ort=self._ort_holen(ort_frage), abschrift=self._abschrift_holen())
             debug_log(f"[DISPATCH] Thread: orchestrator done, delivering result...")
 
             # Deliver result on main event loop
@@ -676,7 +771,7 @@ class VoiceManager:
             import traceback
             traceback.print_exc()
 
-    def _run_orchestrator_blocking(self, user_request: str):
+    def _run_orchestrator_blocking(self, user_request: str, ort=None, abschrift=None):
         """
         Run orchestrator with its own event loop (called from background thread).
 
@@ -690,7 +785,8 @@ class VoiceManager:
         asyncio.set_event_loop(new_loop)
         try:
             result = new_loop.run_until_complete(
-                orchestrator.process_intent(user_request, context=voice_context())
+                orchestrator.process_intent(user_request, context=voice_context(
+                    ort=ort, abschrift=abschrift, sitzung=os.environ.get(SESSION_ENV)))
             )
             return result
         except Exception as e:
@@ -965,6 +1061,10 @@ class VoiceManager:
         from electron_backend import HAS_SESSION_TOOLS, mark_user_speech
 
         debug_log(f"[USER SPEECH] {text}")
+        # Kept for the sentence the voice model sends next: its own wording goes to the Brain,
+        # the words as spoken go along as `abschrift` (voice_context).
+        if isinstance(text, str) and text.strip():
+            self._abschrift = (text, time.monotonic())
 
         # Track user speech time to suppress "Bist du noch da?" keepalives
         if HAS_SESSION_TOOLS and mark_user_speech:

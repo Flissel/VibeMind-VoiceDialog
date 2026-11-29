@@ -901,6 +901,10 @@ class ElectronBackend:
             bubble_id = message.get("bubble_id")
             logger.info(f"Bubble selected: {bubble_id}")
 
+        elif msg_type == "ort_stand":
+            # the page answers the voice part's question what is on screen (renderer/satz-ort.js)
+            self._voice_mgr.ort_stand(message)
+
         elif msg_type == "enter_bubble":
             bubble_id = message.get("bubble_id")
             self._canvas_mgr.enter_bubble(bubble_id)
