@@ -4,16 +4,17 @@
  * - Each sentence of the field goes to OpenFang (POST /api/agents/<id>/message); the id is looked up by name
  *   (GET /api/agents) and looked up again once when OpenFang answers 404 (it renews ids on every restart).
  * - The key of OpenFang (OPENFANG_API_KEY) stays here; the renderer gets the answer text, nothing else.
- * - Whether the agent has its n8n tools is read from the OpenFang configuration: an [[mcp_servers]] block
- *   named "n8n". Without it the field says that they are still missing; talking still works.
+ * - The field says nothing about the n8n tools: brain-n8n gets them from the subscription wrapper
+ *   (claude_subscription_policy.py), not from OpenFang, and the app has no reliable way to read that.
+ *   The old notice read OpenFang's config.toml and stayed after the tools came (Lauf 43e).
+ * - A reset of the agent's session in OpenFang gives it a new session id (GET /api/agents/<id>). When the id
+ *   changed since the last sentence, the answer says newSession and the field starts a new history; open
+ *   proposals of the old one are dropped.
  * - Activating is never done by the agent. It writes a line "AKTIVIEREN: <id> | <name>"; the field shows a
  *   question with [Ja, aktivieren] [Nein]. Only a "Ja" for a proposal made in this chat activates, once,
  *   through the n8n REST interface (n8n-access.js n8nActivateRest).
  * - A line "WORKFLOW: <id>" names a workflow the agent made or changed; the editor on the right shows it.
  */
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { openfangBaseUrl } = require('./openfang-access');
 const { n8nActivateRest, n8nWorkflowInfo, isWorkflowId } = require('./n8n-access');
 
@@ -33,7 +34,7 @@ const TEXT = Object.freeze({
   noAgent: `Der Agent ${AGENT} ist in OpenFang nicht eingerichtet.`,
   failed: 'Der VibeCoder hat nicht geantwortet. Bitte noch einmal versuchen.',
   failedWithReason: (reason) => `Der VibeCoder hat nicht geantwortet. OpenFang meldet: ${reason}`,
-  noTools: 'Dem VibeCoder fehlen noch seine n8n-Werkzeuge: Er kann mit dir planen, aber noch keine Workflows anlegen oder ändern.',
+  newSession: 'Verlauf neu begonnen: Die Sitzung des VibeCoders wurde zurückgesetzt, frühere Antworten kennt er nicht mehr.',
   unknownProposal: 'Diesen Vorschlag gibt es nicht (mehr). Es wurde nichts aktiviert.',
   unknownWorkflow: (id) => `Der VibeCoder schlägt vor, den Workflow ${id} zu aktivieren; n8n kennt ihn nicht oder antwortet nicht. Darum gibt es keinen Knopf dafür.`,
   alreadyActive: (name) => `„${name}" ist schon aktiv.`,
@@ -97,21 +98,6 @@ async function reasonOfResponse(res) {
   }
 }
 
-/** Whether the OpenFang configuration has an MCP server named "n8n". Only the name is read. */
-function hasN8nTools(configText) {
-  if (typeof configText !== 'string') return false;
-  const blocks = configText.split(/^\s*\[\[mcp_servers\]\]\s*$/m).slice(1);
-  return blocks.some((block) => {
-    const body = block.split(/^\s*\[/m)[0];
-    return /^\s*name\s*=\s*["']n8n["']\s*$/m.test(body);
-  });
-}
-
-function openfangConfigPath(env) {
-  const home = (typeof env.OPENFANG_HOME === 'string' && env.OPENFANG_HOME.trim()) || path.join(os.homedir(), '.openfang');
-  return path.join(home, 'config.toml');
-}
-
 /** "AKTIVIEREN: <id> | <name>" lines and "WORKFLOW: <id>" lines of an answer; the text without them. */
 function readAnswer(text) {
   const proposals = [];
@@ -131,8 +117,9 @@ function readAnswer(text) {
   return { text: kept.join('\n').trim(), proposals, changed };
 }
 
-function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, readFile = fs.readFileSync, log = () => {}, now = Date.now } = {}) {
+function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, log = () => {}, now = Date.now } = {}) {
   let agentId = null;
+  let lastSession = null;       // session id of brain-n8n at the last sentence
   let nextProposal = 1;
   const proposals = new Map();  // proposal id -> { workflowId, name }
 
@@ -147,18 +134,31 @@ function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, 
     return agentId;
   }
 
-  function tools() {
+  /** The agent's current session id, or null when OpenFang does not say. Only that field is read. */
+  async function sessionOf(id) {
     try {
-      return hasN8nTools(readFile(openfangConfigPath(env), 'utf8'));
+      const res = await withTimeout(fetchImpl, `${openfangBaseUrl(env)}/api/agents/${encodeURIComponent(id)}`, { method: 'GET', headers: openfangHeaders(env) }, LIST_MS);
+      if (!res || !res.ok) return null;
+      const body = await res.json();
+      return body && typeof body.session_id === 'string' && body.session_id ? body.session_id : null;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
-  /** What the field shows above the chat: tools there or not. */
+  /** Whether the session changed since the last sentence (a reset in OpenFang); remembers the new one. */
+  async function sessionChanged(id) {
+    const session = await sessionOf(id);
+    if (!session) return false;
+    const changed = lastSession !== null && session !== lastSession;
+    lastSession = session;
+    if (changed) proposals.clear();
+    return changed;
+  }
+
+  /** What the field shows above the chat. */
   function state() {
-    const present = tools();
-    return { agent: AGENT, n8nTools: present, notice: present ? null : TEXT.noTools };
+    return { agent: AGENT };
   }
 
   async function post(id, text) {
@@ -184,20 +184,22 @@ function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, 
       log(`[VibeCoder] Agent ${AGENT} fehlt in OpenFang`);
       return { ok: false, error: TEXT.noAgent, ...state() };
     }
+    let newSession = await sessionChanged(id);
     try {
       let res = await post(id, sentence);
       if (res && res.status === 404) {
         id = await findAgent(true);
         if (!id) {
           log(`[VibeCoder] Agent ${AGENT} fehlt in OpenFang (nach 404)`);
-          return { ok: false, error: TEXT.noAgent, ...state() };
+          return { ok: false, error: TEXT.noAgent, newSession, ...state() };
         }
+        newSession = (await sessionChanged(id)) || newSession;
         res = await post(id, sentence);
       }
       if (!res || !res.ok) {
         log(`[VibeCoder] OpenFang antwortet mit ${res ? res.status : 'nichts'} nach ${took()}`);
         const reason = await reasonOfResponse(res);
-        return { ok: false, error: reason ? TEXT.failedWithReason(reason) : TEXT.failed, ...state() };
+        return { ok: false, error: reason ? TEXT.failedWithReason(reason) : TEXT.failed, newSession, ...state() };
       }
       log(`[VibeCoder] OpenFang antwortet mit ${res.status} nach ${took()}`);
       const type = (res.headers && typeof res.headers.get === 'function' && res.headers.get('content-type')) || '';
@@ -216,11 +218,11 @@ function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, 
         shown.push({ id: proposalId, workflowId: info.id, name: info.name, claimedName: p.name !== info.name ? p.name : undefined });
       }
       const reply = [answer.text, ...notes].filter(Boolean).join('\n');
-      return { ok: true, reply, proposals: shown, changed: answer.changed, ...state() };
+      return { ok: true, reply, proposals: shown, changed: answer.changed, newSession, ...state() };
     } catch (err) {
       const why = err && err.name === 'AbortError' ? 'Zeitlimit' : 'Fehler';
       log(`[VibeCoder] keine Antwort von OpenFang (${why}) nach ${took()}`);
-      return { ok: false, error: TEXT.failed, ...state() };
+      return { ok: false, error: TEXT.failed, newSession, ...state() };
     }
   }
 
@@ -237,4 +239,4 @@ function createVibeCoderChat({ env = process.env, fetchImpl = globalThis.fetch, 
   return { send, decide, state };
 }
 
-module.exports = { createVibeCoderChat, hasN8nTools, readAnswer, reasonOf, AGENT, FRAME, TEXT };
+module.exports = { createVibeCoderChat, readAnswer, reasonOf, AGENT, FRAME, TEXT };

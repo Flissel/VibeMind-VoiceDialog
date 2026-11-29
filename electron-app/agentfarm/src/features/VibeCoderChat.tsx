@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { VIBECODER_NOT_CONNECTED } from '../vibecoder'
+import { VIBECODER_NEW_SESSION, VIBECODER_NOT_CONNECTED } from '../vibecoder'
 
 // VibeCoder steps 4 and 5: the field is a chat with the OpenFang agent brain-n8n. The main process
-// (vibecoder-chat.js) talks to OpenFang and to n8n; this page only shows the answers, says when the n8n
-// tools are still missing, and asks the person before a workflow is activated.
+// (vibecoder-chat.js) talks to OpenFang and to n8n; this page only shows the answers, starts a new history
+// when the agent's session was reset in OpenFang, and asks the person before a workflow is activated.
 
 interface Proposal { id: string; workflowId: string; name: string; claimedName?: string }
 interface Line { role: 'user' | 'assistant' | 'note'; content: string }
-interface ChatState { n8nTools: boolean; notice: string | null }
 
 const api = typeof window !== 'undefined' ? (window as any).vibemindAgentFarm : null
 
@@ -15,15 +14,9 @@ export function VibeCoderChat({ onWorkflowChanged }: { onWorkflowChanged: (workf
   const [lines, setLines] = useState<Line[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  const [state, setState] = useState<ChatState | null>(null)
   const [open, setOpen] = useState<Proposal[]>([])
   const scrollRef = useRef<HTMLDivElement>(null)
   const connected = !!(api?.vibecoderSend && api?.vibecoderDecide)
-
-  useEffect(() => {
-    if (!api?.vibecoderState) return
-    api.vibecoderState().then((s: ChatState) => setState(s)).catch(() => {})
-  }, [])
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
@@ -39,7 +32,11 @@ export function VibeCoderChat({ onWorkflowChanged }: { onWorkflowChanged: (workf
     setSending(true)
     try {
       const result = await api.vibecoderSend(text)
-      if (result) setState({ n8nTools: !!result.n8nTools, notice: result.notice ?? null })
+      // A reset in OpenFang: the old answers are gone for the agent, so they go here too; the sentence just sent stays.
+      if (result?.newSession) {
+        setLines([{ role: 'note', content: VIBECODER_NEW_SESSION }, { role: 'user', content: text }])
+        setOpen([])
+      }
       if (!result?.ok) { add({ role: 'note', content: result?.error || VIBECODER_NOT_CONNECTED }); return }
       if (result.reply) add({ role: 'assistant', content: result.reply })
       if (Array.isArray(result.proposals) && result.proposals.length) setOpen(prev => [...prev, ...result.proposals])
@@ -78,11 +75,6 @@ export function VibeCoderChat({ onWorkflowChanged }: { onWorkflowChanged: (workf
         {!connected && (
           <p data-vibecoder-notice style={{ margin: 'var(--space-2) 0 0', fontSize: 'var(--text-caption1)', color: 'var(--text-secondary)' }}>
             {VIBECODER_NOT_CONNECTED}
-          </p>
-        )}
-        {connected && state?.notice && (
-          <p data-vibecoder-tools style={{ margin: 'var(--space-2) 0 0', fontSize: 'var(--text-caption1)', color: 'var(--system-orange)' }}>
-            {state.notice}
           </p>
         )}
       </div>

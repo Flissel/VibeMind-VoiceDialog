@@ -41,6 +41,6 @@ test('the field: the sentence for a page without the channel names no raw error'
   assert.match(VIBECODER_NOT_CONNECTED, /noch nicht verbunden/);
   assert.doesNotMatch(VIBECODER_NOT_CONNECTED, /module|spaces\.n8n|Error/i, 'the raw error is not shown');
   const field = read('agentfarm', 'src', 'features', 'VibeCoderChat.tsx');
-  assert.match(field, /import \{ VIBECODER_NOT_CONNECTED \} from '\.\.\/vibecoder'/);
+  assert.match(field, /import \{ VIBECODER_NEW_SESSION, VIBECODER_NOT_CONNECTED \} from '\.\.\/vibecoder'/);
   assert.match(field, /\{!connected && \(\s*<p data-vibecoder-notice/);
 });
