@@ -258,13 +258,38 @@ test('the console preview of other messages stays the first 150 characters, the 
     const { logPreview } = require('./chat-input');
     const long = { type: 'bubble_list', filler: 'x'.repeat(400) };
     assert.equal(logPreview(long), JSON.stringify(long).substring(0, 150));
-    const typed = logPreview({ type: 'chat_text_input', eingabe_beleg: 'geheim-0a1b', text: 'Hallo' });
-    assert.ok(typed.includes('"eingabe_beleg":"***"') && !typed.includes('geheim-0a1b'));
+    const proof = logPreview({ type: 'other_kind', eingabe_beleg: 'geheim-0a1b', text: 'Hallo' });
+    assert.ok(proof.includes('"eingabe_beleg":"***"') && !proof.includes('geheim-0a1b'));
     assert.equal(logPreview(undefined, 'null'), 'null');
+});
+
+test('the console preview of a typed sentence shows only kind and length, never text or place', () => {
+    const { logPreview } = require('./chat-input');
+    const message = { type: 'chat_text_input', text: 'Erfundener Satz zum Testen', eingabe_beleg: 'geheim-0a1b',
+        context: { space: 'ideas', bubble: { id: 'b-1', title: 'Thema A' }, eingabe: 'getippt' } };
+    const preview = logPreview(message);
+    assert.deepEqual(JSON.parse(preview), { type: 'chat_text_input', laenge: JSON.stringify(message).length });
+    for (const word of ['Erfundener', 'Satz', 'Thema', 'b-1', 'ideas', 'geheim', 'getippt']) assert.ok(!preview.includes(word), word);
 });
 
 test('main.js builds the console preview with logPreview', () => {
     const main = require('fs').readFileSync(require('path').join(__dirname, 'main.js'), 'utf8');
     assert.ok(main.includes('type: message.type, preview: logPreview(message, shown)})'));
     assert.doesNotMatch(main, /shown\.substring\(0, 150\)/);
+});
+
+test('the console preview of a message from Python shows only kind and length', () => {
+    const { incomingPreview } = require('./chat-input');
+    const message = { type: 'chat_answer', text: 'Erfundene Antwort', bubbles: [{ id: 'b-1', title: 'Thema A' }] };
+    const line = JSON.stringify(message);
+    assert.deepEqual(JSON.parse(incomingPreview(message, line.length)), { type: 'chat_answer', laenge: line.length });
+    assert.deepEqual(JSON.parse(incomingPreview(message)), { type: 'chat_answer', laenge: line.length });
+    for (const word of ['Erfundene', 'Antwort', 'Thema', 'b-1']) assert.ok(!incomingPreview(message).includes(word), word);
+    assert.deepEqual(JSON.parse(incomingPreview(null, 4)), { laenge: 4 });
+});
+
+test('main.js shows no content of a message in the console, in either direction', () => {
+    const main = require('fs').readFileSync(require('path').join(__dirname, 'main.js'), 'utf8');
+    assert.ok(main.includes('preview: incomingPreview(message, line.length)})'));
+    assert.doesNotMatch(main, /preview: JSON\.stringify\(message\)/);
 });
