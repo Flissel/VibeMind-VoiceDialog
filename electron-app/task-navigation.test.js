@@ -444,3 +444,19 @@ test('ziel of the Brain: on the end of a plan that wrote and at /stand, plain id
     assert.deepEqual(standOf({ stand: 'fertig', meldung: 'Fertig.', ziel: { space: 'sales' } }).ziel, { space: 'sales', bubble_id: null, node_id: null }, 'a space alone is a ziel too');
     assert.equal('ziel' in standOf({ stand: 'fertig', meldung: 'Fertig.', ziel: { space: 'Sales!' } }), false);
 });
+
+
+test('standOf passes the progress of a MiroFish evaluation (whole numbers in range) and the exact reason of a refusal', () => {
+    const { standOf, fortschrittOf } = require('./task-navigation');
+    const st = standOf({ stand: 'laeuft', meldung: 'MiroFish: Rolle 2 von 5 fertig (Coding) · 2 Abo-Aufrufe',
+        fortschritt: { rollen: 2, von: 5, aufrufe: 2, prozent: 41, extra: 'x' } });
+    assert.deepEqual(st.fortschritt, { rollen: 2, von: 5, aufrufe: 2, prozent: 41 });
+    assert.equal(standOf({ stand: 'laeuft', fortschritt: { rollen: 6, von: 5 } }).fortschritt, undefined, 'more roles than there are: dropped');
+    assert.equal(fortschrittOf({ rollen: '2', von: 5 }), null);
+    assert.equal(fortschrittOf([1]), null);
+    assert.deepEqual(fortschrittOf({ rollen: 0, von: 5, aufrufe: 99 }), { rollen: 0, von: 5 }, 'a wrong count of calls is left out');
+    const fehler = standOf({ stand: 'fehler', ok: false, meldung: 'Bei Coding passen Punkte und Raster nicht zusammen; gespeichert ist nichts.',
+        grund: 'punkte der Sicht coding (12) ungleich Summe des Rasters (13)' });
+    assert.equal(fehler.grund, 'punkte der Sicht coding (12) ungleich Summe des Rasters (13)');
+    assert.equal(standOf({ stand: 'fertig', meldung: 'ok', grund: 'x' }).grund, undefined, 'a reason only with fehler');
+});

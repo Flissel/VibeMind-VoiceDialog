@@ -512,3 +512,53 @@
     box-shadow: 0 0 18px rgba(245, 158, 11, 0.45);
     transition: outline-color 0.3s, box-shadow 0.3s;
 }
+
+/* Stufe 2 (29.11.2026): open to-dos of the evaluation, drawn next to their cards (card-view.js setTodos).
+   Only drawn, never cards of the bubble: dashed, in the colour of their view, "+n" points. */
+.kv-scroll { position: relative; }
+.kv-grid { position: relative; z-index: 1; }
+.kv-todo-linien {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    z-index: 0;
+}
+.kv-todo-linie { stroke: rgba(200, 215, 240, 0.35); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.kv-todo {
+    --kv-todo-farbe: 138, 148, 166;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1.5px dashed rgba(var(--kv-todo-farbe), 0.75);
+    background: rgba(var(--kv-todo-farbe), 0.07);
+    cursor: pointer;
+    align-self: start;
+}
+.kv-todo:focus-visible { outline: 2px solid rgba(var(--kv-todo-farbe), 0.9); outline-offset: 2px; }
+.kv-todo .kv-art { color: rgb(var(--kv-todo-farbe)); }
+.kv-todo .kv-title { font-size: 13px; }
+.kv-todo-plus { font-size: 12px; font-weight: 600; color: #44ff66; font-variant-numeric: tabular-nums; }
+.kv-todo-fehlt { margin: 0; font-size: 12px; line-height: 1.45; color: rgba(220, 228, 245, 0.85); }
+.kv-todo-knoepfe { display: flex; flex-wrap: wrap; gap: 6px; }
+.kv-todo-karte { font-size: 11px; align-self: flex-start; }
+.kv-todo-coding { --kv-todo-farbe: 107, 176, 255; }
+.kv-todo-swe_design { --kv-todo-farbe: 196, 139, 255; }
+.kv-todo-research { --kv-todo-farbe: 68, 214, 176; }
+.kv-todo-rowboat { --kv-todo-farbe: 255, 204, 51; }
+.kv-todo-ideas { --kv-todo-farbe: 255, 143, 176; }
+.kv-todo-linie.kv-todo-coding { stroke: rgba(107, 176, 255, 0.55); }
+.kv-todo-linie.kv-todo-swe_design { stroke: rgba(196, 139, 255, 0.55); }
+.kv-todo-linie.kv-todo-research { stroke: rgba(68, 214, 176, 0.55); }
+.kv-todo-linie.kv-todo-rowboat { stroke: rgba(255, 204, 51, 0.55); }
+.kv-todo-linie.kv-todo-ideas { stroke: rgba(255, 143, 176, 0.55); }
+.kv-todo-marke {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 9px;
+    border: 1px dashed rgba(255, 200, 100, 0.7);
+    color: #ffd089;
+}
+.kv-todo-schalter[aria-pressed="true"] { border-color: rgba(255, 200, 100, 0.7); color: #ffd089; }

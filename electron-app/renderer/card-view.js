@@ -645,7 +645,12 @@
         const graph = el('button', 'kv-btn kv-wide', 'Verbindungsbild');
         graph.type = 'button';
         graph.title = 'Karten als Verbindungsbild zeigen';
-        bar.append(search, countEl, smaller, bigger);
+        // Stufe 2 (29.11.2026): the open to-dos of the evaluation as drawn cards (setTodos); off by default
+        const todoBtn = el('button', 'kv-btn kv-wide kv-todo-schalter', 'To-dos');
+        todoBtn.type = 'button';
+        todoBtn.title = 'Offene To-dos der Bewertung neben den Karten zeigen (nur gezeichnet, keine Karten)';
+        todoBtn.hidden = true;
+        bar.append(search, countEl, smaller, bigger, todoBtn);
         if (typeof options.onGraph === 'function') bar.append(graph);
         const grid = el('div', 'kv-grid');
         const none = el('div', 'kv-none');
@@ -665,6 +670,12 @@
         let signature = '';
         let openId = null;
         let rootId = null;   // the root set for the bubble (ideas.metadata.wurzel), marked on its card
+        let todos = [];      // drawn to-dos (bewertung-panel.js flaechenTodos), never cards of the bubble
+        let todoOpts = {};   // { gesperrt, onTodo(nr, event), onPanel() }
+        let todosAn = remember(doc, 'vibemind.karten.todos') === '1';
+        let todoOffen = null;    // the nr of the drawn to-do opened to its details
+        let todoMarken = new Map();   // card id -> [nr] of the drawn to-dos naming it
+        let todoSig = JSON.stringify([[], '']);
         // nichts gespeichert: die Standardgroesse (Number(null) waere 0, die kleinste Stufe)
         const stored = remember(doc, 'vibemind.karten.groesse');
         let size = stored === null || stored === '' ? NaN : Number(stored);
@@ -701,6 +712,14 @@
             const top = el('div', 'kv-top');
             top.append(el('span', 'kv-art', short.art));
             if (rootId && row.id === rootId) top.append(rootMark());
+            const marken = todoMarken.get(row.id);
+            if (marken && marken.length) {
+                card.className += ' kv-hat-todo';
+                card.dataset.todos = marken.join(',');
+                const mark = el('span', 'kv-todo-marke', marken.length === 1 ? `To-do ${marken[0]}` : `${marken.length} To-dos`);
+                mark.title = 'Ein offenes To-do der Bewertung nennt diese Karte';
+                top.append(mark);
+            }
             const rating = ratingOf(row);
             if (rating != null) {
                 const chip = el('span', 'kv-wert', String(rating));
@@ -735,9 +754,127 @@
             return bar;
         }
 
+        /**
+         * A drawn to-do: dashed, in the colour of its view, "+n" points. A click opens what is missing,
+         * the cards it names and "erledigt" (the same sentence as the panel). Never a card of the bubble.
+         */
+        function todoEl(t) {
+            const box = el('article', `kv-todo kv-todo-${t.sichtKey || 'ohne'}${todoOffen === t.nr ? ' kv-todo-offen' : ''}`);
+            box.tabIndex = 0;
+            box.dataset.todoNr = String(t.nr);
+            box.dataset.karten = t.karten.map((k) => k.id).join(',');
+            const top = el('div', 'kv-top');
+            top.append(el('span', 'kv-art', t.nrs.length > 1 ? `To-do ${t.nrs.join(' + ')}` : `To-do ${t.nr}`),
+                el('span', 'kv-todo-plus', `+${t.gewinn}`));
+            box.append(top, el('h3', 'kv-title', t.titel));
+            box.append(el('div', 'kv-foot', t.teile.map((x) => `${x.sicht || '?'} +${x.punkte}`).join(' · ')));
+            if (todoOffen === t.nr) {
+                if (t.fehlt) box.append(el('p', 'kv-todo-fehlt', t.fehlt));
+                for (const k of t.karten) {
+                    const jump = el('button', 'kv-btn kv-todo-karte', k.title || 'Karte');
+                    jump.type = 'button';
+                    jump.dataset.cardId = k.id;
+                    jump.addEventListener('click', (e) => { e.stopPropagation(); open(k.id); });
+                    box.append(jump);
+                }
+                const knoepfe = el('div', 'kv-todo-knoepfe');
+                const done = el('button', 'kv-btn kv-todo-erledigt', 'erledigt');
+                done.type = 'button';
+                done.dataset.satz = t.satz || '';
+                done.disabled = !t.satz || !!todoOpts.gesperrt;
+                done.title = todoOpts.gesperrt || 'Markiert dieses To-do als erledigt, ohne Modell';
+                // only a click of the person (a mouse click says detail 1; Enter on a focused button says 0)
+                done.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (done.disabled || !(e && e.detail > 0)) return;
+                    if (typeof todoOpts.onTodo === 'function') todoOpts.onTodo(t.nr, e);
+                });
+                const panel = el('button', 'kv-btn kv-todo-panel', 'Im Panel');
+                panel.type = 'button';
+                panel.title = 'Die ganze Bewertung zeigen';
+                panel.addEventListener('click', (e) => { e.stopPropagation(); if (typeof todoOpts.onPanel === 'function') todoOpts.onPanel(); });
+                knoepfe.append(done, panel);
+                box.append(knoepfe);
+            }
+            const toggle = () => { todoOffen = todoOffen === t.nr ? null : t.nr; renderGrid(); };
+            box.addEventListener('click', toggle);
+            box.addEventListener('keydown', (e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && e.target === box) { e.preventDefault(); e.stopPropagation(); toggle(); }
+            });
+            return box;
+        }
+
+        /** Each drawn to-do right after the last of its cards in the grid; without a shown card at the end. */
+        function withTodos(parts) {
+            if (!todosAn || !todos.length) return parts;
+            const at = new Map();
+            parts.forEach((part, i) => { if (part.dataset && part.dataset.cardId && !part.dataset.todoNr) at.set(part.dataset.cardId, i); });
+            const after = new Map();
+            const end = [];
+            for (const t of todos) {
+                const where = t.karten.map((k) => at.get(k.id)).filter((i) => i !== undefined);
+                if (!where.length) { end.push(t); continue; }
+                const i = Math.max(...where);
+                after.set(i, [...(after.get(i) || []), t]);
+            }
+            const out = [];
+            parts.forEach((part, i) => { out.push(part); for (const t of after.get(i) || []) out.push(todoEl(t)); });
+            for (const t of end) out.push(todoEl(t));
+            return out;
+        }
+
+        const SVG = 'http://www.w3.org/2000/svg';
+        let lines = null;
+        /** Thin lines from each drawn to-do to its cards; only where there is a real layout (not in tests). */
+        function drawLines() {
+            if (lines && lines.parentNode) lines.remove();
+            lines = null;
+            if (!todosAn || !todos.length || typeof doc.createElementNS !== 'function'
+                || typeof scroller.getBoundingClientRect !== 'function' || typeof grid.querySelectorAll !== 'function') return;
+            const base = scroller.getBoundingClientRect();
+            const centre = (node) => {
+                const r = node.getBoundingClientRect();
+                return [r.left - base.left + scroller.scrollLeft + r.width / 2, r.top - base.top + scroller.scrollTop + r.height / 2];
+            };
+            const svg = doc.createElementNS(SVG, 'svg');
+            svg.setAttribute('class', 'kv-todo-linien');
+            svg.setAttribute('width', String(scroller.scrollWidth));
+            svg.setAttribute('height', String(scroller.scrollHeight));
+            for (const box of grid.querySelectorAll('.kv-todo')) {
+                const [x1, y1] = centre(box);
+                const farbe = box.className.split(' ').find((c) => /^kv-todo-/.test(c) && c !== 'kv-todo-offen') || '';
+                for (const id of String(box.dataset.karten || '').split(',').filter(Boolean)) {
+                    const card = grid.querySelector(`.kv-card[data-card-id="${id.replace(/"/g, '')}"]`);
+                    if (!card) continue;
+                    const [x2, y2] = centre(card);
+                    const line = doc.createElementNS(SVG, 'line');
+                    line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+                    line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+                    line.setAttribute('class', `kv-todo-linie ${farbe}`);
+                    svg.append(line);
+                }
+            }
+            scroller.prepend(svg);
+            lines = svg;
+        }
+        const later = (fn) => {
+            const win = doc.defaultView;
+            if (win && typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(fn);
+        };
+
+        function showTodoBtn() {
+            todoBtn.hidden = !todos.length;
+            todoBtn.textContent = todosAn ? `To-dos ausblenden (${todos.length})` : `To-dos zeigen (${todos.length})`;
+            todoBtn.setAttribute('aria-pressed', todosAn ? 'true' : 'false');
+        }
+
         function renderGrid() {
             const query = search.value;
             const shown = rows.filter((row) => !isGroupHead(row) && matches(cardTitle(row), query));
+            todoMarken = new Map();
+            if (todosAn) {
+                for (const t of todos) for (const k of t.karten) todoMarken.set(k.id, [...(todoMarken.get(k.id) || []), t.nr]);
+            }
             const parts = [];
             // grouped by theme and no search: the headings stand over their cards
             const groups = query.trim() ? [{ head: null, cards: shown }] : grouped(rows);
@@ -746,7 +883,9 @@
                 else if (groups.length > 1) parts.push(el('div', 'kv-gruppe kv-gruppe-ohne', 'Ohne Gruppe'));
                 parts.push(...group.cards.map(cardEl));
             }
-            grid.replaceChildren(...parts);
+            grid.replaceChildren(...withTodos(parts));
+            showTodoBtn();
+            later(drawLines);
             const total = rows.filter((row) => !isGroupHead(row)).length;   // headings are no cards
             countEl.textContent = query.trim()
                 ? `${shown.length} von ${total} Karten`
@@ -963,10 +1102,18 @@
             size = next;
             applySize();
             remember(doc, 'vibemind.karten.groesse', size);
+            later(drawLines);
             return true;
         };
         smaller.addEventListener('click', () => zoom(-1));
         bigger.addEventListener('click', () => zoom(1));
+        todoBtn.addEventListener('click', () => {
+            todosAn = !todosAn;
+            remember(doc, 'vibemind.karten.todos', todosAn ? '1' : '0');
+            renderGrid();
+        });
+        const onResize = () => later(drawLines);
+        if (doc.defaultView && typeof doc.defaultView.addEventListener === 'function') doc.defaultView.addEventListener('resize', onResize);
         graph.addEventListener('click', () => options.onGraph());
         // Wheel und Ziehen gehoeren dem Raster, nicht dem Canvas darunter.
         rootEl.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
@@ -1000,6 +1147,23 @@
                 if (openId) renderReader();
                 return true;
             },
+            /**
+             * The drawn to-dos (bewertung-panel.js flaechenTodos) and { gesperrt, onTodo, onPanel }.
+             * An empty list hides them and the switch. Redraws only on a change.
+             */
+            setTodos(list, opts = {}) {
+                const next = Array.isArray(list) ? list.filter((t) => t && Number.isInteger(t.nr) && Array.isArray(t.karten)) : [];
+                const sig = JSON.stringify([next, opts.gesperrt || '']);
+                todoOpts = { gesperrt: opts.gesperrt || '', onTodo: opts.onTodo, onPanel: opts.onPanel };
+                if (sig === todoSig) return false;
+                todoSig = sig;
+                todos = next;
+                if (todoOffen !== null && !todos.some((t) => t.nr === todoOffen)) todoOffen = null;
+                renderGrid();
+                return true;
+            },
+            get todos() { return todos.slice(); },
+            get todosAn() { return todosAn; },
             get rootId() { return rootId; },
             get openId() { return openId; },
             get count() { return rows.length; },
@@ -1011,7 +1175,11 @@
             },
             zoom,
             setQuery(text) { search.value = text; renderGrid(); },
-            destroy() { doc.removeEventListener('keydown', onKey, true); rootEl.remove(); },
+            destroy() {
+                doc.removeEventListener('keydown', onKey, true);
+                if (doc.defaultView && typeof doc.defaultView.removeEventListener === 'function') doc.defaultView.removeEventListener('resize', onResize);
+                rootEl.remove();
+            },
         };
     }
 

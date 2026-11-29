@@ -2232,6 +2232,40 @@
         #eval-panel .kriterium-name { flex: 1; }
         #eval-panel .kriterium-punkte { color: #8a94a6; font-variant-numeric: tabular-nums; }
         #eval-panel .kriterium-begruendung { color: #a8b2c4; }
+        /* Stufe 1 (29.11.2026): progress of a run, a run that stored nothing, merged to-dos, the course as a line */
+        #eval-panel .bewertung-fortschritt {
+            height: 4px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: rgba(255,255,255,0.08);
+        }
+        #eval-panel .bewertung-fortschritt-fill { height: 100%; background: #6bb0ff; transition: width 0.4s; }
+        #eval-panel .bewertung-abgelehnt {
+            font-size: 12px; border-radius: 6px; padding: 6px 9px; margin: 6px 0;
+            background: rgba(255,80,80,0.12); color: #ffc0c0;
+        }
+        #eval-panel .bewertung-abgelehnt-grund { font-size: 11px; color: #c99; margin-top: 3px; }
+        #eval-panel .bewertung-todo-sichten { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+        #eval-panel .bewertung-todo-sicht {
+            font-size: 10px; padding: 1px 6px; border-radius: 9px; border: 1px solid currentColor;
+        }
+        #eval-panel .sicht-coding { color: #6bb0ff; }
+        #eval-panel .sicht-swe_design { color: #c48bff; }
+        #eval-panel .sicht-research { color: #44d6b0; }
+        #eval-panel .sicht-rowboat { color: #ffcc33; }
+        #eval-panel .sicht-ideas { color: #ff8fb0; }
+        #eval-panel .sicht-ohne { color: #8a94a6; }
+        #eval-panel .verlauf-linie {
+            position: relative; height: 54px; margin: 6px 6px 10px 6px;
+            border-bottom: 1px solid rgba(255,255,255,0.12);
+        }
+        #eval-panel .verlauf-schwelle {
+            position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed rgba(255,255,255,0.35);
+        }
+        #eval-panel .verlauf-punkt {
+            position: absolute; width: 7px; height: 7px; margin: 0 0 -3px -3px; border-radius: 50%;
+            background: #6bb0ff;
+        }
+        #eval-panel .verlauf-mirofish { background: #44ff66; }
+        #eval-panel .verlauf-agent { background: #8a94a6; }
+        #eval-panel .verlauf-hand { background: #ffcc33; }
         /* Lauf 39: the strip of the test mode (fernsteuerung.js) lies over the window; the panel starts below it */
         #eval-panel { top: var(--vm-pruefstreifen, 0px); height: calc(100vh - var(--vm-pruefstreifen, 0px)); }
     </style>
@@ -2261,7 +2295,8 @@
         const BEWERTUNG_POLL_MS = 5000;
         const BEWERTUNG_POLL_MAX_MS = 5 * 60 * 1000;
         let _bewertungStand = null;          // what the panel shows for the current bubble
-        let _bewertungLauf = null;           // { seit, zeitVorher, bubble, timer } while a run is going
+        let _bewertungLauf = null;           // { seit, zeitVorher, bubble, timer, trace, orders, fortschritt } while a run is going
+        let _bewertungAbgelehnt = null;      // { meldung, grund } of the last run of this bubble that stored nothing
 
         function _updateToggleBadge(stand) {
             const dot = document.getElementById('eval-toggle-dot');
@@ -2296,6 +2331,21 @@
             }
         }
 
+        // Stufe 2 (29.11.2026): the open to-dos as drawn cards next to the cards they name (card-view.js
+        // setTodos). Only drawn, never stored: a stored card would change the kartenstand. "erledigt" on
+        // such a card sends the same sentence as the panel and obeys the same lock.
+        function _flaecheTodos(stand) {
+            const canvas = window.spaceCanvas;
+            if (!canvas || typeof canvas.setTodos !== 'function') return;
+            const sp = _todoSperre ? _todoSperre.current() : null;
+            const list = stand && window.VibeBewertung ? window.VibeBewertung.flaechenTodos(stand) : [];
+            canvas.setTodos(list, {
+                gesperrt: _bewertungLauf ? 'Während die Bewertung läuft' : (sp ? sp.text : ''),
+                onTodo: (nr, event) => _bewertungTodo(nr, 'hand', event),
+                onPanel: () => { if (!_panelOpen()) window.toggleEvalPanel(); },
+            });
+        }
+
         function _renderBewertung() {
             const empty = document.getElementById('eval-panel-content');
             const box = document.getElementById('eval-panel-data');
@@ -2305,6 +2355,8 @@
             box.style.display = '';
             window.VibeBewertung.render(document, box, stand, {
                 laeuft: !!_bewertungLauf,
+                fortschritt: _bewertungLauf ? _bewertungLauf.fortschritt : null,
+                abgelehnt: _bewertungAbgelehnt,
                 sperre: _todoSperre ? _todoSperre.current() : null,
                 bestaetigen: _runConfirm,
                 onRun: _bewertungRun,
@@ -2334,6 +2386,7 @@
             const now = sp.current();
             if (!sent || !now || !now.trace) sp.clear();
             _watchSperre();
+            _flaecheTodos(_bewertungStand);
             if (_panelOpen()) _renderBewertung();
         }
 
@@ -2345,6 +2398,7 @@
                 if (!now) {
                     clearInterval(_sperreTimer);
                     _sperreTimer = null;
+                    _flaecheTodos(_bewertungStand);
                     if (_panelOpen()) _renderBewertung();
                     return;
                 }
@@ -2363,8 +2417,23 @@
 
         window.addEventListener('vibemind:sentence-sent', (e) => {
             if (_todoSperre) _todoSperre.sent(e.detail && e.detail.trace_id);
+            // the first sentence after "Bewerten" is the run itself (startBewertung sets the run first)
+            if (_bewertungLauf && !_bewertungLauf.trace && e.detail && e.detail.trace_id) _bewertungLauf.trace = String(e.detail.trace_id);
         });
         window.addEventListener('vibemind:sentence-answered', (e) => {
+            // Stufe 1 (29.11.2026): the answer to the run names its order; its stand says how far
+            // MiroFish is. A plain failure ends the run at once and says why.
+            const d = (e && e.detail) || {};
+            const lauf = _bewertungLauf;
+            if (lauf && !lauf.beantwortet && (!lauf.trace || d.trace_id === lauf.trace)) {
+                lauf.beantwortet = true;
+                if (d.accepted && Array.isArray(d.orders)) lauf.orders = d.orders.map(String).filter(Boolean).slice(0, 4);
+                else if (d.success === false) {
+                    _bewertungAbgelehnt = { meldung: String(d.text || 'Die Bewertung ist nicht gestartet.').slice(0, 400), grund: '' };
+                    _stopLauf();
+                    if (_panelOpen()) _renderBewertung();
+                }
+            }
             if (_todoSperre && _todoSperre.current()) {
                 _todoSperre.answered((e && e.detail) || {});
                 if (_panelOpen()) _renderBewertung();
@@ -2447,17 +2516,28 @@
         };
 
         function _stopLauf() {
+            const war = !!_bewertungLauf;
             if (_bewertungLauf && _bewertungLauf.timer) clearInterval(_bewertungLauf.timer);
             _bewertungLauf = null;
+            if (war) _flaecheTodos(_bewertungStand);
         }
 
         /** "Bewerten" / "Neu bewerten": send the sentence, open the panel, show the run until a new one is stored. */
         window.startBewertung = function(event) {
             if (_bewertungLauf) return false;
             if (_todoSperre && _todoSperre.current()) return false;   // a to-do of the panel is still open
-            if (!_bewertungSatz(window.VibeBewertung && window.VibeBewertung.LAUF_SATZ, event)) return false;
             const cur = window.__currentEvalBubble || {};
-            _bewertungLauf = { seit: Date.now(), zeitVorher: _bewertungStand && _bewertungStand.zeit, bubble: cur.dbId, timer: null };
+            // set before sending: the chat names the sentence (vibemind:sentence-sent) as it sends
+            _bewertungLauf = { seit: Date.now(), zeitVorher: _bewertungStand && _bewertungStand.zeit, bubble: cur.dbId, timer: null,
+                trace: null, beantwortet: false, orders: [], fortschritt: null };
+            const vorher = _bewertungAbgelehnt;
+            _bewertungAbgelehnt = null;
+            if (!_bewertungSatz(window.VibeBewertung && window.VibeBewertung.LAUF_SATZ, event)) {
+                _bewertungLauf = null;
+                _bewertungAbgelehnt = vorher;
+                return false;
+            }
+            if (!_bewertungLauf) { _openPanel(); return true; }   // the answer came at once and ended it
             _bewertungLauf.timer = setInterval(() => {
                 const lauf = _bewertungLauf;
                 const now = window.__currentEvalBubble || {};
@@ -2467,7 +2547,22 @@
                     return;
                 }
                 window._fetchEvalFromDB(now.dbId, now.title);
+                const api = window.vibemind;
+                if (lauf.orders.length && api && typeof api.orderStand === 'function' && window.VibeBewertung) {
+                    api.orderStand(lauf.orders[0]).then((st) => {
+                        if (_bewertungLauf !== lauf || !st) return;
+                        const abgelehnt = window.VibeBewertung.abgelehntOf(st);
+                        if (abgelehnt) {
+                            _bewertungAbgelehnt = abgelehnt;
+                            _stopLauf();
+                        } else {
+                            lauf.fortschritt = window.VibeBewertung.laufAnzeige(st) || lauf.fortschritt;
+                        }
+                        if (_panelOpen()) _renderBewertung();
+                    }).catch(() => {});
+                }
             }, BEWERTUNG_POLL_MS);
+            _flaecheTodos(_bewertungStand);
             _openPanel();
             return true;
         };
@@ -2500,6 +2595,8 @@
             if (_todoSperre) _todoSperre.clear();   // a lock belongs to the bubble it was set in
             _runConfirm = false;
             _bewertungStand = null;
+            _bewertungAbgelehnt = null;
+            _flaecheTodos(null);
             _updateToggleBadge(null);
             window._fetchEvalFromDB(opts.dbId || primaryId, title);
         };
@@ -2534,8 +2631,12 @@
                 const stand = window.VibeBewertung.standOf({ row, cards });
                 _bewertungStand = stand;
                 if (_todoSperre) _todoSperre.stand(stand);   // a to-do marked done ends its lock
-                if (_bewertungLauf && !stand.leer && stand.zeit && stand.zeit !== _bewertungLauf.zeitVorher) _stopLauf();
+                if (_bewertungLauf && !stand.leer && stand.zeit && stand.zeit !== _bewertungLauf.zeitVorher) {
+                    _stopLauf();
+                    _bewertungAbgelehnt = null;   // a new run is stored
+                }
                 _updateToggleBadge(stand);
+                _flaecheTodos(stand);
                 if (!stand.leer && window.multiverseApp?.updateBubbleScore) {
                     try { window.multiverseApp.updateBubbleScore(row.id, stand.score); } catch (e) { /* non-fatal */ }
                 }
@@ -2547,6 +2648,8 @@
 
         window.onEvalBubbleExit = function() {
             window.__currentEvalBubble = { dbId: null, localId: null, title: null };
+            _bewertungAbgelehnt = null;
+            _flaecheTodos(null);
             const toggle = document.getElementById('eval-toggle');
             if (toggle) {
                 toggle.classList.remove('visible', 'panel-open');

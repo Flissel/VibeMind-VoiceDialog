@@ -463,3 +463,129 @@ test('a shortened run shows "gekürzt bewertet"', () => {
     assert.ok(textFor(lauf({ gekuerzt: true })).includes('gekürzt bewertet'));
     assert.ok(!textFor(lauf()).includes('gekürzt'));
 });
+
+
+// ---- Stufe 1 und 2 (operator, 29.11.2026): progress, a run that stored nothing, merged to-dos, the course
+// as a line, the to-dos drawn on the Ideen-Fläche. Invented bubble and cards.
+
+function doppelt() {
+    return lauf({ quelle: 'mirofish', todos: [
+        { nr: 1, sicht: 'coding', titel: 'Datenmodell beschreiben', fehlt: 'Es fehlt ein Datenmodell.', karten: ['k-1'], punkte: 4, art: 'karte_fuellen', erledigt: false },
+        { nr: 2, sicht: 'swe_design', titel: 'Abnahme festlegen', fehlt: 'Keine Abnahme.', karten: ['k-2'], punkte: 6, art: 'karte_ergaenzen', erledigt: false },
+        { nr: 3, sicht: 'research', titel: 'datenmodell  beschreiben', fehlt: 'Quellen zum Modell fehlen.', karten: ['k-1'], punkte: 2, art: 'karte_fuellen', erledigt: false },
+        { nr: 4, sicht: 'ideas', titel: 'Datenmodell beschreiben', fehlt: 'Andere Karte.', karten: ['k-2'], punkte: 1, art: 'karte_fuellen', erledigt: false },
+        { nr: 5, sicht: 'rowboat', titel: 'Abnahme festlegen', fehlt: 'Schon erledigt.', karten: ['k-2'], punkte: 3, art: 'karte_ergaenzen', erledigt: true },
+    ] });
+}
+
+test('the same to-do in several views is one entry (title and cards alike); done ones and other cards stay apart', () => {
+    const s = panel.standOf({ row: row({ bewertung_lauf: doppelt() }), cards });
+    const z = panel.zusammenfassen(s.todos);
+    assert.deepEqual(z.map((t) => t.nrs), [[2], [1, 3], [4], [5]]);
+    const eins = z.find((t) => t.nr === 1);
+    assert.equal(eins.gewinn, 6);
+    assert.deepEqual(eins.teile.map((x) => [x.nr, x.sicht, x.sichtKey, x.punkte]), [[1, 'Coding', 'coding', 4], [3, 'Research', 'research', 2]]);
+    assert.equal(s.todos.length, 5, 'the stored to-dos stay as they are');
+
+    const doc = fakeDoc();
+    const box = doc.createElement('div');
+    const calls = [];
+    panel.render(doc, box, s, { onTodo: (nr, wie) => calls.push([nr, wie]) });
+    const items = all(box).filter((n) => /^bewertung-todo( |$)/.test(n.className));
+    assert.equal(items.length, 4);
+    const merged = items.find((n) => n.dataset.nrs === '1,3');
+    assert.ok(merged.className.includes('zusammen'));
+    const text = textOf(merged);
+    for (const part of ['1 + 3.', '+6', 'Coding +4', 'Research +2', 'die Knöpfe gelten für To-do 1']) assert.ok(text.includes(part), part);
+    const knopf = all(merged).find((n) => n.className === 'bewertung-todo-btn' && n.dataset.todoWie === 'hand');
+    assert.equal(knopf.dataset.satz, 'To-do 1 erledigt');
+    knopf.fire('click', MOUSE);
+    assert.deepEqual(calls, [[1, 'hand']]);
+});
+
+test('progress of a run from the stand of its order: roles done and calls, the bar; a run that stored nothing says why', () => {
+    assert.deepEqual(panel.laufAnzeige({ stand: 'laeuft', fortschritt: { rollen: 3, von: 5, aufrufe: 3, prozent: 59 } }),
+        { text: 'Rolle 3 von 5 fertig · 3 Abo-Aufrufe', prozent: 59, rollen: 3, von: 5, aufrufe: 3 });
+    assert.equal(panel.laufAnzeige({ stand: 'laeuft', fortschritt: { rollen: 5, von: 5, aufrufe: 6 } }).text,
+        'Alle 5 Rollen fertig · 6 Abo-Aufrufe – das Ergebnis wird geprüft und gespeichert.');
+    assert.equal(panel.laufAnzeige({ stand: 'laeuft', fortschritt: { rollen: 1, von: 5, aufrufe: 1 } }).text, 'Rolle 1 von 5 fertig · 1 Abo-Aufruf');
+    assert.deepEqual(panel.laufAnzeige({ stand: 'laeuft', meldung: 'MiroFish: die Rollen urteilen.' }),
+        { text: 'MiroFish: die Rollen urteilen.', prozent: null, rollen: null, von: null, aufrufe: null });
+    assert.equal(panel.laufAnzeige({ stand: 'laeuft' }).text, 'Bewertung läuft …');
+    assert.equal(panel.laufAnzeige({ stand: 'laeuft', fortschritt: { rollen: 9, von: 5 } }).rollen, null, 'out of range: no numbers');
+    assert.equal(panel.laufAnzeige({ stand: 'fertig' }), null);
+    assert.equal(panel.laufAnzeige(null), null);
+    assert.deepEqual(panel.abgelehntOf({ stand: 'fehler', meldung: 'Bei Coding passen Punkte und Raster nicht zusammen; gespeichert ist nichts.',
+        grund: 'punkte der Sicht coding (12) ungleich Summe des Rasters (13)' }),
+    { meldung: 'Bei Coding passen Punkte und Raster nicht zusammen; gespeichert ist nichts.', grund: 'punkte der Sicht coding (12) ungleich Summe des Rasters (13)' });
+    assert.equal(panel.abgelehntOf({ stand: 'fehler' }).meldung, 'Die Bewertung ist nicht gespeichert worden.');
+    assert.equal(panel.abgelehntOf({ stand: 'laeuft' }), null);
+
+    const doc = fakeDoc();
+    const box = doc.createElement('div');
+    const s = panel.standOf({ row: row({ bewertung_lauf: lauf() }), cards });
+    panel.render(doc, box, s, { laeuft: true, fortschritt: panel.laufAnzeige({ stand: 'laeuft', fortschritt: { rollen: 2, von: 5, aufrufe: 2, prozent: 41 } }) });
+    assert.ok(textOf(box).includes('Rolle 2 von 5 fertig · 2 Abo-Aufrufe'));
+    assert.equal(all(box).find((n) => n.className === 'bewertung-fortschritt-fill').style.width, '41%');
+    panel.render(doc, box, s, { laeuft: false, abgelehnt: { meldung: 'MiroFish hat einen anderen Kartenstand bewertet; gespeichert ist nichts.', grund: 'kartenstand anders als beim Start' } });
+    const text = textOf(box);
+    assert.ok(text.includes('Letzte Bewertung nicht gespeichert: MiroFish hat einen anderen Kartenstand bewertet'));
+    assert.ok(text.includes('Genauer Grund: kartenstand anders als beim Start'));
+    panel.render(doc, box, s, { laeuft: true, abgelehnt: { meldung: 'alt', grund: '' } });
+    assert.ok(!textOf(box).includes('Letzte Bewertung nicht gespeichert'), 'a new run hides the old refusal');
+});
+
+test('the course as a line of points: oldest left, height by score, the threshold as a mark, who evaluated', () => {
+    const meta = { bewertung_lauf: lauf(), eval_history: [
+        { zeit: '2026-03-01T10:00:00+00:00', score: 40, art: 'lauf', quelle: 'agent' },
+        { zeit: '2026-03-01T12:00:00+00:00', score: 80, art: 'hand' },
+        { zeit: ZEIT, score: 61, art: 'lauf', quelle: 'mirofish' },
+    ] };
+    const s = panel.standOf({ row: row(meta), cards });
+    assert.deepEqual(s.verlauf.map((h) => [h.score, h.art, h.quelle]), [[40, 'lauf', 'agent'], [80, 'hand', null], [61, 'lauf', 'mirofish']]);
+    const doc = fakeDoc();
+    const box = doc.createElement('div');
+    panel.render(doc, box, s, {});
+    const punkte = all(box).filter((n) => /^verlauf-punkt /.test(n.className));
+    assert.deepEqual(punkte.map((p) => [p.style.left, p.style.bottom, p.className.split(' ')[1]]),
+        [['0%', '40%', 'verlauf-agent'], ['50%', '80%', 'verlauf-hand'], ['100%', '61%', 'verlauf-mirofish']]);
+    assert.ok(punkte[2].title.endsWith(': 61 (MiroFish)'));
+    assert.equal(all(box).find((n) => n.className === 'verlauf-schwelle').style.bottom, '95%');
+    assert.ok(textOf(box).includes('61 MiroFish'), 'the rows name MiroFish too');
+    const einer = panel.standOf({ row: row({ bewertung_lauf: lauf(), eval_history: [{ zeit: ZEIT, score: 61 }] }), cards });
+    const box2 = doc.createElement('div');
+    panel.render(doc, box2, einer, {});
+    assert.equal(all(box2).filter((n) => n.className === 'verlauf-linie').length, 0, 'one point is no line');
+});
+
+test('the to-dos for the Ideen-Fläche: open only, merged, the five with most gain, only cards that exist', () => {
+    const todos = [];
+    for (let nr = 1; nr <= 7; nr += 1) {
+        todos.push({ nr, sicht: 'coding', titel: `Punkt ${nr}`, fehlt: 'fehlt', karten: nr === 7 ? ['k-weg', 'k-1'] : ['k-1'], punkte: nr, art: 'karte_fuellen', erledigt: nr === 6 });
+    }
+    todos.push({ nr: 8, sicht: 'ideas', titel: 'Punkt 1', fehlt: 'auch', karten: ['k-1'], punkte: 1, art: 'karte_fuellen', erledigt: false });
+    const s = panel.standOf({ row: row({ bewertung_lauf: lauf({ todos }) }), cards });
+    const f = panel.flaechenTodos(s);
+    assert.equal(panel.FLAECHE_MAX, 5);
+    assert.deepEqual(f.map((t) => [t.nr, t.gewinn]), [[7, 7], [5, 5], [4, 4], [3, 3], [1, 2]]);
+    assert.deepEqual(f[0].karten, [{ id: 'k-1', title: 'Grundidee' }], 'a gone card is not drawn');
+    assert.deepEqual(f[4].nrs, [1, 8]);
+    assert.equal(f[0].satz, 'To-do 7 erledigt');
+    assert.equal(f[0].sichtKey, 'coding');
+    assert.deepEqual(panel.flaechenTodos(panel.standOf({ row: row({}) })), []);
+    assert.deepEqual(panel.flaechenTodos(null), []);
+});
+
+test('the shell: the run keeps its order and asks its stand, a refusal shows, the to-dos go to the canvas', () => {
+    const html = fs.readFileSync(path.join(__dirname, 'renderer', 'index.html'), 'utf8');
+    assert.match(html, /fortschritt: _bewertungLauf \? _bewertungLauf\.fortschritt : null,\s*abgelehnt: _bewertungAbgelehnt,/);
+    assert.match(html, /if \(d\.accepted && Array\.isArray\(d\.orders\)\) lauf\.orders = /);
+    assert.match(html, /api\.orderStand\(lauf\.orders\[0\]\)/);
+    assert.match(html, /window\.VibeBewertung\.abgelehntOf\(st\)/);
+    assert.match(html, /window\.VibeBewertung\.laufAnzeige\(st\)/);
+    assert.match(html, /canvas\.setTodos\(list, \{/);
+    assert.match(html, /onTodo: \(nr, event\) => _bewertungTodo\(nr, 'hand', event\)/, 'erledigt on the canvas: the same sentence and lock as the panel');
+    // the run is set before the sentence goes out, so its trace is caught
+    const start = html.slice(html.indexOf('window.startBewertung = function'));
+    assert.ok(start.indexOf('_bewertungLauf = { seit') < start.indexOf('_bewertungSatz(window.VibeBewertung'));
+});
