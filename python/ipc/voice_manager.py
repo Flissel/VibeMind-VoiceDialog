@@ -27,7 +27,7 @@ _PLAIN_SESSION = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 # What the page may never say through this way: the mark of the person and its relatives
 # (chat-input.js sets them, only for a typed sentence), and what this module sets itself.
 _NOT_FROM_THE_PAGE = ("eingabe", "eingabe_beleg", "eingabe_art", "bestaetigt_nativ",
-                      "fernsteuerung_offen", "trace_id", "sitzung", "abschrift")
+                      "fernsteuerung_offen", "trace_id", "sitzung", "abschrift", "blick")
 
 
 def ort_saeubern(context):
@@ -77,6 +77,9 @@ def voice_context(ort=None, abschrift=None, sitzung=None):
             ui_context["abschrift"] = abschrift.strip()[:ABSCHRIFT_MAX_CHARS]
         if isinstance(sitzung, str) and _PLAIN_SESSION.match(sitzung):
             ui_context["sitzung"] = sitzung
+        # where the person looked, only while EyeTerm runs (ipc/satz_blick.py)
+        from ipc.satz_blick import mit_blick
+        ui_context = mit_blick(ui_context) or ui_context
     ui_context["trace_id"] = "sprache-" + uuid.uuid4().hex
     return TaskContext(metadata={"ui_context": ui_context})
 
