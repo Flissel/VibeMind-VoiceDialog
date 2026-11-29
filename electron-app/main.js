@@ -83,7 +83,7 @@ const OpenFangManager = require('./openfang-manager');
 const { initRealtimeSubscriptions, destroyRealtimeSubscriptions } = require('./supabase-realtime');
 const { initBrainEventBridge } = require('./brain-event-bridge');
 const { initTaskNavigation, closeTaskNavigation } = require('./task-navigation');
-const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin } = require('./chat-input');
+const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin, logPreview } = require('./chat-input');
 const { remoteControlOpen, showBanner, nativeQuestion, askNatively, TEXT: REMOTE_TEXT } = require('./fernsteuerung');
 // How long a chat field waits for its answer. Longer than the limit of the Brain bridge in Python
 // (VOICE_BRAIN_MULTIHOP_TIMEOUT_S, 45 s in operation): with 30 s an answer after 33 s (first call
@@ -717,7 +717,8 @@ function sendToPython(message) {
         if (mainWindow?.webContents) {
             // The proof of a typed sentence (chat-input.js) never goes into a log or a renderer.
             const shown = message && message.eingabe_beleg ? JSON.stringify({ ...message, eingabe_beleg: '***' }) : json;
-            const j = JSON.stringify({__ipc_log: true, dir: '\u2190', type: message.type, preview: shown.substring(0, 150)});
+            // Nor does the place of the person (ort_stand): logPreview shows only kind and length.
+            const j = JSON.stringify({__ipc_log: true, dir: '\u2190', type: message.type, preview: logPreview(message, shown)});
             mainWindow.webContents.executeJavaScript(`console.log(${JSON.stringify(j)})`).catch(() => {});
         }
         pythonProcess.stdin.write(json + '\n');
