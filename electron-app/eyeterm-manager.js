@@ -29,9 +29,8 @@ class EyeTermManager {
     this.panelHeight = 300;
     this.margin = 12;
 
-    // MJPEG stream URL (Python camera_server.py)
+    // Kamerabild: die Adresse (Port und Zufalls-Schluessel) kennt erst Python nach dem Start.
     this.streamPort = parseInt(this._env.EYETERM_STREAM_PORT || '8099', 10);
-    this.streamUrl = `http://127.0.0.1:${this.streamPort}`;
 
     // Listen for window resize
     if (this.mainWindow) {
@@ -41,6 +40,13 @@ class EyeTermManager {
         }
       });
     }
+  }
+
+  /**
+   * Ist EyeTerm eingeschaltet? Gleiche Regel wie in Python (EYETERM_ENABLED = 1, true, ja).
+   */
+  enabled() {
+    return ['1', 'true', 'ja'].includes(String(this._env.EYETERM_ENABLED || '').trim().toLowerCase());
   }
 
   /**
@@ -58,11 +64,18 @@ class EyeTermManager {
       },
     });
 
-    // eyeTerm ist geloescht (16.06., ec98a0c6): Statuskarte statt MJPEG-Stream.
-    this.overlayReady = loadOverlay(this.eyetermView.webContents, {
-      space: 'eyeTerm',
-      targets: [{ kind: 'unavailable', reason: 'entfernt', target: this.streamUrl }],
-    }, this._overlayDeps);
+    if (!this.enabled()) {
+      // Standardmaessig aus: Statuskarte, keine Kamera.
+      this.overlayReady = loadOverlay(this.eyetermView.webContents, {
+        space: 'eyeTerm',
+        targets: [{ kind: 'unavailable', reason: 'aus (EYETERM_ENABLED nicht gesetzt)', target: 'EyeTerm' }],
+      }, this._overlayDeps);
+    } else {
+      // Karte mit Knoepfen. Die Kamera oeffnet erst ueber "Start"; die Bild-Adresse (mit
+      // Zufalls-Schluessel) kommt danach aus Python ueber den Status.
+      this.overlayReady = this.eyetermView.webContents.loadURL(
+        'data:text/html;charset=utf-8,' + encodeURIComponent(this._getHTML()));
+    }
 
     this.eyetermView.webContents.on('did-finish-load', () => {
       _etLog('Camera preview loaded');
@@ -72,90 +85,84 @@ class EyeTermManager {
   }
 
   /**
-   * Generate the HTML for the camera preview panel
+   * HTML der Karte: Kamerabild mit Blickpunkt, Start/Stopp, Kalibrieren, Referenzpunkt.
+   * Kein Klick, keine Mausbewegung: der Referenzpunkt ist nur ein Punkt zum Abgleichen.
    */
   _getHTML() {
     return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http://127.0.0.1:*; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      background: #1a1a1e;
-      overflow: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    }
-    .container {
-      position: relative;
-      width: 100vw;
-      height: 100vh;
-    }
-    .header {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 24px;
-      background: rgba(0,0,0,0.7);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 8px;
-      z-index: 10;
-      -webkit-app-region: drag;
-    }
-    .header-title {
-      color: #00d4ff;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.5px;
-    }
-    .header-btn {
-      background: none;
-      border: none;
-      color: #888;
-      cursor: pointer;
-      font-size: 14px;
-      -webkit-app-region: no-drag;
-    }
-    .header-btn:hover { color: #fff; }
-    img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-    .status {
-      position: absolute;
-      bottom: 4px;
-      right: 8px;
-      font-size: 10px;
-      color: #0c0;
-      text-shadow: 0 0 4px rgba(0,204,0,0.5);
-    }
-    .offline {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-      height: 100%;
-      color: #666;
-      font-size: 12px;
-    }
+    body { background: #1a1a1e; overflow: hidden; color: #ccc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 11px; }
+    .header { position: absolute; top: 0; left: 0; right: 0; height: 24px; background: rgba(0,0,0,0.7);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 8px; z-index: 10;
+      -webkit-app-region: drag; }
+    .title { color: #00d4ff; font-weight: 600; letter-spacing: 0.5px; }
+    .header button { background: none; border: none; color: #888; cursor: pointer; font-size: 14px;
+      -webkit-app-region: no-drag; }
+    img { position: absolute; top: 24px; left: 0; width: 100%; height: calc(100% - 64px); object-fit: cover; display: none; }
+    .info { position: absolute; top: 24px; left: 0; right: 0; height: calc(100% - 64px); display: flex;
+      align-items: center; justify-content: center; text-align: center; padding: 8px; color: #888; }
+    .leiste { position: absolute; bottom: 0; left: 0; right: 0; height: 40px; display: flex; gap: 6px;
+      align-items: center; padding: 0 8px; background: rgba(0,0,0,0.6); }
+    .leiste button { background: #2a2a30; color: #ddd; border: 1px solid #444; border-radius: 4px;
+      padding: 4px 8px; cursor: pointer; font-size: 11px; }
+    .leiste button:disabled { opacity: 0.4; cursor: default; }
+    .leiste button.an { border-color: #00c8ff; color: #00c8ff; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <span class="header-title">eyeTerm</span>
-      <button class="header-btn" onclick="window.vibemindEyeterm.toggle()" title="Close">✕</button>
-    </div>
-    <img id="feed" src="${this.streamUrl}/stream"
-         onerror="this.style.display='none';document.getElementById('offline').style.display='flex';clearTimeout(window._retryTimer);window._retryTimer=setTimeout(()=>{this.src='${this.streamUrl}/stream?t='+Date.now()},3000)"
-         onload="this.style.display='block';document.getElementById('offline').style.display='none';document.getElementById('status').textContent='● LIVE';document.getElementById('status').style.color='#0f0'">
-    <div id="offline" class="offline" style="display:none">Camera offline — reconnecting...</div>
-    <div class="status" id="status">● LIVE</div>
+  <div class="header">
+    <span class="title">eyeTerm</span>
+    <button id="zu" title="Schliessen">✕</button>
   </div>
+  <img id="bild" alt="">
+  <div id="info" class="info">Kamera aus. „Start" oeffnet die Kamera; das Bild bleibt auf diesem Rechner.</div>
+  <div class="leiste">
+    <button id="start">Start</button>
+    <button id="stopp" disabled>Stopp</button>
+    <button id="kal" disabled>Kalibrieren</button>
+    <button id="punkt" disabled>Punkt</button>
+  </div>
+  <script>
+    const api = window.vibemindEyeterm;
+    const el = (id) => document.getElementById(id);
+    let strom = null;
+    function zeigen(s) {
+      const laeuft = s && (s.status === 'running' || s.status === 'started' || s.status === 'already_running');
+      el('start').disabled = !!laeuft;
+      el('stopp').disabled = !laeuft;
+      el('kal').disabled = !laeuft;
+      el('punkt').disabled = !laeuft;
+      el('punkt').classList.toggle('an', !!(s && s.punkt));
+      const neu = laeuft ? (s.stream || strom) : null;
+      if (neu !== strom) {
+        strom = neu;
+        if (strom) { el('bild').src = strom; el('bild').style.display = 'block'; }
+        else { el('bild').removeAttribute('src'); el('bild').style.display = 'none'; }
+      }
+      let text = '';
+      if (!laeuft) text = (s && s.message) ? String(s.message) : 'Kamera aus.';
+      else if (s.kalibrierung_aktiv) text = String(s.anweisung || 'Kalibrierung …');
+      else if (s.kamera_offen === false) text = 'Kamera wird geoeffnet …';
+      el('info').textContent = text;
+      el('info').style.display = (text && !(laeuft && strom && !s.kalibrierung_aktiv)) ? 'flex' : 'none';
+    }
+    async function holen() {
+      try { zeigen(await api.status()); } catch (e) { /* Python noch nicht bereit */ }
+    }
+    el('zu').onclick = () => api.toggle();
+    el('start').onclick = async () => { el('start').disabled = true; zeigen(await api.start()); };
+    el('stopp').onclick = async () => { zeigen(await api.stop()); };
+    el('kal').onclick = async () => { await api.calibrate(); holen(); };
+    el('punkt').onclick = async () => { await api.togglePunkt(); holen(); };
+    holen();
+    setInterval(holen, 2000);
+  </script>
 </body>
 </html>`;
   }
@@ -230,7 +237,7 @@ class EyeTermManager {
   getStatus() {
     return {
       visible: this.isVisible,
-      streamUrl: this.streamUrl,
+      enabled: this.enabled(),
       port: this.streamPort,
     };
   }

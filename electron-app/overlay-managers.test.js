@@ -145,12 +145,28 @@ test('Dashboard: DASHBOARD_DEV_URL mit fremder App (Rowboat) ergibt Statuskarte'
   } finally { await stop(fremd.server); }
 });
 
-test('eyeTerm: Statuskarte „entfernt“', async () => {
+test('eyeTerm: standardmaessig aus, Statuskarte statt Kamera', async () => {
   const h = harness();
   const e = new EyeTermManager(h.mainWindow, { BrowserView: h.FakeBrowserView, env: {}, overlayDeps: { logger: quiet } });
   e.show();
   await e.overlayReady;
-  assert.match(card(h.views[0].loads[0]), /eyeTerm nicht verfuegbar – entfernt/);
+  assert.match(card(h.views[0].loads[0]), /eyeTerm nicht verfuegbar – aus \(EYETERM_ENABLED nicht gesetzt\)/);
+  assert.equal(e.getStatus().enabled, false);
+});
+
+test('eyeTerm: eingeschaltet zeigt Knoepfe, aber kein festes Kamerabild', async () => {
+  for (const wert of ['1', 'true', 'ja']) {
+    const h = harness();
+    const e = new EyeTermManager(h.mainWindow, { BrowserView: h.FakeBrowserView, env: { EYETERM_ENABLED: wert }, overlayDeps: { logger: quiet } });
+    e.show();
+    await e.overlayReady;
+    const [art, url] = h.views[0].loads[0];
+    assert.equal(art, 'url');
+    const html = decodeURIComponent(url.replace(/^data:text\/html;charset=utf-8,/, ''));
+    for (const knopf of ['id="start"', 'id="stopp"', 'id="kal"', 'id="punkt"']) assert.ok(html.includes(knopf), knopf);
+    assert.ok(!/127\.0\.0\.1:\d+\/stream/.test(html), 'keine feste Bild-Adresse ohne Schluessel');
+    assert.ok(!/toggleCursor|mouse|klick/i.test(html.replace(/onclick/g, '')), 'kein Klick, keine Maus');
+  }
 });
 
 test('Video/Laura: fehlender Renderer ergibt Statuskarte statt Absturz', async () => {

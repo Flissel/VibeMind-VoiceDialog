@@ -458,7 +458,7 @@ function startPythonBackend() {
                 // Skip high-frequency eyeterm messages to avoid log spam
                 const _skipIpcLog = new Set([
                     'eyeterm_gaze_cursor', 'eyeterm_click_dots',
-                    'eyeterm_fatigue', 'eyeterm_status',
+                    'eyeterm_fatigue', 'eyeterm_status', 'eyeterm_blick',
                     'desktop_screenshot', 'video_frame', 'frame_update',
                 ]);
                 if (mainWindow?.webContents && !_skipIpcLog.has(message.type)) {
@@ -2557,13 +2557,20 @@ function setupIpcHandlers() {
         return eyetermManager ? eyetermManager.getStatus() : { visible: false };
     });
 
-    ipcMain.handle('eyeterm:toggle-cursor', async () => {
+    // Kein Autostart: die Kamera oeffnet nur ueber "Start" in der Karte (EYETERM_ENABLED=1 noetig).
+    const eyetermRpc = (type, antwort, timeoutMs = 10000) => async () => {
         try {
-            return await sendToPythonAndWait({ type: 'eyeterm_toggle_cursor' }, 'eyeterm_cursor_status');
+            return await sendToPythonAndWait({ type }, antwort, timeoutMs);
         } catch (e) {
-            return { success: false, error: e.message };
+            return { success: false, status: 'error', message: e.message };
         }
-    });
+    };
+    ipcMain.handle('eyeterm:start', eyetermRpc('eyeterm_start', 'eyeterm_status', 15000));
+    ipcMain.handle('eyeterm:stop', eyetermRpc('eyeterm_stop', 'eyeterm_status', 15000));
+    ipcMain.handle('eyeterm:status', eyetermRpc('eyeterm_status', 'eyeterm_status', 5000));
+    // Referenzpunkt ein/aus (frueher Mausfuehrung; die gibt es nicht mehr)
+    ipcMain.handle('eyeterm:toggle-punkt', eyetermRpc('eyeterm_toggle_punkt', 'eyeterm_punkt_status'));
+    ipcMain.handle('eyeterm:toggle-cursor', eyetermRpc('eyeterm_toggle_punkt', 'eyeterm_punkt_status'));
 
     ipcMain.handle('eyeterm:calibrate', async () => {
         try {
