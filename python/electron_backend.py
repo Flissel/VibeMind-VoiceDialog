@@ -711,32 +711,9 @@ class ElectronBackend:
                 debug_log(f"Automation_ui: auto-start error: {e}")
         threading.Thread(target=_autostart_automation_ui, daemon=True, name="automation-ui-autostart").start()
 
-        # eyeTerm gaze/cursor controller (optional — needs camera + mediapipe)
+        # eyeTerm (Blickpunkt): kein Autostart. Die Kamera oeffnet nur ueber den Knopf in der
+        # Karte (eyeterm_start), und nur mit EYETERM_ENABLED=1 (ipc/eyeterm_handlers.py).
         self._eyeterm_headless = None
-        _eyeterm_env = os.environ.get("EYETERM_ENABLED", "false")
-        # Log via debug_log (structured JSON) + plain stderr for double visibility
-        debug_log(f"eyeTerm: EYETERM_ENABLED={_eyeterm_env!r}")
-        _cprint(f"[eyeTerm] EYETERM_ENABLED={_eyeterm_env!r}", file=sys.stderr, flush=True)
-        if _eyeterm_env.lower() == "true":
-            def _autostart_eyeterm():
-                import time
-                # Short delay to let Electron window settle — eyeTerm is
-                # independent of Automation_ui and doesn't need to wait for it.
-                _cprint("[eyeTerm] Starting in 5s...", file=sys.stderr, flush=True)
-                time.sleep(5)
-                try:
-                    _cprint("[eyeTerm] Calling _start_eyeterm()...", file=sys.stderr, flush=True)
-                    self._start_eyeterm()
-                    _cprint("[eyeTerm] _start_eyeterm() completed OK", file=sys.stderr, flush=True)
-                except Exception as e:
-                    import traceback
-                    _cprint(f"[eyeTerm] AUTO-START ERROR: {e}", file=sys.stderr, flush=True)
-                    print(traceback.format_exc(), file=sys.stderr, flush=True)
-            threading.Thread(target=_autostart_eyeterm, daemon=True, name="eyeterm-autostart").start()
-            debug_log("eyeTerm: autostart thread launched")
-        else:
-            debug_log("eyeTerm: DISABLED (EYETERM_ENABLED != true)")
-            _cprint("[eyeTerm] DISABLED (EYETERM_ENABLED != true)", file=sys.stderr, flush=True)
 
         # SWE Design server lifecycle is now handled by Electron-side embed.js
         # (swe-design-manager.js → requirements_engineer/electron/embed.js)
@@ -836,35 +813,6 @@ class ElectronBackend:
             return False
 
 
-    def _start_eyeterm(self):
-        """Start eyeTerm headless gaze/cursor controller."""
-        try:
-            debug_log("eyeTerm: importing EyeTermHeadless...")
-            _cprint("[eyeTerm] Importing EyeTermHeadless...", file=sys.stderr, flush=True)
-            from spaces.desktop.eyeterm.headless import EyeTermHeadless
-            debug_log("eyeTerm: import OK, creating instance")
-            _cprint("[eyeTerm] Import OK, creating instance...", file=sys.stderr, flush=True)
-
-            def _on_voice_command(transcript, gaze_context):
-                """Forward eyeTerm voice commands to the Moire Voice chat."""
-                debug_log(f"eyeTerm voice command: {transcript[:80]}")
-                self._clawport.handle_chat_text_input({"text": transcript})
-
-            self._eyeterm_headless = EyeTermHeadless(
-                on_voice_command=_on_voice_command,
-                broadcast_fn=self.send_message,
-            )
-            _cprint("[eyeTerm] Calling .start()...", file=sys.stderr, flush=True)
-            self._eyeterm_headless.start()
-            debug_log("eyeTerm: STARTED OK — MJPEG on port 8099")
-            _cprint("[eyeTerm] STARTED OK — MJPEG on port 8099", file=sys.stderr, flush=True)
-            self.send_message({"type": "eyeterm_status", "status": "running"})
-        except ImportError as e:
-            _cprint(f"[eyeTerm] IMPORT ERROR: {e}", file=sys.stderr, flush=True)
-        except Exception as e:
-            import traceback
-            _cprint(f"[eyeTerm] START ERROR: {e}", file=sys.stderr, flush=True)
-            print(traceback.format_exc(), file=sys.stderr, flush=True)
 
     # ── Canvas methods moved to ipc/canvas_manager.py ──
 
@@ -1555,6 +1503,12 @@ class ElectronBackend:
             asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_cursor())
         elif msg_type == "eyeterm_calibrate":
             asyncio.create_task(self._eyeterm.handle_eyeterm_calibrate())
+        elif msg_type == "eyeterm_toggle_punkt":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_punkt(message))
+        elif msg_type == "eyeterm_status":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_status())
+        elif msg_type == "eyeterm_blick":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_blick())
 
         # ── Flowzen (Blaue Rose) handlers ──
         elif msg_type == "flowzen_status":
