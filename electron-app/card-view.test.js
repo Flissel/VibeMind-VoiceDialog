@@ -648,3 +648,85 @@ test('Kanban: beginnt der Kartentext mit dem Namen seiner Spalte und Doppelpunkt
     const read = cv.cardRead(NOTE);
     assert.ok(!JSON.stringify(read.abschnitte).includes('Offen: Teile'), 'the reading view drops it too');
 });
+
+
+// Stufe 2 (operator, 29.11.2026): the open to-dos of the evaluation as drawn cards next to the cards they
+// name; off by default, a switch in the bar, never cards of the bubble. Invented cards and to-dos.
+test('gezeichnete To-dos: aus als Vorgabe, Schalter, nach ihrer letzten Karte, Marke an der Karte, erledigt nur per Klick', () => {
+    const made = [];
+    const store = new Map();
+    const fake = (tag) => {
+        const node = { tag, children: [], className: '', textContent: '', value: '', hidden: false, disabled: false, dataset: {}, style: { setProperty() {} },
+            attrs: {}, listeners: {},
+            append(...c) { node.children.push(...c); }, replaceChildren(...c) { node.children = c; },
+            setAttribute(k, v) { node.attrs[k] = v; }, addEventListener(type, fn) { (node.listeners[type] = node.listeners[type] || []).push(fn); },
+            fire(type, event = {}) { for (const fn of node.listeners[type] || []) fn({ stopPropagation() {}, preventDefault() {}, ...event }); },
+            remove() {}, focus() {}, querySelector: () => null, querySelectorAll: () => [] };
+        made.push(node);
+        return node;
+    };
+    const doc = { createElement: fake, addEventListener() {}, removeEventListener() {},
+        defaultView: { localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) } } };
+    const board = cv.board(doc, {});
+    const id = (n) => `karte-${n}`;
+    board.update([1, 2, 3].map((n) => ({ id: id(n), title: `Karte ${n}`, content: `Text ${n}`, metadata: {} })), []);
+    const grid = made.find((n) => n.className === 'kv-grid');
+    const schalter = made.find((n) => n.className === 'kv-btn kv-wide kv-todo-schalter');
+    assert.equal(schalter.hidden, true, 'ohne To-dos kein Schalter');
+
+    const calls = [];
+    const todos = [
+        { nr: 2, nrs: [2, 5], teile: [{ nr: 2, sicht: 'Coding', sichtKey: 'coding', punkte: 4 }, { nr: 5, sicht: 'Research', sichtKey: 'research', punkte: 2 }],
+          gewinn: 6, sicht: 'Coding', sichtKey: 'coding', titel: 'Schnittstelle beschreiben', fehlt: 'Das Format fehlt.', satz: 'To-do 2 erledigt',
+          karten: [{ id: id(1), title: 'Karte 1' }, { id: id(2), title: 'Karte 2' }] },
+        { nr: 4, nrs: [4], teile: [{ nr: 4, sicht: 'Ideen', sichtKey: 'ideas', punkte: 1 }], gewinn: 1, sicht: 'Ideen', sichtKey: 'ideas',
+          titel: 'Ohne Karte', fehlt: '', satz: 'To-do 4 erledigt', karten: [] },
+    ];
+    assert.equal(board.setTodos(todos, { onTodo: (nr) => calls.push(nr) }), true);
+    assert.equal(board.setTodos(todos, { onTodo: (nr) => calls.push(nr) }), false, 'gleich: kein neues Zeichnen');
+    assert.equal(schalter.hidden, false);
+    assert.equal(schalter.textContent, 'To-dos zeigen (2)');
+    assert.equal(board.todosAn, false, 'Vorgabe: ausgeblendet');
+    assert.equal(grid.children.filter((n) => n.dataset.todoNr).length, 0);
+
+    schalter.fire('click');
+    assert.equal(store.get('vibemind.karten.todos'), '1', 'der Schalter wird gemerkt');
+    assert.equal(schalter.attrs['aria-pressed'], 'true');
+    const reihe = () => grid.children.map((n) => n.dataset.todoNr ? `To-do ${n.dataset.todoNr}` : n.dataset.cardId.slice(-1));
+    assert.deepEqual(reihe(), ['1', '2', 'To-do 2', '3', 'To-do 4'], 'nach der letzten seiner Karten; ohne Karte am Ende');
+    const box = grid.children[2];
+    assert.equal(box.className, 'kv-todo kv-todo-coding');
+    assert.ok(JSON.stringify(box.children).includes('To-do 2 + 5') && JSON.stringify(box.children).includes('+6'));
+    const karte1 = grid.children[0];
+    assert.ok(karte1.className.includes('kv-hat-todo'));
+    assert.equal(karte1.dataset.todos, '2');
+    assert.equal(made.filter((n) => n.className === 'kv-todo-marke' && n.textContent === 'To-do 2').length >= 2, true, 'die Marke an beiden Karten');
+
+    box.fire('click');   // aufklappen
+    const offen = grid.children.find((n) => n.dataset.todoNr === '2');
+    assert.ok(offen.className.includes('kv-todo-offen'));
+    const flat = (n) => [n, ...n.children.flatMap(flat)];
+    const erledigt = flat(offen).find((n) => n.className === 'kv-btn kv-todo-erledigt');
+    assert.equal(erledigt.dataset.satz, 'To-do 2 erledigt');
+    erledigt.fire('click', { detail: 0 });
+    assert.deepEqual(calls, [], 'Enter auf dem Knopf schickt nichts');
+    erledigt.fire('click', { detail: 1 });
+    assert.deepEqual(calls, [2]);
+
+    board.setTodos(todos, { gesperrt: 'Während die Bewertung läuft', onTodo: (nr) => calls.push(nr) });
+    const gesperrt = flat(grid.children.find((n) => n.dataset.todoNr === '2')).find((n) => n.className === 'kv-btn kv-todo-erledigt');
+    assert.equal(gesperrt.disabled, true);
+    assert.equal(gesperrt.title, 'Während die Bewertung läuft');
+
+    board.setTodos([], {});
+    assert.equal(schalter.hidden, true);
+    assert.deepEqual(reihe(), ['1', '2', '3'], 'keine To-dos: nur die Karten');
+    assert.equal(board.count, 3, 'die To-dos sind nie Karten der Bubble');
+
+    const canvas = fs.readFileSync(path.join(__dirname, 'renderer', 'universe_canvas.js'), 'utf8');
+    assert.match(canvas, /setTodos\(list, opts = \{\}\) \{/);
+    assert.match(canvas, /if \(this\._todos\) this\._board\.setTodos\(this\._todos\.list, this\._todos\.opts\);/);
+    const css = fs.readFileSync(path.join(__dirname, 'renderer', 'styles', 'card-view.css'), 'utf8');
+    assert.match(css, /\.kv-todo \{[^}]*border: 1\.5px dashed/);
+    assert.match(css, /\.kv-todo-linien \{[^}]*pointer-events: none;/);
+});

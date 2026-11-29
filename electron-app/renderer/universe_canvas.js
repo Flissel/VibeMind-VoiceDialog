@@ -337,6 +337,7 @@ class UniverseCanvas {
             if (!this._board) {
                 this._board = window.CardView.board(document, { onGraph: () => this.showView('graph') });
                 this._board.setRoot(this._wurzel || null);
+                if (this._todos) this._board.setTodos(this._todos.list, this._todos.opts);
             }
             this._board.mount(this.container);
             this._board.update(this.lastNodes, this.lastEdges);
@@ -430,6 +431,16 @@ class UniverseCanvas {
         try { window.localStorage && window.localStorage.setItem('vibemind.canvas.ansicht', this._viewName); } catch (_) { /* none */ }
         if (this._board) this._board.close();
         if (this.lastNodes && this.lastNodes.length) this.loadNodes(this.lastNodes, this.lastEdges || []);
+    }
+
+    /**
+     * Stufe 2 (29.11.2026): the open to-dos of the evaluation, drawn next to their cards in the cards
+     * view (card-view.js setTodos; index.html feeds it from bewertung-panel.js flaechenTodos). Only
+     * drawn, never stored as cards. Kept for a board made later; the diagram shows none.
+     */
+    setTodos(list, opts = {}) {
+        this._todos = { list: Array.isArray(list) ? list : [], opts };
+        return this._board ? this._board.setTodos(this._todos.list, opts) : false;
     }
 
     /** Opens one card of the open bubble big (cards view); false when it is not shown here. */

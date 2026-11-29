@@ -409,7 +409,23 @@ function standOf(body) {
     saetze,
     // where the result of the order lies, once the Brain names it at /stand
     ...(zielOf(body.ziel) ? { ziel: zielOf(body.ziel) } : {}),
+    // how far a MiroFish evaluation is (roles done, calls so far): plain numbers only
+    ...(fortschrittOf(body.fortschritt) ? { fortschritt: fortschrittOf(body.fortschritt) } : {}),
+    // the exact reason a result was turned down (field names, no card text), only on fehler
+    ...(stand === 'fehler' && text(body.grund) ? { grund: String(body.grund).trim().slice(0, 200) } : {}),
   };
+}
+
+/** { rollen, von, aufrufe, prozent } of /stand while MiroFish evaluates; whole numbers in range, else null. */
+function fortschrittOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const whole = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : null);
+  const von = whole(value.von, 10);
+  const rollen = von ? whole(value.rollen, von) : null;
+  if (rollen === null) return null;
+  const aufrufe = whole(value.aufrufe, 50);
+  const prozent = whole(value.prozent, 100);
+  return { rollen, von, ...(aufrufe !== null ? { aufrufe } : {}), ...(prozent !== null ? { prozent } : {}) };
 }
 
 /** GET a JSON body from the Brain (only reading). Resolves null on any trouble. */
@@ -523,6 +539,6 @@ function closeTaskNavigation() {
 }
 
 module.exports = {
-  plainError, standOf, readOrderStand, ORDER_STANDS, examplesOf, readExamples, BRAIN_NAME_OF,
+  plainError, standOf, fortschrittOf, readOrderStand, ORDER_STANDS, examplesOf, readExamples, BRAIN_NAME_OF,
   traceOf, zielOf, SPACE_TO_APP, appKeyForSpace, parseSse, resultText, acceptedOf, targetsOf, noteOf, createTaskNavigator, initTaskNavigation, closeTaskNavigation,
 };
