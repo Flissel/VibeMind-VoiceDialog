@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('vibemindEyeterm', {
 
   // Kalibrieren und Referenzpunkt
   calibrate: () => ipcRenderer.invoke('eyeterm:calibrate'),
+  calibrateCancel: () => ipcRenderer.invoke('eyeterm:calibrate-cancel'),
   togglePunkt: () => ipcRenderer.invoke('eyeterm:toggle-punkt'),
   toggleCursor: () => ipcRenderer.invoke('eyeterm:toggle-punkt'), // alter Name
 });

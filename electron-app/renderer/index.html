@@ -82,6 +82,7 @@
     <script defer src="shuttle-interior.js"></script>
     <script defer src="shuttle-wizard.js"></script>
     <script defer src="klick-marken.js"></script>
+    <script defer src="kalibrier-ansicht.js"></script>
     <script defer src="swe-wizard-tab.js"></script>
     <script defer src="space-navigator.js"></script>
     <script defer src="jump-back.js"></script>
@@ -1418,31 +1419,17 @@
                     }
                     break;
                     
-                case 'calibration_target': {
-                    const calOverlay = document.getElementById('calibration-overlay');
-                    if (calOverlay) {
-                        calOverlay.classList.add('active');
-                        while (calOverlay.firstChild) calOverlay.removeChild(calOverlay.firstChild);
-                        const dot = document.createElement('div');
-                        dot.className = 'calibration-dot';
-                        dot.style.left = message.x + 'px';
-                        dot.style.top = message.y + 'px';
-                        calOverlay.appendChild(dot);
-                        const info = document.createElement('div');
-                        info.className = 'calibration-info';
-                        info.textContent = 'Kalibrierung: Punkt ' + (message.index + 1) + '/' + message.total;
-                        calOverlay.appendChild(info);
-                    }
+                // EyeTerm-Kalibrierung (renderer/kalibrier-ansicht.js): Esc und ein Status
+                // "laeuft nicht / kalibriert nicht" nehmen die Ansicht auch weg (Lauf 44).
+                case 'calibration_target':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.zeige(document, message);
                     break;
-                }
-                case 'calibration_done': {
-                    const calOverlay2 = document.getElementById('calibration-overlay');
-                    if (calOverlay2) {
-                        calOverlay2.classList.remove('active');
-                        while (calOverlay2.firstChild) calOverlay2.removeChild(calOverlay2.firstChild);
-                    }
+                case 'calibration_done':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.schliesse(document);
                     break;
-                }
+                case 'eyeterm_status':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.status(document, message);
+                    break;
 
                 case 'space_changed':
                     // Space was changed (from backend, keyboard shortcut, or agent transfer).
@@ -2669,6 +2656,12 @@
             e.preventDefault();
             e.stopPropagation();
             window.closeEvalPanel();
+        }, true);
+
+        // Esc beendet eine sichtbare EyeTerm-Kalibrierung (vor der Szene, die sonst die Blase verliesse).
+        document.addEventListener('keydown', e => {
+            if (!window.KalibrierAnsicht) return;
+            window.KalibrierAnsicht.escape(document, e, (m) => window.vibemind?.sendToPython?.(m));
         }, true);
     </script>
 </body>
