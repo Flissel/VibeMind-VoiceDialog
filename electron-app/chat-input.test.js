@@ -258,9 +258,18 @@ test('the console preview of other messages stays the first 150 characters, the 
     const { logPreview } = require('./chat-input');
     const long = { type: 'bubble_list', filler: 'x'.repeat(400) };
     assert.equal(logPreview(long), JSON.stringify(long).substring(0, 150));
-    const typed = logPreview({ type: 'chat_text_input', eingabe_beleg: 'geheim-0a1b', text: 'Hallo' });
-    assert.ok(typed.includes('"eingabe_beleg":"***"') && !typed.includes('geheim-0a1b'));
+    const proof = logPreview({ type: 'other_kind', eingabe_beleg: 'geheim-0a1b', text: 'Hallo' });
+    assert.ok(proof.includes('"eingabe_beleg":"***"') && !proof.includes('geheim-0a1b'));
     assert.equal(logPreview(undefined, 'null'), 'null');
+});
+
+test('the console preview of a typed sentence shows only kind and length, never text or place', () => {
+    const { logPreview } = require('./chat-input');
+    const message = { type: 'chat_text_input', text: 'Erfundener Satz zum Testen', eingabe_beleg: 'geheim-0a1b',
+        context: { space: 'ideas', bubble: { id: 'b-1', title: 'Thema A' }, eingabe: 'getippt' } };
+    const preview = logPreview(message);
+    assert.deepEqual(JSON.parse(preview), { type: 'chat_text_input', laenge: JSON.stringify(message).length });
+    for (const word of ['Erfundener', 'Satz', 'Thema', 'b-1', 'ideas', 'geheim', 'getippt']) assert.ok(!preview.includes(word), word);
 });
 
 test('main.js builds the console preview with logPreview', () => {

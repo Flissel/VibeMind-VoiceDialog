@@ -117,8 +117,9 @@ function withChatOrigin(message, session = SESSION) {
 
 const PREVIEW_CHARS = 150;
 // Messages whose content never goes into the renderer console: the place of the person (open
-// bubble with its title, cards, selection) that the page answers for a spoken sentence.
-const PREVIEW_WITHOUT_CONTENT = new Set(['ort_stand']);
+// bubble with its title, cards, selection) that the page answers for a spoken sentence, and a
+// typed sentence with its text and its place.
+const PREVIEW_WITHOUT_CONTENT = new Set(['ort_stand', 'chat_text_input']);
 
 /**
  * What the renderer console shows of a message to Python: the first characters of it. For a
