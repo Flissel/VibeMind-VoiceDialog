@@ -52,7 +52,8 @@ test('no cookie without a key, and none for an address that is not https', () =>
 test('the learning entry asks for the access cookie and gets it before the page loads', async () => {
     const { EXTERNAL_SPACES, ExternalSpaceManager } = require('./external-spaces');
     assert.equal(EXTERNAL_SPACES.find((space) => space.id === 'learning').access, 'learning-huelle');
-    assert.equal(EXTERNAL_SPACES.filter((space) => space.access).length, 1, 'only the learning space');
+    assert.deepEqual(EXTERNAL_SPACES.filter((space) => space.access).map((space) => space.id), ['learning', 'events'],
+        'only learning and (2026-11-29, events-access.js) events');
 
     const order = [];
     const session = { cookies: { set: async (cookie) => { order.push(`cookie:${cookie.name}`); } }, webRequest: { onBeforeSendHeaders() {} } };

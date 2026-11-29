@@ -46,6 +46,7 @@ const EXTERNAL_SPACES = Object.freeze([
   {
     id: 'events', label: 'Events', icon: '\u{1F3AA}', color: 0xffb74d, position: [-22, 0, 6],
     urlEnv: 'EVENT_UI_URL', expectTitle: /Events/i,
+    access: 'events-dienst', // the app signs in through the service route (events-access.js), cookie 12 h
     agent: { name: 'Events', slug: 'events', role: 'Veranstaltungen' },
   },
   {
@@ -220,9 +221,11 @@ class ExternalSpaceManager {
     this._env = dependencies.env || process.env;
     this._overlayDeps = dependencies.overlayDeps || {};
     this._log = dependencies.logger || console;
-    // access kind -> (spaceUrl, env) => cookie for session.cookies.set, or null
-    this._accessCookies = dependencies.accessCookies
-      || { 'learning-huelle': require('./learning-access').learningAccessCookie };
+    // access kind -> (spaceUrl, env) => cookie for session.cookies.set, or null (or a promise of it)
+    this._accessCookies = dependencies.accessCookies || {
+      'learning-huelle': require('./learning-access').learningAccessCookie,
+      'events-dienst': require('./events-access').eventsAccessCookie,
+    };
     this._ready = new Map();  // id -> promise that settles once the first load was started
     this._issued = new Map(); // id -> access cookie set for this space (main process only)
     this._pathOnOpen = new Map(); // id -> address inside the space to go to when it is opened next (goTo)
@@ -345,7 +348,7 @@ class ExternalSpaceManager {
     const make = space.access && this._accessCookies[space.access];
     if (!make || !space.url) return;
     try {
-      const cookie = make(space.url, this._env);
+      const cookie = await make(space.url, this._env);
       if (!cookie) {
         this._log.log(`[ExternalSpaces] ${space.label}: kein Zugang ausgestellt (Schluessel oder https fehlt)`);
         return;
@@ -358,12 +361,23 @@ class ExternalSpaceManager {
     }
   }
 
+  /** True when the access cookie set for this space has run out (or runs out within a minute). */
+  _accessExpired(id) {
+    const cookie = this._issued.get(id);
+    return Boolean(cookie && cookie.expirationDate && cookie.expirationDate * 1000 <= this._now() + 60 * 1000);
+  }
+
   show(id) {
     if (!this.mainWindow || !this.spaces.has(id)) return false;
     let entry = this.views.get(id);
+    const space = this.spaces.get(id);
     if (!entry) {
       this._create(id);
       entry = this.views.get(id);
+    } else if (space.access && space.url && this._accessExpired(id)) {
+      // The Events cookie lasts 12 hours: on opening after that, sign in again, then load.
+      this._issued.delete(id);
+      this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
     } else if ((entry.result && !entry.result.ok) || this._pathOnOpen.has(id)) {
       this._startLoad(id); // a status card: look again, the service may be up now; or a path is waiting
     }

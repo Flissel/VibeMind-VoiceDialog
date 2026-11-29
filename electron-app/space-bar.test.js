@@ -191,10 +191,11 @@ test('main, preload and page are wired to the bar', () => {
     assert.match(read('renderer', 'index.html'), /<script defer src="space-bar\.js"><\/script>/);
 });
 
-test('Events: the page goes from its start to its sign-in by itself; that is no "away", no bar', () => {
+test('Events: the page goes from its start to its sign-in by itself; that is no "away", no bar', async () => {
     const EVENTS = 'https://events.example.test:3170/';
     const { m, electron, bars } = manager({ EVENT_UI_URL: EVENTS }, { redirect: 'https://events.example.test:3170/anmelden' });
     m.show('events');
+    await m.ready('events'); // Events loads after its sign-in attempt (events-access.js); without a key there is none
     const page = electron.made[0].webContents;
     assert.equal(page.getURL(), 'https://events.example.test:3170/anmelden');
     assert.deepEqual(bars().at(-1), { type: 'external_space_nav', space: 'events', verlassen: false, zurueck: false }, 'landing on the sign-in: no bar');
