@@ -6,30 +6,49 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aufträge</title>
 <style>
-  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --line: #2a313c; --text: #e6edf3; --dim: #9aa4b2; --ok: #7ee787; --warn: #f2cc60; --bad: #ff7b72; }
+  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --line: #2a313c; --text: #e6edf3; --dim: #9aa4b2; --ok: #7ee787; --warn: #f2cc60; --bad: #ff7b72; --mark: #58a6ff; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
-  main { max-width: 980px; margin: 0 auto; padding: 28px 16px 48px; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
   h1 { font-size: 22px; margin: 0; font-weight: 600; }
   header p { margin: 4px 0 0; color: var(--dim); }
   button { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--dim); }
   button:disabled { opacity: .5; cursor: default; }
+  nav { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--dim); padding: 8px 12px; }
+  nav button.aktiv { color: var(--text); border-bottom-color: var(--mark); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-height: 140px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .grid section { min-height: 140px; }
   h2 { font-size: 16px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font-weight: 600; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
   .ok .dot { background: var(--ok); } .leer .dot { background: var(--dim); } .aus .dot { background: var(--warn); } .fehler .dot { background: var(--bad); }
   .text { color: var(--dim); margin: 0 0 10px; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-  li small { display: block; color: var(--dim); }
+  li small, .karte small { display: block; color: var(--dim); }
+  li button.zeile { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 0; border-radius: 4px; }
+  li button.zeile:hover { color: var(--mark); }
   #stand { color: var(--dim); font-size: 13px; margin-top: 16px; }
-  section.pm { grid-column: 1 / -1; }
-  .gruppen { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 18px; }
   h3 { font-size: 13px; margin: 10px 0 2px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-  .chat { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .gruppen { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 18px; }
+  .tafel { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(176px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+  .spalte { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 160px; }
+  .spalte h3 { margin: 0 0 8px; display: flex; justify-content: space-between; gap: 6px; letter-spacing: 0; }
+  .karte { display: block; width: 100%; text-align: left; background: var(--bg); margin-bottom: 8px; padding: 10px; overflow-wrap: anywhere; }
+  .karte .marke { color: var(--warn); }
+  .akte { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(260px, 2fr) minmax(200px, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 760px) { .akte { grid-template-columns: 1fr; } }
+  .kopf { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .kopf h2 { margin: 0; font-size: 18px; }
+  .phasen { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .phasen span { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--dim); }
+  .phasen span.fertig { color: var(--ok); } .phasen span.laeuft { color: var(--text); border-color: var(--mark); }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
+  dt { color: var(--dim); } dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  #chat { margin-top: 16px; }
   .verlauf { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
   .nachricht { padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 85%; }
   .nachricht.ich { align-self: flex-end; background: #1f2a3a; }
@@ -45,17 +64,27 @@
   <header>
     <div>
       <h1>Aufträge</h1>
-      <p>Projektmanager, Termine, Recherche und Minibook an einem Ort. Neue Aufträge geben Sie im Chat.</p>
+      <p>Was heute wartet, alle Projekte nach Phase und der Chat mit dem Projektmanager.</p>
     </div>
     <button id="neu" type="button">Aktualisieren</button>
   </header>
-  <div class="grid" id="bereiche"></div>
+  <nav id="leiste"></nav>
+  <div id="ansicht"></div>
+  <section id="chat"></section>
   <div id="stand"></div>
 </main>
 <script>
-  const bereiche = document.getElementById('bereiche');
+  const leiste = document.getElementById('leiste');
+  const ansicht = document.getElementById('ansicht');
+  const chatKarte = document.getElementById('chat');
   const stand = document.getElementById('stand');
   const knopf = document.getElementById('neu');
+
+  // What the page knows: the sections as read, the view shown, and the one project that is open.
+  const SEITEN = [['heute', 'Heute'], ['projekte', 'Projekte'], ['weiteres', 'Weiteres']];
+  let bereicheGelesen = [];
+  let seite = 'heute';
+  let akte = null; // { slug, laedt, projekt, text }
 
   function element(name, klasse, text) {
     const e = document.createElement(name);
@@ -70,50 +99,181 @@
     return Number.isNaN(zeit.getTime()) ? '' : zeit.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
+  function unterzeile(punkt) {
+    return [punkt.zeit ? ortszeit(punkt.zeit) : '', punkt.detail || ''].filter(Boolean).join(' · ');
+  }
+
+  // A list of points; a point with a project opens that project.
   function liste(punkte) {
     const ul = element('ul');
     for (const punkt of punkte) {
-      const zeile = element('li', '', punkt.title);
-      const unten = [punkt.zeit ? ortszeit(punkt.zeit) : '', punkt.detail || ''].filter(Boolean).join(' · ');
-      if (unten) zeile.append(element('small', '', unten));
+      const zeile = element('li');
+      const unten = unterzeile(punkt);
+      if (punkt.slug) {
+        const oeffnen = element('button', 'zeile', punkt.title);
+        oeffnen.type = 'button';
+        if (unten) oeffnen.append(element('small', '', unten));
+        oeffnen.addEventListener('click', () => projektOeffnen(punkt.slug));
+        zeile.append(oeffnen);
+      } else {
+        zeile.textContent = punkt.title;
+        if (unten) zeile.append(element('small', '', unten));
+      }
       ul.append(zeile);
     }
     return ul;
   }
 
-  // Everything goes in as text (textContent), never as HTML: names and mail words of others may be in it.
-  function karteVon(bereich) {
-    const karte = element('section', bereich.state + (bereich.id === 'pm' ? ' pm' : ''));
-    karte.dataset.id = bereich.id;
+  function kopfzeile(bereich) {
     const kopf = element('h2');
     kopf.append(element('span', 'dot'), document.createTextNode(bereich.title));
-    const satz = bereich.stand ? bereich.text + ' Stand ' + ortszeit(bereich.stand) + '.' : bereich.text;
-    karte.append(kopf, element('p', 'text', satz));
+    return kopf;
+  }
+
+  function standsatz(bereich) {
+    return bereich.stand ? bereich.text + ' Stand ' + ortszeit(bereich.stand) + '.' : bereich.text;
+  }
+
+  // Everything goes in as text (textContent), never as HTML: names and mail words of others may be in it.
+  function karteVon(bereich) {
+    const karte = element('section', bereich.state);
+    karte.dataset.id = bereich.id;
+    karte.append(kopfzeile(bereich), element('p', 'text', standsatz(bereich)));
     if (bereich.items && bereich.items.length) karte.append(liste(bereich.items));
-    if (bereich.groups && bereich.groups.length) {
-      const gruppen = element('div', 'gruppen');
-      for (const gruppe of bereich.groups) {
-        const teil = element('div');
-        teil.append(element('h3', '', gruppe.title));
-        if (gruppe.text) teil.append(element('p', 'text', gruppe.text));
-        if (gruppe.items.length) teil.append(liste(gruppe.items));
-        gruppen.append(teil);
-      }
-      karte.append(gruppen);
-    }
-    if (bereich.id === 'pm') karte.append(chat.feld);
     return karte;
   }
 
-  function zeigen(ansicht) {
-    bereiche.replaceChildren(...ansicht.sections.map(karteVon));
+  const pm = () => bereicheGelesen.find((bereich) => bereich.id === 'pm') || null;
+  const andere = () => bereicheGelesen.filter((bereich) => bereich.id !== 'pm');
+
+  // Today: what waits at the project manager, then the dates of the brain.
+  function heuteAnsicht() {
+    const teile = [];
+    const manager = pm();
+    if (manager) {
+      const karte = element('section', manager.state);
+      karte.dataset.id = 'pm';
+      karte.append(kopfzeile({ title: 'Wartet auf Sie' }), element('p', 'text', standsatz(manager)));
+      const punkte = Array.isArray(manager.heute) ? manager.heute : [];
+      if (punkte.length) karte.append(liste(punkte));
+      else if (manager.state === 'ok' || manager.state === 'leer') karte.append(element('p', 'text', 'Nichts wartet.'));
+      teile.push(karte);
+    }
+    const termine = andere().find((bereich) => bereich.id === 'schedule');
+    if (termine) teile.push(karteVon(termine));
+    const raster = element('div', 'grid');
+    raster.append(...teile);
+    return raster;
   }
 
-  // Only the project manager again: its card is replaced, the others stay as they are.
-  function pmZeigen(ansicht) {
-    const neu = ansicht.sections.find((bereich) => bereich.id === 'pm');
-    const alt = bereiche.querySelector('section[data-id="pm"]');
-    if (neu && alt) alt.replaceWith(karteVon(neu));
+  // The board: one column per phase, one card per project.
+  function tafelAnsicht() {
+    const manager = pm();
+    const spalten = manager && Array.isArray(manager.board) ? manager.board : [];
+    if (!spalten.length) {
+      const karte = element('section', manager ? manager.state : 'aus');
+      karte.append(kopfzeile({ title: 'Projekte' }), element('p', 'text', manager ? manager.text : 'Wird gelesen …'));
+      return karte;
+    }
+    const tafel = element('div', 'tafel');
+    for (const spalte of spalten) {
+      const teil = element('div', 'spalte');
+      const titel = element('h3', '', spalte.title);
+      titel.append(element('span', '', String(spalte.cards.length)));
+      teil.append(titel);
+      for (const projekt of spalte.cards) {
+        const karte = element('button', 'karte', projekt.slug);
+        karte.type = 'button';
+        const zeilen = [];
+        if (projekt.offen) zeilen.push(projekt.offen + (projekt.offen === 1 ? ' Pflichtfeld offen' : ' Pflichtfelder offen'));
+        if (projekt.entwuerfe) zeilen.push(projekt.entwuerfe + (projekt.entwuerfe === 1 ? ' Entwurf wartet' : ' Entwürfe warten'));
+        if (zeilen.length) karte.append(element('small', '', zeilen.join(' · ')));
+        const marken = [];
+        if (projekt.warnungen) marken.push(projekt.warnungen + (projekt.warnungen === 1 ? ' Warnung' : ' Warnungen'));
+        if (projekt.vorschlag) marken.push('Vorschlag: ' + projekt.vorschlag);
+        if (marken.length) karte.append(element('small', 'marke', marken.join(' · ')));
+        karte.addEventListener('click', () => projektOeffnen(projekt.slug));
+        teil.append(karte);
+      }
+      tafel.append(teil);
+    }
+    return tafel;
+  }
+
+  // One project: properties on the left, timeline in the middle, linked things on the right.
+  function aktenAnsicht() {
+    const huelle = element('div');
+    const kopf = element('div', 'kopf');
+    const zurueck = element('button', '', '← Alle Projekte');
+    zurueck.type = 'button';
+    zurueck.addEventListener('click', () => { akte = null; malen(); });
+    kopf.append(zurueck, element('h2', '', akte.slug));
+    huelle.append(kopf);
+    if (!akte.projekt) {
+      huelle.append(element('p', 'text', akte.laedt ? 'Wird gelesen …' : akte.text || 'Projektmanager nicht erreichbar.'));
+      return huelle;
+    }
+    const projekt = akte.projekt;
+    if (projekt.phasen.length) {
+      const phasen = element('div', 'phasen');
+      for (const phase of projekt.phasen) {
+        const marke = element('span', phase.status, phase.name);
+        if (phase.zeit) marke.title = phase.zeit;
+        phasen.append(marke);
+      }
+      huelle.append(phasen);
+    }
+    const links = element('section');
+    links.append(element('h3', '', 'Eigenschaften'));
+    const eigenschaften = element('dl');
+    for (const eintrag of projekt.eigenschaften) eigenschaften.append(element('dt', '', eintrag.name), element('dd', '', eintrag.wert));
+    links.append(eigenschaften);
+    const mitte = element('section');
+    mitte.append(element('h3', '', 'Zeitleiste'));
+    mitte.append(projekt.zeitleiste.length ? liste(projekt.zeitleiste) : element('p', 'text', 'Noch nichts.'));
+    const rechts = element('section');
+    for (const gruppe of projekt.verknuepft) {
+      rechts.append(element('h3', '', gruppe.title));
+      rechts.append(gruppe.items.length ? liste(gruppe.items) : element('p', 'text', 'Keine.'));
+    }
+    const spalten = element('div', 'akte');
+    spalten.append(links, mitte, rechts);
+    huelle.append(spalten);
+    return huelle;
+  }
+
+  function weiteresAnsicht() {
+    const raster = element('div', 'grid');
+    raster.append(...andere().map(karteVon));
+    return raster;
+  }
+
+  function malen() {
+    leiste.replaceChildren(...SEITEN.map(([id, titel]) => {
+      const reiter = element('button', id === seite ? 'aktiv' : '', titel);
+      reiter.type = 'button';
+      reiter.dataset.id = id;
+      reiter.addEventListener('click', () => { seite = id; akte = null; malen(); });
+      return reiter;
+    }));
+    if (seite === 'projekte') ansicht.replaceChildren(akte ? aktenAnsicht() : tafelAnsicht());
+    else if (seite === 'weiteres') ansicht.replaceChildren(weiteresAnsicht());
+    else ansicht.replaceChildren(heuteAnsicht());
+  }
+
+  // Opens the record of one project; the answer of an older click is dropped.
+  async function projektOeffnen(slug) {
+    const meine = { slug, laedt: true, projekt: null, text: '' };
+    akte = meine;
+    seite = 'projekte';
+    malen();
+    let antwort = null;
+    try { antwort = await window.auftraege.pmProjekt(slug); } catch (_) { antwort = null; }
+    if (akte !== meine) return;
+    meine.laedt = false;
+    if (antwort && antwort.ok && antwort.projekt) meine.projekt = antwort.projekt;
+    else meine.text = (antwort && antwort.text) || 'Projektmanager nicht erreichbar.';
+    malen();
   }
 
   // Chat with the project manager: what the person typed and sent, nothing else.
@@ -160,6 +320,7 @@
       senden.disabled = false;
       eingabe.disabled = false;
       eingabe.focus();
+      pmLaden(); // the answer may have changed a project
     }
 
     senden.addEventListener('click', schicken);
@@ -180,6 +341,7 @@
 
     return { feld, pruefen };
   })();
+  chatKarte.append(element('h3', '', 'Chat mit dem Projektmanager'), chat.feld);
 
   let liest = false;
   async function laden() {
@@ -188,7 +350,8 @@
     knopf.disabled = true;
     stand.textContent = 'Wird gelesen …';
     try {
-      zeigen(await window.auftraege.lesen());
+      bereicheGelesen = (await window.auftraege.lesen()).sections;
+      malen();
       stand.textContent = 'Stand: ' + new Date().toLocaleTimeString('de-DE');
     } catch (_) {
       stand.textContent = 'Das Gehirn ist gerade nicht erreichbar.';
@@ -198,11 +361,18 @@
   }
 
   // While shown, the project manager is asked again every minute (the brain only on opening).
+  // Only its section is replaced; the others stay as they are, and an open project stays open.
   let pmLiest = false;
   async function pmLaden() {
     if (liest || pmLiest || document.visibilityState !== 'visible') return;
     pmLiest = true;
-    try { pmZeigen(await window.auftraege.lesen('pm')); } catch (_) { /* next minute */ }
+    try {
+      const neu = (await window.auftraege.lesen('pm')).sections.find((bereich) => bereich.id === 'pm');
+      if (neu) {
+        bereicheGelesen = pm() ? bereicheGelesen.map((bereich) => (bereich.id === 'pm' ? neu : bereich)) : [neu, ...bereicheGelesen];
+        if (!akte) malen();
+      }
+    } catch (_) { /* next minute */ }
     pmLiest = false;
   }
   setInterval(pmLaden, 60000);
@@ -213,6 +383,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') laden();
   });
+  malen();
   laden();
   chat.pruefen();
 </script>

@@ -96,9 +96,9 @@ test('the entry is a local page with its own narrow bridge, and tasks of these s
     const preload = fs.readFileSync(path.join(__dirname, 'auftraege-preload.js'), 'utf8');
     assert.match(preload, /exposeInMainWorld\('auftraege'/);
     assert.deepEqual(preload.match(/ipcRenderer\.invoke\('[^']+'/g), [
-        "ipcRenderer.invoke('orders:read'", "ipcRenderer.invoke('orders:pm-chat-state'", "ipcRenderer.invoke('orders:pm-chat-send'",
-    ], 'reading and the two ways of the chat, nothing else');
-    assert.equal((preload.match(/ipcRenderer\.\w+\(/g) || []).length, 3);
+        "ipcRenderer.invoke('orders:read'", "ipcRenderer.invoke('orders:pm-project'", "ipcRenderer.invoke('orders:pm-chat-state'", "ipcRenderer.invoke('orders:pm-chat-send'",
+    ], 'reading, one project and the two ways of the chat, nothing else');
+    assert.equal((preload.match(/ipcRenderer\.\w+\(/g) || []).length, 4);
     assert.doesNotMatch(preload, /PM_|process\.env/, 'no key reaches the page');
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
     for (const name of ['orders:read', 'orders:pm-chat-state', 'orders:pm-chat-send']) {
