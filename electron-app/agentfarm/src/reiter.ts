@@ -2,6 +2,7 @@
 //
 // R2: "Pipeline" and "Teams" are hidden, not removed. Their code stays; whoever wants them back sets
 // localStorage "vibemind.agentfarm.alleReiter" to "1" and opens the Agent Farm again.
+// 2026-11-29: "Rowboat" (the Docker workflow builder on :3100) is hidden the same way.
 import type { AgentFarmTab } from './types'
 
 export const SUB_TABS: readonly { key: AgentFarmTab; label: string }[] = [
@@ -13,7 +14,7 @@ export const SUB_TABS: readonly { key: AgentFarmTab; label: string }[] = [
 ]
 
 /** Hidden unless the switch below is set. */
-export const HIDDEN_SUB_TABS: readonly AgentFarmTab[] = ['autogen', 'teams']
+export const HIDDEN_SUB_TABS: readonly AgentFarmTab[] = ['autogen', 'teams', 'rowboat']
 
 /** localStorage key that shows every sub-tab again. */
 export const ALLE_REITER_KEY = 'vibemind.agentfarm.alleReiter'
