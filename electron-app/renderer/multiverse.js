@@ -2290,6 +2290,8 @@ class MultiverseApp {
         this._leaveOpenBubble(targetSpace);
         // Reset per-navigation arrival guard so _arriveAtSpace runs for this nav.
         this._arrivedSpace = null;
+        // Where the person came from, for the place of a sentence (satz-ort.js). Only the name of a space.
+        this.spaceBefore = this.currentSpace;
 
         // Failsafe: if the animation callback never fires (slow frame / throttled
         // rAF), still run the full arrival path so the space's BrowserView is

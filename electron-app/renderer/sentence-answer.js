@@ -25,10 +25,12 @@
     function contextFor(space, ideasContext) {
         const key = typeof space === 'string' ? space.trim() : '';
         if (!key) return undefined;
+        // The place itself (view, the space before) goes along, as for a spoken sentence (satz-ort.js).
+        const placed = (context) => (root.VibeSatzOrt ? root.VibeSatzOrt.withPlace(context) : context);
         if (key === 'ideas' && ideasContext && typeof ideasContext === 'object' && !Array.isArray(ideasContext)) {
-            return { ...ideasContext, space: 'ideas' };
+            return placed({ ...ideasContext, space: 'ideas' });
         }
-        return { space: key };
+        return placed({ space: key });
     }
 
     function isQuestion(response) {

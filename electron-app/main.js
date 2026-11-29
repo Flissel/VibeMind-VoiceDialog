@@ -83,7 +83,7 @@ const OpenFangManager = require('./openfang-manager');
 const { initRealtimeSubscriptions, destroyRealtimeSubscriptions } = require('./supabase-realtime');
 const { initBrainEventBridge } = require('./brain-event-bridge');
 const { initTaskNavigation, closeTaskNavigation } = require('./task-navigation');
-const { chatMessage, nativeConfirmation, withoutTypedMark, withProof } = require('./chat-input');
+const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin } = require('./chat-input');
 const { remoteControlOpen, showBanner, nativeQuestion, askNatively, TEXT: REMOTE_TEXT } = require('./fernsteuerung');
 // How long a chat field waits for its answer. Longer than the limit of the Brain bridge in Python
 // (VOICE_BRAIN_MULTIHOP_TIMEOUT_S, 45 s in operation): with 30 s an answer after 33 s (first call
@@ -433,6 +433,9 @@ function startPythonBackend() {
         `VIBEMIND_BUBBLE_SYNC_ENABLED=${pythonEnv.VIBEMIND_BUBBLE_SYNC_ENABLED}`,
         `VIBEMIND_CANVAS_REFORMAT_ENABLED=${pythonEnv.VIBEMIND_CANVAS_REFORMAT_ENABLED}`);
 
+    // the session of this start, so spoken sentences carry the same one as typed ones (chat-input.js)
+    Object.assign(pythonEnv, withSession({}));
+
     pythonProcess = spawn(pythonPath, [backendPath], {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: path.join(__dirname, '..', 'python'),
@@ -704,6 +707,9 @@ function startPythonBackend() {
 }
 
 function sendToPython(message) {
+    // Every sentence of a chat field names the session of this start and how it came in, for the
+    // Brain's event of the sentence. Here, at the one way to Python, so no chat field is left out.
+    message = withChatOrigin(message);
     if (pythonProcess && pythonProcess.stdin) {
         const json = JSON.stringify(message);
         sentry.addBreadcrumb({ category: 'ipc.python', message: `-> ${message.type}`, level: 'info' });

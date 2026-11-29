@@ -55,11 +55,14 @@ function withoutTypedMark(message) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
     const clean = { ...message };
     delete clean.eingabe_beleg;
+    // `eingabe_art` and `sitzung` are said by the main process as well (withOrigin), never by a page
     if (clean.context && typeof clean.context === 'object' && !Array.isArray(clean.context)
-        && ('eingabe' in clean.context || NATIVE in clean.context)) {
+        && ['eingabe', NATIVE, 'eingabe_art', 'sitzung'].some((key) => key in clean.context)) {
         clean.context = { ...clean.context };
         delete clean.context.eingabe;
         delete clean.context[NATIVE];
+        delete clean.context.eingabe_art;
+        delete clean.context.sitzung;
     }
     return clean;
 }
@@ -74,9 +77,52 @@ function nativeConfirmation(question, ja, context, proof = PROOF) {
     return { type: 'chat_text_input', text: ja === true ? 'Ja, freigeben' : 'Nein', context: base, eingabe_beleg: proof };
 }
 
+/**
+ * Where a sentence came from, for the Brain's event of the sentence (vibemind-os core/satz_ereignis.py):
+ *
+ *   sitzung      one id per start of the app. Every sentence of this start carries it, typed or spoken
+ *                (Python gets it in its environment, SESSION_ENV), so the Brain can tell which
+ *                sentences belong together.
+ *   eingabe_art  "getippt" for a sentence the person sent themselves from the app (the same sends that
+ *                carry the mark `eingabe`). Anything else carries none: the app cannot tell a repeat
+ *                from a follow-up, so it claims nothing.
+ *
+ * Both are information only. No right hangs on them: the Brain lets a Desktop task run on the mark
+ * `eingabe` with its proof, as before, and on nothing here.
+ */
+const SESSION_ENV = 'VIBEMIND_SITZUNG';
+const SESSION = crypto.randomBytes(16).toString('hex'); // new with every start
+
+function withOrigin(message, session = SESSION) {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
+    // A sentence without any context stays without one: for the Brain a context is a signal of its
+    // own (it then looks for fixed sentences of the Ideas space), so none is made up here.
+    const given = message.context && typeof message.context === 'object' && !Array.isArray(message.context)
+        ? message.context : null;
+    if (!given || !Object.keys(given).length) return message;
+    const context = { ...given, sitzung: session };
+    delete context.eingabe_art; // said only here, never by the page
+    if (given.eingabe === TYPED) context.eingabe_art = TYPED;
+    return { ...message, context };
+}
+
+/**
+ * For the one way to Python of the main process (main.js sendToPython): a sentence of a chat field
+ * gets its origin, every other message stays as it is. A sentence that came over the generic
+ * channel of the page has lost `eingabe` before (withoutTypedMark), so it says no "getippt" here.
+ */
+function withChatOrigin(message, session = SESSION) {
+    return message && typeof message === 'object' && message.type === 'chat_text_input' ? withOrigin(message, session) : message;
+}
+
+/** The environment of the Python process with the session of this start (for spoken sentences). */
+function withSession(env, session = SESSION) {
+    return { ...env, [SESSION_ENV]: session };
+}
+
 /** The environment of the Python process with the proof of this start. */
 function withProof(env, proof = PROOF) {
     return { ...env, [PROOF_ENV]: proof };
 }
 
-module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, TYPED, PROOF_ENV, NATIVE, REMOTE };
+module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, withOrigin, withChatOrigin, withSession, TYPED, PROOF_ENV, SESSION_ENV, NATIVE, REMOTE };

@@ -582,14 +582,16 @@
         /** Context for a sentence typed anywhere in the Ideas space (also used by the console below the overview). */
         function contextNow(newId) {
             // The space on screen, as the scene keeps it: outside Ideas only that space, never bubble or cards.
+            // The place itself (view, the space before) goes along, as for a spoken sentence (satz-ort.js).
+            const placed = (context) => (root.VibeSatzOrt ? root.VibeSatzOrt.withPlace(context) : context);
             const shown = visibleSpace();
-            if (shown && shown !== 'ideas') return { space: shown };
+            if (shown && shown !== 'ideas') return placed({ space: shown });
             const inside = !view.classList.contains('hidden');
             const canvas = root.spaceCanvas;
             // Only a card the person marked: one the app marked itself (a jump, a result) is no selection.
             // The canvas marks one card at a time; marking several in order is not there yet.
             const selection = canvas && canvas.userSelectedNode != null ? [canvas.userSelectedNode] : [];
-            return buildContext({ bubble: inside ? openBubble() : null, nodes, nodesBubbleId, bubbles: overviewBubbles(), newId, selection, lastId });
+            return placed(buildContext({ bubble: inside ? openBubble() : null, nodes, nodesBubbleId, bubbles: overviewBubbles(), newId, selection, lastId }));
         }
 
         function showState() {
