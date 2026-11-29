@@ -147,3 +147,13 @@ def test_kein_autostart_im_backend():
     assert "_autostart_eyeterm" not in text
     assert "eyeterm.headless" not in text
     assert '"eyeterm_blick"' in text
+
+
+def test_tastenkuerzel_zeigt_nur_die_karte():
+    pfad = os.path.join(os.path.dirname(__file__), "..", "..", "electron-app", "main.js")
+    with open(pfad, encoding="utf-8") as f:
+        text = f.read()
+    start = text.index("globalShortcut.register('CommandOrControl+Shift+E'")
+    block = text[start:text.index("});", start)]
+    assert "eyetermManager.toggle()" in block
+    assert "eyeterm_start" not in block  # keine Kamera ueber das Kuerzel

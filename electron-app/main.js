@@ -3005,6 +3005,14 @@ function registerShortcuts() {
         console.log('[Main] Shortcut: eyeTerm Calibration');
         sendToPython({ type: 'eyeterm_calibrate' });
     });
+
+    // Ctrl+Shift+E: eyeTerm-Karte zeigen/verstecken. Oeffnet keine Kamera (das tut nur "Start").
+    globalShortcut.register('CommandOrControl+Shift+E', () => {
+        if (eyetermManager) {
+            const visible = eyetermManager.toggle();
+            console.log('[Main] Shortcut: eyeTerm card', visible ? 'shown' : 'hidden');
+        }
+    });
 }
 
 // ============================================================================
