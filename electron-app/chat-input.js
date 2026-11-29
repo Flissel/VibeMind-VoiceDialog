@@ -133,6 +133,15 @@ function logPreview(message, json = JSON.stringify(message)) {
     return shown.substring(0, PREVIEW_CHARS);
 }
 
+/**
+ * What the renderer console shows of a message from Python: only its kind and length. Answers,
+ * lists with titles and transcripts stay out of the console, whatever the kind.
+ */
+function incomingPreview(message, length) {
+    const type = message && typeof message === 'object' ? message.type : undefined;
+    return JSON.stringify({ type, laenge: Number.isFinite(length) ? length : String(JSON.stringify(message)).length });
+}
+
 /** The environment of the Python process with the session of this start (for spoken sentences). */
 function withSession(env, session = SESSION) {
     return { ...env, [SESSION_ENV]: session };
@@ -143,4 +152,4 @@ function withProof(env, proof = PROOF) {
     return { ...env, [PROOF_ENV]: proof };
 }
 
-module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, withOrigin, withChatOrigin, withSession, logPreview, TYPED, PROOF_ENV, SESSION_ENV, NATIVE, REMOTE };
+module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, withOrigin, withChatOrigin, withSession, logPreview, incomingPreview, TYPED, PROOF_ENV, SESSION_ENV, NATIVE, REMOTE };

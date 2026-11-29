@@ -83,7 +83,7 @@ const OpenFangManager = require('./openfang-manager');
 const { initRealtimeSubscriptions, destroyRealtimeSubscriptions } = require('./supabase-realtime');
 const { initBrainEventBridge } = require('./brain-event-bridge');
 const { initTaskNavigation, closeTaskNavigation } = require('./task-navigation');
-const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin, logPreview } = require('./chat-input');
+const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin, logPreview, incomingPreview } = require('./chat-input');
 const { remoteControlOpen, showBanner, nativeQuestion, askNatively, TEXT: REMOTE_TEXT } = require('./fernsteuerung');
 // How long a chat field waits for its answer. Longer than the limit of the Brain bridge in Python
 // (VOICE_BRAIN_MULTIHOP_TIMEOUT_S, 45 s in operation): with 30 s an answer after 33 s (first call
@@ -462,7 +462,7 @@ function startPythonBackend() {
                     'desktop_screenshot', 'video_frame', 'frame_update',
                 ]);
                 if (mainWindow?.webContents && !_skipIpcLog.has(message.type)) {
-                    const j = JSON.stringify({__ipc_log: true, dir: '\u2192', type: message.type, preview: JSON.stringify(message).substring(0, 150)});
+                    const j = JSON.stringify({__ipc_log: true, dir: '\u2192', type: message.type, preview: incomingPreview(message, line.length)});
                     mainWindow.webContents.executeJavaScript(`console.log(${JSON.stringify(j)})`).catch(() => {});
                 }
                 

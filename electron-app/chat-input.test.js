@@ -277,3 +277,19 @@ test('main.js builds the console preview with logPreview', () => {
     assert.ok(main.includes('type: message.type, preview: logPreview(message, shown)})'));
     assert.doesNotMatch(main, /shown\.substring\(0, 150\)/);
 });
+
+test('the console preview of a message from Python shows only kind and length', () => {
+    const { incomingPreview } = require('./chat-input');
+    const message = { type: 'chat_answer', text: 'Erfundene Antwort', bubbles: [{ id: 'b-1', title: 'Thema A' }] };
+    const line = JSON.stringify(message);
+    assert.deepEqual(JSON.parse(incomingPreview(message, line.length)), { type: 'chat_answer', laenge: line.length });
+    assert.deepEqual(JSON.parse(incomingPreview(message)), { type: 'chat_answer', laenge: line.length });
+    for (const word of ['Erfundene', 'Antwort', 'Thema', 'b-1']) assert.ok(!incomingPreview(message).includes(word), word);
+    assert.deepEqual(JSON.parse(incomingPreview(null, 4)), { laenge: 4 });
+});
+
+test('main.js shows no content of a message in the console, in either direction', () => {
+    const main = require('fs').readFileSync(require('path').join(__dirname, 'main.js'), 'utf8');
+    assert.ok(main.includes('preview: incomingPreview(message, line.length)})'));
+    assert.doesNotMatch(main, /preview: JSON\.stringify\(message\)/);
+});
