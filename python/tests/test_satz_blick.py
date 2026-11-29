@@ -23,11 +23,11 @@ class Auge:
 
 
 def quellen(auge, programm="editor", titel="Angebot Firma A - Editor", eigenes="vibemind", gesperrt=(),
-            elemente=None, fenster_gesperrt=lambda p, t, e: False):
+            element=None, fenster_gesperrt=lambda p, t, e: False):
     return dict(instanz=lambda: auge,
                 fenster=lambda x, y: {"hwnd": 4711, "titel": titel, "programm": programm},
                 gesperrt=lambda p: p in gesperrt, eigenes=lambda: eigenes, jetzt=lambda: JETZT,
-                elemente=lambda: elemente, fenster_gesperrt=fenster_gesperrt)
+                element=lambda x, y: element, fenster_gesperrt=fenster_gesperrt)
 
 
 def test_blick_traegt_nur_programm_monitor_ort_und_alter():
@@ -123,131 +123,138 @@ def test_mit_laufendem_eyeterm_tragen_beide_wege_den_blick(monkeypatch):
 
 # ── The control under the gaze (stage E3b). The gaze of ``Auge`` is at 812/440. ──────────────
 
-def knopf(left, top, width, height, art="ButtonControl", name="Angebot senden", **mehr):
-    return {"name": name, "control_type": art, "automation_id": "btnSenden",
-            "bounds": {"left": left, "top": top, "width": width, "height": height}, **mehr}
+def knopf(left=780, top=425, width=96, height=32, art="ButtonControl", name="Angebot senden", **mehr):
+    return {"name": name, "control_type": art, "automation_id": "btnSenden", "class_name": "Button",
+            "is_password": False, "bounds": {"left": left, "top": top, "width": width, "height": height}, **mehr}
 
 
-def antwort(*elemente, hwnd=4711, success=True, title="Angebot Firma A - Editor"):
-    return {"success": success, "window": {"hwnd": hwnd, "title": title, "pid": 99}, "elements": list(elemente)}
-
-
-def element(**q):
+def gefunden(**q):
     return (blick_kontext(**quellen(Auge(), **q)) or {}).get("element")
 
 
+OHNE_ELEMENT = {"programm": "editor", "monitor": 1, "in_vibemind": False, "alter_ms": 240}
+
+
 def test_element_traegt_nur_art_und_rechteck():
-    liste = antwort(knopf(0, 0, 1900, 1000, art="PaneControl"), knopf(780, 425, 96, 32),
-                    knopf(100, 100, 50, 20, art="EditControl"))
-    blick = blick_kontext(**quellen(Auge(), elemente=liste))
-    assert blick["element"] == {"art": "button", "x": 780, "y": 425, "breite": 96, "hoehe": 32, "abstand": 0}
-    assert blick["programm"] == "editor"
+    blick = blick_kontext(**quellen(Auge(), element=knopf()))
+    assert blick == {**OHNE_ELEMENT,
+                     "element": {"art": "button", "x": 780, "y": 425, "breite": 96, "hoehe": 32, "abstand": 0}}
     text = repr(blick)
-    for wort in ("Angebot", "senden", "Firma", "btnSenden", "4711", "812", "440", "name", "titel"):
+    for wort in ("Angebot", "senden", "Firma", "btnSenden", "4711", "812", "440", "name", "titel", "class"):
         assert wort not in text, wort
 
 
-def test_das_kleinste_element_um_den_punkt_gewinnt_sonst_das_naechste():
-    gross, klein = knopf(700, 400, 300, 100, art="GroupControl"), knopf(800, 430, 40, 20, art="CheckBoxControl")
-    assert element(elemente=antwort(gross, klein))["art"] == "checkbox"
-    assert element(elemente=antwort(klein, gross))["art"] == "checkbox"
-    # 12 px left of the control: still counts, and the distance is told
-    daneben = element(elemente=antwort(knopf(824, 430, 60, 20)))
-    assert (daneben["art"], daneben["abstand"]) == ("button", 12)
-    # a control that contains the point beats a nearer-looking small one beside it
-    assert element(elemente=antwort(knopf(824, 430, 60, 20), gross))["art"] == "group"
-    # too far away: no element
-    assert element(elemente=antwort(knopf(812 + satz_blick.ELEMENT_TOLERANZ_PX + 1, 430, 60, 20))) is None
+def test_element_wird_am_blickpunkt_gelesen():
+    punkte = []
+
+    def lesen(x, y):
+        punkte.append((x, y))
+        return knopf(art="EditControl")
+
+    q = quellen(Auge())
+    assert blick_kontext(**{**q, "element": lesen})["element"]["art"] == "edit"
+    assert punkte == [(812, 440)]                              # once, at the point of the gaze
+
+
+def test_abstand_wird_genannt_und_zu_weit_zaehlt_nicht():
+    assert gefunden(element=knopf(left=824))["abstand"] == 12  # 12 px beside the point
+    assert gefunden(element=knopf(left=812 + satz_blick.ELEMENT_TOLERANZ_PX + 1)) is None
+    assert gefunden(element=knopf(left=-1300, top=-200, width=2200, height=900)) == {
+        "art": "button", "x": -1300, "y": -200, "breite": 2200, "hoehe": 900, "abstand": 0}
 
 
 def test_unbekannte_art_wird_nicht_durchgereicht():
-    assert element(elemente=antwort(knopf(780, 425, 96, 32, art="Angebot Firma A")))["art"] == "sonstiges"
-    assert element(elemente=antwort(knopf(780, 425, 96, 32, art=None)))["art"] == "sonstiges"
+    assert gefunden(element=knopf(art="Angebot Firma A"))["art"] == "sonstiges"
+    assert gefunden(element=knopf(art=None))["art"] == "sonstiges"
+    assert gefunden(element=knopf(art="ListItemControl"))["art"] == "listitem"
 
 
-@pytest.mark.parametrize("liste", [
-    None, "x", {}, antwort(), antwort(knopf(780, 425, 96, 32), success=False),
-    antwort(knopf(780, 425, 96, 32), hwnd=1),                 # the list is of another window
-    antwort(knopf(780, 425, 0, 32)), antwort(knopf(780, 425, 96, -1)),
-    antwort({"name": "x", "control_type": "ButtonControl"}), antwort("x", 7, None),
-    antwort({"control_type": "ButtonControl", "bounds": {"left": "a", "top": 1, "width": 5, "height": 5}}),
+@pytest.mark.parametrize("roh", [
+    None, "x", 7, [], {}, knopf(width=0), knopf(height=-1),
+    {"name": "x", "control_type": "ButtonControl"},
+    {"control_type": "ButtonControl", "bounds": {"left": "a", "top": 1, "width": 5, "height": 5}},
+    {"control_type": "ButtonControl", "bounds": [780, 425, 96, 32]},
 ])
-def test_ohne_lesbares_element_bleibt_der_blick_wie_bisher(liste):
-    assert blick_kontext(**quellen(Auge(), elemente=liste)) == {
-        "programm": "editor", "monitor": 1, "in_vibemind": False, "alter_ms": 240}
+def test_ohne_lesbares_element_bleibt_der_blick_wie_bisher(roh):
+    assert blick_kontext(**quellen(Auge(), element=roh)) == OHNE_ELEMENT
 
 
-def test_gesperrtes_fenster_gibt_kein_element():
-    liste = antwort(knopf(780, 425, 96, 32), knopf(10, 10, 80, 20, art="EditControl", is_password=True))
+def test_gesperrtes_fenster_oder_kennwortfeld_gibt_kein_element():
     gesehen = []
 
     def sperre(programm, titel, elemente):
-        gesehen.append((programm, titel, len(elemente)))
+        gesehen.append((programm, titel, [e.get("name") for e in elemente]))
         return any(e.get("is_password") for e in elemente)
 
-    assert element(elemente=liste, fenster_gesperrt=sperre) is None
-    # the block list got the program, both titles and every control
-    assert gesehen == [("editor", "Angebot Firma A - Editor Angebot Firma A - Editor", 2)]
+    assert gefunden(element=knopf(art="EditControl", is_password=True), fenster_gesperrt=sperre) is None
+    assert gefunden(element=knopf(), fenster_gesperrt=sperre)["art"] == "button"
+    # the block list got program and title of the window and the one control
+    assert gesehen[0] == ("editor", "Angebot Firma A - Editor", ["Angebot senden"])
+    assert gefunden(element=knopf(), fenster_gesperrt=lambda p, t, e: True) is None
 
     def kaputt(*_):
         raise RuntimeError("x")
-    assert element(elemente=antwort(knopf(780, 425, 96, 32)), fenster_gesperrt=kaputt) is None
+    assert gefunden(element=knopf(), fenster_gesperrt=kaputt) is None
 
 
 def test_kein_element_auf_der_app_selbst_und_bei_gesperrtem_programm():
-    liste, aufrufe = antwort(knopf(780, 425, 96, 32)), []
+    aufrufe = []
 
-    def lesen():
+    def lesen(x, y):
         aufrufe.append(1)
-        return liste
+        return knopf()
 
     q = quellen(Auge(), programm="vibemind")
-    assert "element" not in blick_kontext(**{**q, "elemente": lesen})
+    assert "element" not in blick_kontext(**{**q, "element": lesen})
     q = quellen(Auge(), programm="tresor", gesperrt=("tresor",))
-    assert "element" not in blick_kontext(**{**q, "elemente": lesen})
+    assert "element" not in blick_kontext(**{**q, "element": lesen})
+    q = quellen(Auge(), programm="Angebot Firma A")            # the window has no program name
+    assert "element" not in blick_kontext(**{**q, "element": lesen})
     q = quellen(Auge(zeit=JETZT - 9))
-    assert blick_kontext(**{**q, "elemente": lesen}) is None
-    assert aufrufe == []                                       # the Desktop service is not even asked
+    assert blick_kontext(**{**q, "element": lesen}) is None
+    assert aufrufe == []                                       # Windows is not even asked
 
 
-def test_kaputter_dienst_haelt_den_satz_nicht_auf():
-    def kaputt():
+def test_kaputte_abfrage_haelt_den_satz_nicht_auf():
+    def kaputt(x, y):
         raise RuntimeError("x")
     q = quellen(Auge())
-    assert blick_kontext(**{**q, "elemente": kaputt}) == {
-        "programm": "editor", "monitor": 1, "in_vibemind": False, "alter_ms": 240}
+    assert blick_kontext(**{**q, "element": kaputt}) == OHNE_ELEMENT
 
 
-def test_die_frist_fuer_die_elemente_gilt(monkeypatch):
+def test_die_frist_fuer_das_element_gilt(monkeypatch):
     import threading
     import time as zeit
     fertig = threading.Event()
 
-    def langsam():
+    def langsam(x, y):
         fertig.wait(5)
-        return antwort(knopf(780, 425, 96, 32))
+        return knopf()
 
-    monkeypatch.setattr(satz_blick, "_elemente_lesen", langsam)
+    monkeypatch.setattr(satz_blick, "_element_lesen", langsam)
     monkeypatch.setattr(satz_blick, "ELEMENT_FRIST_S", 0.05)
     start = zeit.monotonic()
-    assert satz_blick._elemente() is None
+    assert satz_blick._element(812, 440) is None
     assert zeit.monotonic() - start < 1
     fertig.set()
-    monkeypatch.setattr(satz_blick, "_elemente_lesen", lambda: {"success": True})
-    assert satz_blick._elemente() == {"success": True}
+    monkeypatch.setattr(satz_blick, "_element_lesen", lambda x, y: {"control_type": "ButtonControl", "p": (x, y)})
+    assert satz_blick._element(812, 440) == {"control_type": "ButtonControl", "p": (812, 440)}
 
-    def wirft():
+    def wirft(x, y):
         raise OSError("x")
-    monkeypatch.setattr(satz_blick, "_elemente_lesen", wirft)
-    assert satz_blick._elemente() is None
+    monkeypatch.setattr(satz_blick, "_element_lesen", wirft)
+    assert satz_blick._element(812, 440) is None
 
 
-@pytest.mark.parametrize("url, erlaubt", [
-    ("", True), ("http://127.0.0.1:8007/", True), ("http://localhost:9000", True),
-    ("http://rechner-a.example:8007", False), ("https://127.0.0.1:8007", False), ("unsinn", False),
-])
-def test_elemente_nur_vom_eigenen_rechner(monkeypatch, url, erlaubt):
-    monkeypatch.setenv("DESKTOP_AUTOMATION_URL", url)
-    assert (satz_blick._desktop_url() is not None) is erlaubt
-    if not erlaubt:
-        assert satz_blick._elemente_lesen() is None
+def test_ohne_die_sperrliste_des_desktop_space_gibt_es_kein_element(monkeypatch):
+    import builtins
+    echt = builtins.__import__
+
+    def ohne_desktop(name, *a, **k):
+        if name.startswith("spaces"):
+            raise ImportError(name)
+        return echt(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", ohne_desktop)
+    assert satz_blick._fenster_gesperrt("editor", "x", []) is True
+    assert satz_blick.element_unter(knopf(), 812, 440, {"hwnd": 4711, "titel": "x", "programm": "editor"}) is None

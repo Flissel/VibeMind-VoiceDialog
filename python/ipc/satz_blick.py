@@ -9,9 +9,9 @@ Once per sentence: where the person looked when the sentence left. The Brain rea
 Rules:
 - only while EyeTerm runs and its point is valid and fresh; otherwise there is no ``blick`` at all;
 - of the window under the point only the program goes on, never its title, never the point;
-- of the control under the point only kind and rectangle go on, never its name. It comes from the
-  Desktop service, which knows only the active window: a gaze on another window has no element.
-  The sentence waits at most ELEMENT_FRIST_S for it;
+- of the control under the point only kind and rectangle go on, never its name. It is read at
+  the point with the Windows accessibility interface, in any window. The sentence waits at most
+  ELEMENT_FRIST_S for it;
 - a program of the block list of the Desktop space (password managers and the like) is not named;
 - a ``blick`` the page put into the context is dropped: only this module measures one;
 - nothing is stored here, there is no history. Never raises.
@@ -25,12 +25,8 @@ from typing import Any, Callable, Optional
 MAX_ALTER_MS = 5000                      # as MAX_BLICK_ALTER_MS of the Brain
 _PROGRAMM = re.compile(r"^[a-z0-9][a-z0-9_.\-]{0,79}$")
 
-DESKTOP_URL = "http://127.0.0.1:8007"    # as DEFAULT_URL of spaces/desktop/mcp_server.py
-LOKALE_HOSTS = ("127.0.0.1", "localhost", "::1")
-ELEMENT_FRIST_S = 0.3                    # the sentence waits at most this long for the controls
-ELEMENT_TOLERANZ_PX = 24                 # the gaze is not exact: a control this near still counts
-MAX_ELEMENTE = 200
-MAX_ANTWORT_BYTES = 1_000_000
+ELEMENT_FRIST_S = 0.3                    # the sentence waits at most this long for the control
+ELEMENT_TOLERANZ_PX = 24                 # point and rectangle further apart than this do not belong together
 # The kinds of the Windows accessibility interface (UIA control types), lower case.
 ELEMENT_ARTEN = frozenset((
     "appbar", "button", "calendar", "checkbox", "combobox", "custom", "datagrid", "dataitem",
@@ -74,38 +70,37 @@ def _zahl(wert: Any) -> Optional[float]:
 
 # ── The control under the gaze (stage E3b) ────────────────────────────────
 
-def _desktop_url() -> Optional[str]:
-    """The Desktop service on this computer; a URL that points elsewhere is not asked."""
-    from urllib.parse import urlparse
-    url = (os.environ.get("DESKTOP_AUTOMATION_URL", "").strip() or DESKTOP_URL).rstrip("/")
-    teile = urlparse(url)
-    return url if teile.scheme == "http" and teile.hostname in LOKALE_HOSTS else None
+def _element_lesen(x: int, y: int) -> Optional[dict]:
+    """The control at a point of the screen, read with the Windows accessibility interface (UIA).
+    Name, id and class are read only for the block list and never leave this module."""
+    import uiautomation as uia
+    with uia.UIAutomationInitializerInThread():
+        control = uia.ControlFromPoint(int(x), int(y))
+        if control is None:
+            return None
+        rand = control.BoundingRectangle
+        try:
+            kennwort = control.GetPropertyValue(uia.PropertyId.IsPasswordProperty) is not False
+        except Exception:  # noqa: BLE001 - not readable counts as a password field
+            kennwort = True
+        return {"control_type": control.ControlTypeName, "is_password": kennwort,
+                "name": control.Name, "automation_id": control.AutomationId, "class_name": control.ClassName,
+                "bounds": {"left": rand.left, "top": rand.top, "width": rand.width(), "height": rand.height()}}
 
 
-def _elemente_lesen() -> Optional[dict]:
-    import json
-    import urllib.request
-    url = _desktop_url()
-    if not url:
-        return None
-    with urllib.request.urlopen(f"{url}/api/mcp/elements?max_elements={MAX_ELEMENTE}", timeout=2) as antwort:
-        daten = json.loads(antwort.read(MAX_ANTWORT_BYTES + 1)[:MAX_ANTWORT_BYTES].decode("utf-8"))
-    return daten if isinstance(daten, dict) else None
-
-
-def _elemente() -> Optional[dict]:
-    """The active window and its controls from the Desktop service, or None when it does not
-    answer within ELEMENT_FRIST_S. The sentence never waits longer than that."""
+def _element(x: int, y: int) -> Optional[dict]:
+    """The control at the point, or None when Windows does not answer within ELEMENT_FRIST_S.
+    The sentence never waits longer than that."""
     import threading
     ergebnis: list = []
 
     def lesen() -> None:
         try:
-            ergebnis.append(_elemente_lesen())
-        except Exception:  # noqa: BLE001 - service off, slow or unreadable: no element
+            ergebnis.append(_element_lesen(x, y))
+        except Exception:  # noqa: BLE001 - interface missing, slow or unreadable: no element
             pass
 
-    faden = threading.Thread(target=lesen, name="satz-blick-elemente", daemon=True)
+    faden = threading.Thread(target=lesen, name="satz-blick-element", daemon=True)
     faden.start()
     faden.join(ELEMENT_FRIST_S)
     return ergebnis[0] if ergebnis else None
@@ -136,39 +131,27 @@ def _abstand(x: float, y: float, rechteck: tuple) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
-def element_unter(antwort: Any, x: float, y: float, fenster: Any,
+def element_unter(roh: Any, x: float, y: float, fenster: Any,
                   gesperrt: Callable[[Any, Any, list], bool] = _fenster_gesperrt) -> Optional[dict]:
-    """Kind and rectangle of the control under the point, never its name. None when the gaze is
-    not on the active window, the window is blocked, or no control is near enough.
+    """Kind and rectangle of the control that was read at the point, never its name. None when
+    the window or the control is blocked, or when it has no visible rectangle.
 
-    The smallest control that contains the point wins; otherwise the nearest one within
-    ELEMENT_TOLERANZ_PX. ``abstand`` says how far the point was from the rectangle."""
+    ``abstand`` says how far the point is from the rectangle (0 inside). More than
+    ELEMENT_TOLERANZ_PX means point and rectangle do not fit (other scale): no element."""
     try:
-        if not isinstance(antwort, dict) or antwort.get("success") is not True or not isinstance(fenster, dict):
+        if not isinstance(roh, dict) or not isinstance(fenster, dict):
             return None
-        aktiv = antwort.get("window") if isinstance(antwort.get("window"), dict) else {}
-        hwnd = fenster.get("hwnd")
-        if not isinstance(hwnd, int) or isinstance(hwnd, bool) or aktiv.get("hwnd") != hwnd:
-            return None                                   # the list is of another window
-        roh = [e for e in (antwort.get("elements") or []) if isinstance(e, dict)][:MAX_ELEMENTE]
-        # the block list sees program, both titles and every control (login fields show only there)
-        if gesperrt(fenster.get("programm"), f"{fenster.get('titel') or ''} {aktiv.get('title') or ''}", roh):
+        # the block list sees program and title of the window and this one control
+        if gesperrt(fenster.get("programm"), fenster.get("titel"), [roh]):
             return None
-        bestes = None
-        for element in roh:
-            rechteck = _rechteck(element)
-            if rechteck is None:
-                continue
-            abstand = _abstand(x, y, rechteck)
-            if abstand > ELEMENT_TOLERANZ_PX:
-                continue
-            rang = (abstand, rechteck[2] * rechteck[3])
-            if bestes is None or rang < bestes[0]:
-                bestes = (rang, rechteck, element)
-        if bestes is None:
+        rechteck = _rechteck(roh)
+        if rechteck is None:
             return None
-        (abstand, _), (links, oben, breite, hoehe), element = bestes
-        art = str(element.get("control_type") or "").removesuffix("Control").strip().lower()
+        abstand = _abstand(x, y, rechteck)
+        if abstand > ELEMENT_TOLERANZ_PX:
+            return None
+        links, oben, breite, hoehe = rechteck
+        art = str(roh.get("control_type") or "").removesuffix("Control").strip().lower()
         return {"art": art if art in ELEMENT_ARTEN else "sonstiges",
                 "x": links, "y": oben, "breite": breite, "hoehe": hoehe, "abstand": int(round(abstand))}
     except Exception:  # noqa: BLE001
@@ -180,7 +163,7 @@ def blick_kontext(*, instanz: Callable[[], Any] = _eyeterm,
                   gesperrt: Callable[[str], bool] = _gesperrt,
                   eigenes: Callable[[], str] = _eigenes_programm,
                   jetzt: Callable[[], float] = time.time,
-                  elemente: Callable[[], Optional[dict]] = _elemente,
+                  element: Callable[[int, int], Optional[dict]] = _element,
                   fenster_gesperrt: Callable[[Any, Any, list], bool] = _fenster_gesperrt) -> Optional[dict]:
     """The gaze for one sentence, or None (EyeTerm off, point not valid, too old, not readable)."""
     try:
@@ -215,11 +198,11 @@ def blick_kontext(*, instanz: Callable[[], Any] = _eyeterm,
                 # the control under the gaze: not on the app itself, not in a blocked window
                 if out.get("in_vibemind") is not True:
                     try:
-                        element = element_unter(elemente(), x, y, unter, fenster_gesperrt)
+                        gefunden = element_unter(element(int(x), int(y)), x, y, unter, fenster_gesperrt)
                     except Exception:  # noqa: BLE001
-                        element = None
-                    if element:
-                        out["element"] = element
+                        gefunden = None
+                    if gefunden:
+                        out["element"] = gefunden
         return out
     except Exception:  # noqa: BLE001 - the sentence always goes on
         return None
