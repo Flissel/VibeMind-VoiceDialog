@@ -115,6 +115,23 @@ function withChatOrigin(message, session = SESSION) {
     return message && typeof message === 'object' && message.type === 'chat_text_input' ? withOrigin(message, session) : message;
 }
 
+const PREVIEW_CHARS = 150;
+// Messages whose content never goes into the renderer console: the place of the person (open
+// bubble with its title, cards, selection) that the page answers for a spoken sentence.
+const PREVIEW_WITHOUT_CONTENT = new Set(['ort_stand']);
+
+/**
+ * What the renderer console shows of a message to Python: the first characters of it. For a
+ * message in PREVIEW_WITHOUT_CONTENT only its kind and length. The proof of a typed sentence
+ * never goes into a log or a renderer.
+ */
+function logPreview(message, json = JSON.stringify(message)) {
+    const type = message && typeof message === 'object' ? message.type : undefined;
+    if (PREVIEW_WITHOUT_CONTENT.has(type)) return JSON.stringify({ type, laenge: String(json).length });
+    const shown = message && message.eingabe_beleg ? JSON.stringify({ ...message, eingabe_beleg: '***' }) : String(json);
+    return shown.substring(0, PREVIEW_CHARS);
+}
+
 /** The environment of the Python process with the session of this start (for spoken sentences). */
 function withSession(env, session = SESSION) {
     return { ...env, [SESSION_ENV]: session };
@@ -125,4 +142,4 @@ function withProof(env, proof = PROOF) {
     return { ...env, [PROOF_ENV]: proof };
 }
 
-module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, withOrigin, withChatOrigin, withSession, TYPED, PROOF_ENV, SESSION_ENV, NATIVE, REMOTE };
+module.exports = { chatContext, chatMessage, nativeConfirmation, withoutTypedMark, withProof, withOrigin, withChatOrigin, withSession, logPreview, TYPED, PROOF_ENV, SESSION_ENV, NATIVE, REMOTE };
