@@ -3003,11 +3003,8 @@ function registerShortcuts() {
         sendToPython({ type: 'navigate_to_space', space: 'desktop' });
     });
 
-    // Ctrl+Shift+C: Trigger eyeTerm calibration
-    globalShortcut.register('CommandOrControl+Shift+C', () => {
-        console.log('[Main] Shortcut: eyeTerm Calibration');
-        sendToPython({ type: 'eyeterm_calibrate' });
-    });
+    // Kein globales Kuerzel fuer die eyeTerm-Kalibrierung mehr: Strg+Umschalt+C nahm systemweit
+    // Kopieren im Terminal und "Element untersuchen" weg. Kalibriert wird nur ueber die Karte.
 
     // Ctrl+Shift+E: eyeTerm-Karte zeigen/verstecken. Oeffnet keine Kamera (das tut nur "Start").
     globalShortcut.register('CommandOrControl+Shift+E', () => {

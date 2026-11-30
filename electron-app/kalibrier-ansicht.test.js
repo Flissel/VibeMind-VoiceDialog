@@ -106,6 +106,12 @@ test('Karte: Knopf wird waehrend der Kalibrierung zu "Abbrechen", Esc bricht ab'
   assert.match(html, /else if \(s\.hinweis\) text = String\(s\.hinweis\)/);
 });
 
+test('Kein globales Kuerzel startet die Kalibrierung (Strg+Umschalt+C gehoert wieder den Programmen)', () => {
+  const main = read('main.js');
+  assert.ok(!/globalShortcut\.register\('CommandOrControl\+Shift\+C'/.test(main));
+  assert.equal((main.match(/type: 'eyeterm_calibrate' \}/g) || []).length, 1, 'nur die Karte (eyeterm:calibrate)');
+});
+
 test('Verdrahtung: Vorlader, main.js und Seite', () => {
   assert.match(read('eyeterm-preload.js'), /calibrateCancel: \(\) => ipcRenderer\.invoke\('eyeterm:calibrate-cancel'\)/);
   const main = read('main.js');
