@@ -138,7 +138,9 @@ async function checkOverlayTarget(target, deps = {}) {
   return { ok: true, target: target.url };
 }
 
-async function loadOverlay(webContents, { space, targets, hint }, deps = {}) {
+// logName (optional): the name used in log lines instead of the space name; when given, the log
+// lines carry neither the name nor the checked target (a space whose name and address are not for logs).
+async function loadOverlay(webContents, { space, targets, hint, logName }, deps = {}) {
   const logger = deps.logger || console;
   const failures = [];
   let chosen = null;
@@ -168,11 +170,11 @@ async function loadOverlay(webContents, { space, targets, hint }, deps = {}) {
     }
     const reason = failures.map((f) => f.reason).join('; ');
     const target = failures.map((f) => f.target).filter(Boolean).join(' | ');
-    logger.warn(`[Overlay] ${space} nicht verfuegbar – ${reason} (${target})`);
+    logger.warn(logName ? `[Overlay] ${logName} nicht verfuegbar – ${reason}` : `[Overlay] ${space} nicht verfuegbar – ${reason} (${target})`);
     await webContents.loadURL(statusCardUrl({ space, reason, target, hint }));
     return { ok: false, reason, target };
   } catch (err) {
-    logger.warn(`[Overlay] ${space}: Laden fehlgeschlagen – ${err.message}`);
+    logger.warn(logName ? `[Overlay] ${logName}: Laden fehlgeschlagen – ${err && err.name}` : `[Overlay] ${space}: Laden fehlgeschlagen – ${err.message}`);
     return chosen ? chosen.result : { ok: false, reason: err.message, target: '' };
   }
 }
