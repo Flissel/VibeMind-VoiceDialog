@@ -1,0 +1,29 @@
+[
+  {
+    "id": "probe-1",
+    "agent": "ideen-agent",
+    "space": "ideas",
+    "grund": "Eine Frage zur neuen Karte wartet auf deine Antwort",
+    "art": "frage",
+    "erstellt": "2026-01-01T09:00:00Z",
+    "zustand": "offen"
+  },
+  {
+    "id": "probe-2",
+    "agent": "termin-agent",
+    "space": "schedule",
+    "grund": "Bitte den vorgeschlagenen Termin ansehen",
+    "art": "pruefen",
+    "erstellt": "2026-01-01T09:05:00Z",
+    "zustand": "offen"
+  },
+  {
+    "id": "probe-3",
+    "agent": "sales-agent",
+    "space": "sales",
+    "grund": "Antwort an einen Kontakt freigeben",
+    "art": "freigabe",
+    "erstellt": "2026-01-01T09:10:00Z",
+    "zustand": "offen"
+  }
+]
