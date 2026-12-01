@@ -333,3 +333,153 @@ test('the key goes only with requests of the space\'s own page; a view with a ke
     salesView.show('sales');
     assert.equal(electron.made[1].webContents.handlers['will-navigate'], undefined);
 });
+
+// ---- custom spaces (custom-spaces.js) ----
+
+const os = require('node:os');
+const { CUSTOM_PLACES } = require('./custom-spaces');
+const { BUILT_IN_SPACE_IDS } = require('./external-spaces');
+
+function withCustomFile(content, run) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-custom-'));
+    try {
+        const file = path.join(dir, 'custom-spaces.json');
+        fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+        return run({ CUSTOM_SPACES_DATEI: file }, dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+const customEntry = (over = {}) => ({ id: 'custom-eins', label: 'Eins', icon: '\u{1F9EA}', color: '#7c3aed', url: 'http://127.0.0.1:6201/', ...over });
+
+test('the built-in space keys listed here are the ones the scene builds', () => {
+    const scene = fs.readFileSync(path.join(__dirname, 'renderer', 'multiverse.js'), 'utf8');
+    const block = scene.slice(scene.indexOf('this.spaces = {'));
+    const keys = [...block.slice(0, block.indexOf('};\n')).matchAll(/^ {12}([a-z]+): \{/gm)].map((m) => m[1]);
+    assert.deepEqual([...BUILT_IN_SPACE_IDS].sort(), keys.sort());
+});
+
+test('without the file the spaces are exactly the listed ones, unchanged', () => {
+    const expected = EXTERNAL_SPACES.map((space) => ({
+        ...space,
+        url: space.urlEnv ? (resolveSpaces({}).find((s) => s.id === space.id).url) : '',
+        file: space.localPage ? path.join(__dirname, space.localPage) : '',
+        paths: [],
+    }));
+    const gone = { CUSTOM_SPACES_DATEI: path.join(os.tmpdir(), 'vm-gibt-es-nicht', 'custom-spaces.json') };
+    assert.deepEqual(resolveSpaces(gone), expected);
+    assert.deepEqual(resolveSpaces({}), expected, 'no file named and no local app data folder');
+    assert.deepEqual(resolveSpaces({ CUSTOM_SPACES_DATEI: '' }), expected);
+    withCustomFile('{ kaputt', (env) => assert.deepEqual(resolveSpaces(env), expected, 'a broken file changes nothing'));
+    assert.equal(expected.length, EXTERNAL_SPACES.length);
+    assert.equal(expected.find((s) => s.id === 'marketing').url, 'http://127.0.0.1:5510/mockup/');
+});
+
+test('with the file the custom spaces follow the listed ones, which stay as they were', () => {
+    const plain = resolveSpaces({ SALES_UI_URL: 'https://sales.example.test/' });
+    withCustomFile({ app: [customEntry(), customEntry({ id: 'sales', url: 'http://127.0.0.1:6202/' }),
+        customEntry({ id: 'custom-zwei', label: 'Zwei', url: 'http://localhost:6203/' })] }, (env) => {
+        const all = resolveSpaces({ ...env, SALES_UI_URL: 'https://sales.example.test/' });
+        assert.deepEqual(all.slice(0, plain.length), plain);
+        assert.deepEqual(all.slice(plain.length).map((s) => s.id), ['custom-eins', 'custom-zwei'], 'the built-in id "sales" is refused');
+        assert.deepEqual(all[plain.length].position, CUSTOM_PLACES[6201]);
+        assert.equal(all.slice(plain.length).every((s) => s.custom === true), true);
+        assert.equal(plain.some((s) => s.custom), false);
+    });
+});
+
+test('the renderer gets exactly id, label, icon, color, position, agent and configured from a custom space', () => {
+    withCustomFile({ app: [customEntry()] }, (env) => {
+        const list = describeForRenderer(env);
+        const mine = list.find((s) => s.id === 'custom-eins');
+        assert.deepEqual(Object.keys(mine), ['id', 'label', 'icon', 'color', 'position', 'agent', 'configured']);
+        assert.deepEqual(mine, {
+            id: 'custom-eins', label: 'Eins', icon: '\u{1F9EA}', color: 0x7c3aed, position: [...CUSTOM_PLACES[6201]],
+            agent: { name: 'Eins', slug: 'custom-eins', role: 'Custom Space' }, configured: true,
+        });
+        assert.doesNotMatch(JSON.stringify(list), /6201|127\.0\.0\.1|läuft gerade nicht/);
+    });
+});
+
+test('a custom space has no key: authFor gives null, and it has no entry in the task navigation', () => {
+    withCustomFile({ app: [customEntry()] }, (env) => {
+        const mine = resolveSpaces(env).find((s) => s.id === 'custom-eins');
+        assert.equal(authFor(mine, { ...env, PATH: 'x' }), null);
+        assert.equal(appKeyForSpace('custom-eins'), null);
+    });
+});
+
+function customManager(electron, env, extra = {}) {
+    return new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, ...extra,
+    });
+}
+
+test('a custom space gets what an external page gets: own session, no preload, no node, no header hook', () => {
+    withCustomFile({ app: [customEntry({ preload: 'boese.js', bearerEnv: 'PATH' })] }, (env) => {
+        const electron = fakeElectron();
+        const manager = customManager(electron, { ...env, PATH: 'geheim' });
+        manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+        assert.equal(manager.has('custom-eins'), true);
+        manager.show('custom-eins');
+        assert.deepEqual(electron.made[0].options.webPreferences, {
+            partition: 'persist:space-custom-eins', contextIsolation: true, nodeIntegration: false, sandbox: true,
+        });
+        assert.equal(electron.made[0].hooks.length, 0, 'no header is added to any request');
+        assert.equal(manager._targets(manager.spaces.get('custom-eins'))[0].headers, undefined);
+    });
+});
+
+test('the view of a custom space stays on its own origin; another address opens in the browser', () => {
+    withCustomFile({ app: [customEntry()] }, (env) => {
+        const electron = fakeElectron();
+        const opened = [];
+        const manager = customManager(electron, env, { shell: { openExternal: (url) => opened.push(url) } });
+        manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+        manager.show('custom-eins');
+        const handler = electron.made[0].webContents.handlers['will-navigate'];
+        assert.equal(typeof handler, 'function');
+        const go = (url) => { let stopped = false; handler({ preventDefault: () => { stopped = true; } }, url); return stopped; };
+        assert.equal(go('http://127.0.0.1:6201/seite'), false);
+        assert.equal(go('http://localhost:6201/seite'), false, 'the other local name of the same place');
+        assert.equal(go('http://127.0.0.1:6202/'), true, 'another port is another origin');
+        assert.equal(go('https://fremd.example.test/'), true);
+        assert.equal(go('javascript:alert(1)'), true);
+        assert.equal(go('kein url'), true);
+        assert.deepEqual(opened, ['http://127.0.0.1:6202/', 'https://fremd.example.test/'], 'http(s) goes to the browser, nothing else');
+    });
+});
+
+test('when the address of a custom space does not answer, the status card shows with its hint', async () => {
+    await withCustomFile({ app: [customEntry({ hint: 'eigener Text', expectTitle: 'x' })] }, async (env) => {
+        const electron = fakeElectron();
+        const shown = [];
+        const checked = [];
+        const manager = customManager(electron, env, {
+            overlayDeps: {
+                logger: { warn() {}, log() {} },
+                fetchImpl: async (url, options) => { checked.push({ url, options }); throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); },
+            },
+        });
+        const mine = manager.spaces.get('custom-eins');
+        assert.equal(mine.expectTitle, undefined);
+        assert.equal(mine.access, undefined);
+        let loading;
+        const original = manager._load.bind(manager);
+        manager._load = (id) => { loading = original(id); return loading; };
+        // let the manager build its view, then give it a webContents that records what is loaded
+        manager.show('custom-eins');
+        const view = electron.made[electron.made.length - 1];
+        await loading;
+        view.webContents.loadURL = async (url) => { shown.push(url); };
+        await manager._load('custom-eins');
+        assert.equal(checked[0].url, 'http://127.0.0.1:6201/');
+        assert.equal(checked[0].options.headers, undefined, 'no access kind, no header');
+        assert.equal(shown.length, 1);
+        const card = decodeURIComponent(shown[0].slice('data:text/html;charset=utf-8,'.length));
+        assert.match(card, /data-status-card="1">Der Dienst von Eins läuft nicht\./);
+        assert.match(card, /data-status-todo="1">Dieser Space läuft gerade nicht\./);
+        assert.doesNotMatch(card, /eigener Text/);
+        assert.equal(manager.views.get('custom-eins').result.ok, false);
+    });
+});
