@@ -167,10 +167,12 @@ test('an entry that is not an object is dropped; the rest stays', () => {
     assert.deepEqual(logger.lines.map((l) => l.replace(/ verworfen.*/, '')), [0, 1, 2, 3].map((i) => `[CustomSpaces] Eintrag ${i}`));
 });
 
-test('at most three are taken: four valid entries give three', () => {
+test('four valid entries on three ports give three: the fourth finds its port taken', () => {
+    // the cap of three in custom-spaces.js cannot trigger today (three ports, one place each); this is what holds the line
     const four = [6201, 6202, 6203, 6201].map((port, i) => entry({ id: `custom-s${i}`, url: `http://127.0.0.1:${port}/` }));
-    const { result } = read(list(...four));
+    const { result, logger } = read(list(...four));
     assert.deepEqual(result.map((s) => s.id), ['custom-s0', 'custom-s1', 'custom-s2']);
+    assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 3 verworfen: port-vergeben']);
 });
 
 test('one place per port: a second entry with the same port is dropped, the later ones stay', () => {
@@ -231,4 +233,71 @@ test('the three places keep at least 8 units from every space and from each othe
 test('no real address or name is written into the module', () => {
     const source = fs.readFileSync(path.join(__dirname, 'custom-spaces.js'), 'utf8');
     assert.doesNotMatch(source, /ts\.net|100\.\d+\.\d+\.\d+|192\.168\./);
+});
+
+test('an icon that is ONE grapheme but longer than 8 code units is dropped', () => {
+    const family4 = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+    assert.equal([...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(family4)].length, 1);
+    assert.ok(family4.length > 8);
+    const { result, logger } = read(list(entry({ icon: family4 }), entry({ id: 'custom-zwei', url: 'http://127.0.0.1:6202/' })));
+    assert.deepEqual(result.map((s) => s.id), ['custom-zwei']);
+    assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 0 verworfen: icon']);
+});
+
+test('a file with a UTF-8 BOM is read, as text and as bytes', () => {
+    const text = JSON.stringify(list(entry()));
+    assert.equal(read('\uFEFF' + text).result.length, 1);
+    assert.equal(read(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)])).result.length, 1);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
+    try {
+        const file = path.join(dir, 'bom.json');
+        fs.writeFileSync(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]));
+        assert.equal(readCustomSpaces(file, [], { env: {}, logger: quiet() }).length, 1);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the default reader reads at most 64 KB + 1 byte and takes only a regular file', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
+    try {
+        const file = path.join(dir, 'gross.json');
+        fs.writeFileSync(file, JSON.stringify({ app: [entry()], pad: 'x'.repeat(300000) }));
+        const spy = t.mock.method(fs, 'readSync');
+        assert.deepEqual(readCustomSpaces(file, [], { env: {}, logger: quiet() }), []);
+        assert.ok(spy.mock.calls.length >= 1);
+        for (const call of spy.mock.calls) assert.ok(call.arguments[3] <= MAX_BYTES + 1, 'length asked for ' + call.arguments[3]);
+        spy.mock.restore();
+        assert.deepEqual(readCustomSpaces(dir, [], { env: {}, logger: quiet() }), [], 'a folder is no file');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('label and icon refuse bidi controls, invisible fillers and broken surrogates; the joiner stays in an icon', () => {
+    const second = entry({ id: 'custom-zwei', url: 'http://127.0.0.1:6202/' });
+    const cases = [
+        ['label', '\u200B'], ['label', '\u200B\u200B\u200B'], ['label', 'Na\u202Eme'], ['label', 'a\u200Fb'], ['label', 'a\u2066b'],
+        ['label', 'a\u00ADb'], ['label', 'a\u2060b'], ['label', 'a\uFEFFb'], ['label', '\u2800'], ['label', 'a\u3164'], ['label', 'a\u115Fb'],
+        ['label', 'a\u1160b'], ['label', 'a\u200Cb'], ['label', 'ab\uD800'], ['label', '\uDC00ab'],
+        ['icon', '\u3164'], ['icon', '\u200B'], ['icon', '\u202E'], ['icon', '\u2800'], ['icon', '\uD83D'], ['icon', '\uDE00'],
+    ];
+    for (const [field, value] of cases) {
+        const { result, logger } = read(list(entry({ [field]: value }), second));
+        assert.deepEqual(result.map((s) => s.id), ['custom-zwei'], field + ' ' + JSON.stringify(value));
+        assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 0 verworfen: ' + field]);
+    }
+    assert.equal(read(list(entry({ icon: '\u{1F468}\u200D\u{1F469}' }))).result.length, 1, 'ZWJ inside an icon');
+});
+
+test('a backslash anywhere in the address drops the entry', () => {
+    for (const url of ['http://127.0.0.1:6201\\', 'http://127.0.0.1:6201/\\', 'http:\\\\127.0.0.1:6201/', 'http://127.0.0.1:6201\\x']) {
+        assert.deepEqual(read(list(entry({ url }))).result, [], url);
+    }
+});
+
+test('at most ten dropped entries are logged one by one, then one line counts the rest', () => {
+    const bad = Array.from({ length: 25 }, () => entry({ label: '' }));
+    const { result, logger } = read(list(...bad));
+    assert.deepEqual(result, []);
+    assert.equal(logger.lines.length, 11);
+    assert.equal(logger.lines[9], '[CustomSpaces] Eintrag 9 verworfen: label');
+    assert.equal(logger.lines[10], '[CustomSpaces] 15 weitere Eintraege verworfen');
+    assert.equal(read(list(...bad.slice(0, 10))).logger.lines.length, 10, 'ten: no extra line');
 });

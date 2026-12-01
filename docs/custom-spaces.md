@@ -10,7 +10,8 @@ starts as before. Code: `electron-app/custom-spaces.js`, hook in `electron-app/e
   Without the variable and without `LOCALAPPDATA` there is no file.
 - Content: a JSON object. Only the field `app` is used, an array of entries
   `{ "id", "label", "icon", "color", "url" }`. Everything else in the file is ignored.
-- The file is read **only at start**. A new or changed space appears after a restart of the app.
+- The file must be UTF-8 (a BOM is allowed).
+- The file is read **only at start**: once per process, and the list is then shared by the tabs, the scene and the views. A new or changed space appears after a restart of the app.
 - A file larger than 64 KB (65536 bytes) is rejected as a whole.
 
 ## Rules per entry
@@ -24,7 +25,8 @@ the entry (`[CustomSpaces] Eintrag 2 verworfen: url`), never the label or the ad
 | `label` | text of 1 to 40 characters after trimming, no control characters |
 | `icon` | exactly one grapheme, at most 8 UTF-16 code units, no control characters, not blank |
 | `color` | `#` and six lower-case hex digits, e.g. `#7c3aed` |
-| `url` | `http` or `https`; port 6201, 6202 or 6203 written in the address; host `127.0.0.1`, `localhost` or the value of `CUSTOM_SPACES_HOST`; path exactly `/`; no query, no fragment, no user name or password |
+| `url` | `http` or `https`; port 6201, 6202 or 6203 written in the address; host `127.0.0.1`, `localhost` or the value of `CUSTOM_SPACES_HOST`; path exactly `/`; no query, no fragment, no user name or password, no backslash |
+| `label`, `icon` | no bidi controls and no invisible fillers (e.g. U+202E, U+200B, U+3164), no lone surrogates; the joiner U+200D is allowed inside an icon |
 
 - At most three entries are taken. Each port has one fixed place in the scene (6201, 6202, 6203);
   a second entry with a port already taken is dropped.

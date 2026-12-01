@@ -1,7 +1,7 @@
 /**
  * Custom spaces: up to three extra spaces named in a file that another service writes.
  *
- * The file is read once, at start (resolveSpaces in external-spaces.js), and its content is not
+ * The file is read once per process (resolveSpaces in external-spaces.js keeps the list), and its content is not
  * trusted: every entry is checked and the space object is built field by field from exactly five
  * values (id, label, icon, color, url). Nothing else of the entry is looked at, so a page of a
  * custom space can never get a preload, a key, a local page or a place of its own choosing.
@@ -29,10 +29,17 @@ const CUSTOM_PLACES = Object.freeze({
 const HINT = 'Dieser Space läuft gerade nicht.';
 const ID = /^custom-[a-z0-9]+(-[a-z0-9]+)*$/;
 const COLOR = /^#[0-9a-f]{6}$/;
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// control characters, bidi controls (U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) and invisible fillers
+// (U+200B, U+200C, U+00AD, U+2060, U+FEFF, U+2800, U+3164, U+115F, U+1160); the joiner U+200D stays allowed
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b\u200c\u00ad\u2060\ufeff\u2800\u3164\u115f\u1160]/;
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const wellFormed = (text) => (typeof text.isWellFormed === 'function' ? text.isWellFormed() : !LONE_SURROGATE.test(text));
+/** How many dropped entries are logged one by one; further ones are counted in one line. */
+const MAX_LOGGED = 10;
 const LOCAL_HOSTS = ['127.0.0.1', 'localhost'];
-// scheme, authority, at most one slash; no query, no fragment, no credentials, no second slash
-const PLAIN_ADDRESS = /^https?:\/\/[^\/?#\@]+\/?$/i;
+// scheme, authority, at most one slash; no query, no fragment, no credentials, no second slash;
+// a backslash anywhere in the address does not match (the URL parser would read it as a slash)
+const PLAIN_ADDRESS = /^https?:\/\/[^\/?#\\@]+\/?$/i;
 
 /** Where the file is: CUSTOM_SPACES_DATEI, else the local app data folder, else nowhere (''). */
 function customSpacesFile(env = process.env) {
@@ -46,6 +53,7 @@ function customSpacesFile(env = process.env) {
 function readLimited(file) {
   const fd = fs.openSync(file, 'r');
   try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('not a file');
     const buffer = Buffer.alloc(MAX_BYTES + 1);
     const got = fs.readSync(fd, buffer, 0, buffer.length, 0);
     return buffer.subarray(0, got);
@@ -60,11 +68,11 @@ function checkLabel(value) {
   if (typeof value !== 'string') return '';
   const text = value.trim();
   const length = [...text].length;
-  return length >= 1 && length <= 40 && !CONTROL.test(text) ? text : '';
+  return length >= 1 && length <= 40 && wellFormed(text) && !CONTROL.test(text) ? text : '';
 }
 
 function checkIcon(value) {
-  if (typeof value !== 'string' || !value || value.length > 8 || CONTROL.test(value) || !value.trim()) return false;
+  if (typeof value !== 'string' || !value || value.length > 8 || !wellFormed(value) || CONTROL.test(value) || !value.trim()) return false;
   const segments = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)];
   return segments.length === 1;
 }
@@ -104,7 +112,11 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
   const taken = new Set(existingIds);
   const ports = new Set();
   const spaces = [];
-  const drop = (index, rule) => logger.log(`[CustomSpaces] Eintrag ${index} verworfen: ${rule}`);
+  let dropped = 0;
+  const drop = (index, rule) => {
+    dropped++;
+    if (dropped <= MAX_LOGGED) logger.log(`[CustomSpaces] Eintrag ${index} verworfen: ${rule}`);
+  };
   data.app.forEach((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return drop(index, 'eintrag');
     const id = own(item, 'id') ? item.id : undefined;
@@ -119,6 +131,7 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
     if (!address) return drop(index, 'url');
     if (taken.has(id)) return drop(index, 'id-vergeben');
     if (ports.has(address.port)) return drop(index, 'port-vergeben');
+    // cannot trigger today (three ports, one place each); kept as a guard should the places grow
     if (spaces.length >= MAX_SPACES) return drop(index, 'mehr-als-drei');
     taken.add(id);
     ports.add(address.port);
@@ -128,6 +141,7 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
       agent: { name: label, slug: id, role: 'Custom Space' },
     });
   });
+  if (dropped > MAX_LOGGED) logger.log(`[CustomSpaces] ${dropped - MAX_LOGGED} weitere Eintraege verworfen`);
   return spaces;
 }
 

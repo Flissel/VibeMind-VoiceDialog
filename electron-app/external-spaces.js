@@ -19,6 +19,10 @@ const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-sta
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, customSpacesFile } = require('./custom-spaces');
 
+// env object -> custom spaces read from the file: read once per env, so the manager, the renderer
+// list and every other caller see the same spaces (process.env is one object for the whole process).
+const customCache = new WeakMap();
+
 // Keys of the spaces the scene builds itself (renderer/multiverse.js); a custom space may not reuse them.
 // external-spaces.test.js checks this list against the scene.
 const BUILT_IN_SPACE_IDS = Object.freeze([
@@ -90,7 +94,7 @@ function parsePaths(value) {
  * The spaces with their resolved address ('' when none is configured). The custom spaces of the
  * extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
  */
-function resolveSpaces(env = process.env) {
+function resolveSpaces(env = process.env, logger = console) {
   const listed = EXTERNAL_SPACES.map((space) => ({
     ...space,
     url: space.urlEnv ? cleanUrl(env[space.urlEnv]) || cleanUrl(space.defaultUrl) : '',
@@ -98,7 +102,8 @@ function resolveSpaces(env = process.env) {
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
   }));
   const existing = [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
-  return [...listed, ...readCustomSpaces(customSpacesFile(env), existing, { env })];
+  if (!customCache.has(env)) customCache.set(env, readCustomSpaces(customSpacesFile(env), existing, { env, logger }));
+  return [...listed, ...structuredClone(customCache.get(env))];
 }
 
 /** What the renderer needs to draw the entry; no addresses, no key names. */
@@ -250,7 +255,7 @@ class ExternalSpaceManager {
     this._places = new Map();     // id -> [place per history index], see _remember and backTarget
     this._landing = new Map();    // id -> { until, places } where the page went by itself after a load
     this._now = dependencies.now || Date.now;
-    this.spaces = new Map(resolveSpaces(this._env).map((space) => [space.id, space]));
+    this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
     this.topOffset = 32 + 43; // titlebar + tab bar, as for the other overlays
@@ -278,7 +283,7 @@ class ExternalSpaceManager {
     const space = this.spaces.get(id);
     const entry = this.views.get(id);
     entry.result = null;
-    return loadOverlay(entry.view.webContents, { space: space.label, targets: this._targets(space), hint: space.hint },
+    return loadOverlay(entry.view.webContents, { space: space.label, targets: this._targets(space), logName: space.custom ? space.id : undefined, hint: space.hint },
       { ...this._overlayDeps, onResult: (result) => { entry.result = result; } });
   }
 
@@ -330,16 +335,21 @@ class ExternalSpaceManager {
     // origin; another address opens in the browser. No header is added for a custom space.
     const stayOn = auth ? auth.origins : (space.custom && space.url ? ownOrigins(space.url).origins : null);
     if (stayOn) {
-      view.webContents.on('will-navigate', (event, url) => {
+      const stay = (event, url) => {
         let target;
         try { target = new URL(url); } catch (_) { event.preventDefault(); return; }
         if (stayOn.includes(target.origin)) return;
         event.preventDefault();
         if (target.protocol === 'http:' || target.protocol === 'https:') this.shell.openExternal(url);
-      });
+      };
+      view.webContents.on('will-navigate', stay);
+      view.webContents.on('will-redirect', stay); // a server redirect is a navigation too
     }
     view.webContents.setWindowOpenHandler(({ url }) => {
-      this.shell.openExternal(url);
+      // only a web address goes to the browser; file:, javascript:, protocol handlers are denied unopened
+      let target = null;
+      try { target = new URL(url); } catch (_) { /* not an address */ }
+      if (target && (target.protocol === 'http:' || target.protocol === 'https:')) this.shell.openExternal(url);
       return { action: 'deny' };
     });
     view.webContents.on('did-finish-load', () => {
@@ -405,7 +415,7 @@ class ExternalSpaceManager {
     this.mainWindow.setBrowserView(entry.view);
     this.visibleId = id;
     this._reportBar(id);
-    this._log.log(`[ExternalSpaces] ${this.spaces.get(id).label} shown`);
+    this._log.log(`[ExternalSpaces] ${space.custom ? id : space.label} shown`);
     return true;
   }
 
