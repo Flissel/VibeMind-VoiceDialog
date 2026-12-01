@@ -100,8 +100,10 @@ Regeln im Brain:
 **Oberfläche, neu `renderer/glocke.js`**
 - Glocke in der Titelleiste, links neben den Fensterknöpfen. Ohne Anliegen blass und ohne Zahl.
   Mit Anliegen: Zahl; bei einem neuen ein kurzes Aufleuchten. Kein Sprung.
-- Klick startet die Tour. Ein zweiter Klick während der Tour zeigt die Liste (Space und Grund je
-  Zeile), ein Klick auf eine Zeile springt zu dieser Station.
+- Klick startet die Tour. Während der Tour tut ein Klick auf die Glocke nichts.
+- Eine aufklappbare Liste aller Anliegen gibt es vorerst nicht: Die Seiten der Spaces verdecken
+  alles unterhalb der Reiter, eine Liste unter der Glocke wäre dort nicht zu sehen. Sie wäre ein
+  eigener späterer Schritt.
 
 **Oberfläche, neu `renderer/tour.js`**
 - Reiner Zustandsautomat (ohne DOM testbar): `start`, `weiter`, `spaeter`, `beenden`, `stand(liste)`.
@@ -109,6 +111,10 @@ Regeln im Brain:
   bleibt offen.
 - Merkt sich beim Start, wo die Person war (Space, Bubble). „Tour beenden" und Esc führen dorthin
   zurück. Wechselt die Person von Hand den Reiter, endet die Tour ohne Rückweg.
+- Esc wirkt nur, solange die Hülle selbst die Tastatur hat. Tippt die Person in der Seite eines
+  Space, kommt die Taste dort an; dann beendet der Knopf „Beenden" die Tour.
+- Alle Ortswechsel der Tour laufen über denselben Weg wie `result-target.js`, damit ein noch
+  laufender Sprung zu einer Karte die Person nicht zurückholt.
 - Je Station: Space wechseln (`spaceNavigator.switchSpace`), dann die Stelle: `pfad` über
   `external-space-path`, Bubble und Karte über den Weg von `result-target.js` (mit Markierung).
 - Wird ein Anliegen geschlossen, während die Person dort ist, sagt die Leiste „Erledigt" und bietet
@@ -158,6 +164,10 @@ Schritt 1 und 2 hängen nicht voneinander ab.
 - Verfall nach 24 Stunden, höchstens 5 offene Anliegen je Agent.
 - Vorerst nur Text; dass die Stimme die Tour begleitet, ist ein späterer Schritt.
 - Die Hülle schreibt nur `gesehen` zurück.
+- Keine Liste unter der Glocke (nach dem Schlussdurchgang gestrichen, siehe oben).
+- Esc nur, solange die Hülle die Tastatur hat.
+- Ids von Bubble und Karte nur in der Form, zu der die App springen kann (Buchstaben, Ziffern,
+  Bindestrich, höchstens 64 Zeichen).
 
 ## Offen für den Bau
 
