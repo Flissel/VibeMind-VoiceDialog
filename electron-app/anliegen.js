@@ -20,12 +20,23 @@ const REASON_MAX = 140;
 const AGENT_MAX = 64;
 const KINDS = Object.freeze(['freigabe', 'pruefen', 'frage', 'hinweis']);
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** A bubble or a card: what renderer/result-target.js can go to. */
+const PLACE_ID = /^[A-Za-z0-9-]{1,64}$/;
 const CONTROL = /[\x00-\x1f\x7f-\x9f]+/g;
+/** Bidi embeddings, overrides and isolates: they could turn the text around in the bar. */
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/g;
 
+/** At most `max` UTF-16 units, never half of a pair. */
+const cut = (text, max) => {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
+};
 const plainText = (value, max) => (typeof value === 'string'
-  ? value.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim()
+  ? cut(value.replace(BIDI, '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim(), max).trim()
   : '');
 const idOf = (value) => (typeof value === 'string' && ID_PATTERN.test(value) && !/^[.]+$/.test(value) ? value : '');
+const placeOf = (value) => (typeof value === 'string' && PLACE_ID.test(value) ? value : '');
 
 /** Where in the app the item points: { pfad }, { bubble_id, node_id? } or null. */
 function stelleOf(raw, appKey, pathAllowed) {
@@ -35,9 +46,9 @@ function stelleOf(raw, appKey, pathAllowed) {
     try { allowed = Boolean(pathAllowed && pathAllowed(appKey, raw.pfad)); } catch (_) { allowed = false; }
     if (allowed) return { pfad: raw.pfad };
   }
-  if (appKey === 'ideas' && idOf(raw.bubble_id)) {
+  if (appKey === 'ideas' && placeOf(raw.bubble_id)) {
     const stelle = { bubble_id: raw.bubble_id };
-    if (idOf(raw.node_id)) stelle.node_id = raw.node_id;
+    if (placeOf(raw.node_id)) stelle.node_id = raw.node_id;
     return stelle;
   }
   return null;
@@ -67,16 +78,22 @@ function anliegenOf(raw, { pathAllowed } = {}) {
 const byAge = (a, b) => (a.erstellt < b.erstellt ? -1 : a.erstellt > b.erstellt ? 1 : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 /**
- * The list in memory. Every change calls send({ type: 'anliegen_stand', anliegen }).
+ * The list in memory. The first list and every change of the checked list call
+ * send({ type: 'anliegen_stand', anliegen }); the same list again sends nothing.
  * post(path) writes to the Brain (only "gesehen").
  */
 function createAnliegenStore(send, { pathAllowed, post } = {}) {
   let items = new Map();
+  let last = null;   // the list sent last, serialised
   const reported = new Set();
   const sorted = () => [...items.values()].sort(byAge).slice(0, ITEMS_MAX);
   const publish = () => {
-    items = new Map(sorted().map((item) => [item.id, item]));
-    send({ type: 'anliegen_stand', anliegen: sorted() });
+    const list = sorted();
+    items = new Map(list.map((item) => [item.id, item]));
+    const text = JSON.stringify(list);
+    if (text === last) return;
+    last = text;
+    send({ type: 'anliegen_stand', anliegen: list });
   };
   return {
     replace(rawList) {
@@ -114,6 +131,7 @@ let _stream = null;
 let _listRequest = null;
 let _timer = null;
 let _closed = false;
+let _down = false;   // the Brain is not reachable; its failure was logged once
 let _handled = false;
 
 function initAnliegen(mainWindow, options = {}) {
@@ -134,12 +152,18 @@ function initAnliegen(mainWindow, options = {}) {
     req.on('error', (err) => log.log(`[Anliegen] gesehen not sent: ${err.code || err.message}`));
     req.end();
   };
+  const retryMs = Number.isFinite(options.retryMs) && options.retryMs >= 0 ? options.retryMs : 5000;
+  let count = null;   // the number of open items logged last
   _store = createAnliegenStore((message) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('python-message', message);
-    log.log(`[Anliegen] ${message.anliegen.length} open`);
+    if (message.anliegen.length !== count) {
+      count = message.anliegen.length;
+      log.log(`[Anliegen] ${count} open`);
+    }
   }, { pathAllowed, post });
   const store = _store;
   _closed = false;
+  _down = false;
 
   if (options.ipcMain && !_handled) {
     _handled = true;
@@ -173,11 +197,13 @@ function initAnliegen(mainWindow, options = {}) {
     let ready = false;
     let over = false;
     const fail = (why) => {
-      if (over) return;
+      if (_closed) return;
+      if (_stream !== req || over) return;   // a connection closed meanwhile does nothing more
       over = true;
-      log.log(`[Anliegen] ${why}`);
+      // one line per outage, not one per retry
+      if (!_down) { _down = true; log.log(`[Anliegen] ${why}`); }
       store.replace([]);
-      reconnect(5000);
+      reconnect(retryMs);
       if (_listRequest === listReq) _listRequest = null;
       if (listReq) listReq.destroy();
       req.destroy();
@@ -195,6 +221,7 @@ function initAnliegen(mainWindow, options = {}) {
           try { list = JSON.parse(text); } catch (_) { fail('list not readable'); return; }
           store.replace(list);
           ready = true;
+          if (_down) { _down = false; log.log('[Anliegen] Connected'); }
           for (const event of queue) store.handle(event.kind, event.payload);
           queue = [];
         });
@@ -209,7 +236,7 @@ function initAnliegen(mainWindow, options = {}) {
         fail('stream not available');
         return;
       }
-      log.log('[Anliegen] Connected');
+      if (!_down) log.log('[Anliegen] Connected');
       loadList();
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
@@ -221,8 +248,8 @@ function initAnliegen(mainWindow, options = {}) {
           else queue.push(event);
         }
       });
-      res.on('end', () => { if (!over) { over = true; if (listReq) listReq.destroy(); reconnect(2000); } });
-      res.on('error', () => { if (!over) { over = true; if (listReq) listReq.destroy(); reconnect(3000); } });
+      res.on('end', () => { if (_stream === req && !over) { over = true; if (listReq) listReq.destroy(); reconnect(2000); } });
+      res.on('error', () => { if (_stream === req && !over) { over = true; if (listReq) listReq.destroy(); reconnect(3000); } });
     });
     req.on('error', () => fail('stream failed'));
   }

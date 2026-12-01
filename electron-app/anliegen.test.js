@@ -32,6 +32,24 @@ test('bubble and card only in ideas and only as plain ids', () => {
         { bubble_id: 'b-1', node_id: 'n-2' });
     assert.equal(anliegenOf(raw({ space: 'ideas', stelle: { bubble_id: 'b 1' } }), { pathAllowed: allow }).stelle, null);
     assert.equal(anliegenOf(raw({ space: 'sales', stelle: { bubble_id: 'b-1' } }), { pathAllowed: allow }).stelle, null);
+    // only what renderer/result-target.js can go to: letters, digits and '-', at most 64
+    const stelle = (over) => anliegenOf(raw({ space: 'ideas', stelle: over }), { pathAllowed: allow }).stelle;
+    for (const bubble of ['b_1', 'b.1', 'b:1', 'b'.repeat(65)]) assert.equal(stelle({ bubble_id: bubble }), null, bubble);
+    assert.deepEqual(stelle({ bubble_id: 'b'.repeat(64) }), { bubble_id: 'b'.repeat(64) });
+    assert.deepEqual(stelle({ bubble_id: 'b-1', node_id: 'n.2' }), { bubble_id: 'b-1' });
+    assert.deepEqual(stelle({ bubble_id: 'b-1', node_id: 'n_2' }), { bubble_id: 'b-1' });
+});
+test('reason and agent lose bidi control characters', () => {
+    const marks = '\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+    const item = anliegenOf(raw({ grund: 'Bitte' + marks + ' pruefen', agent: 'agent' + marks + '-a' }), { pathAllowed: allow });
+    assert.equal(item.grund, 'Bitte pruefen');
+    assert.equal(item.agent, 'agent-a');
+});
+test('the cut at 140 never splits a character outside the basic plane', () => {
+    const cut = anliegenOf(raw({ grund: 'x'.repeat(139) + '\u{1F514}y' }), { pathAllowed: allow });
+    assert.equal(cut.grund, 'x'.repeat(139));
+    const whole = anliegenOf(raw({ grund: 'x'.repeat(138) + '\u{1F514}y' }), { pathAllowed: allow });
+    assert.equal(whole.grund, 'x'.repeat(138) + '\u{1F514}');
 });
 test('unknown kind becomes hinweis', () => {
     assert.equal(anliegenOf(raw({ art: 'alarm' }), { pathAllowed: allow }).art, 'hinweis');
@@ -155,4 +173,36 @@ test('an event that arrives before the list is applied after it', async () => {
 test('a closing event that arrives before the list is not lost', async () => {
     const ids = await runAgainstBrain([{ kind: 'anliegen.geschlossen', payload: { id: 'q-1' } }], [raw()]);
     assert.deepEqual(ids, []);
+});
+
+test('a Brain without the routes: one send, one outage line, quiet retries; nothing after close', async () => {
+    const http = require('node:http');
+    const { initAnliegen, closeAnliegen } = require('./anliegen');
+    let requests = 0;
+    const server = http.createServer((req, res) => {
+        if (req.url === '/api/anliegen/stream') requests += 1;
+        res.writeHead(404);
+        res.end();
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const sent = [];
+    const lines = [];
+    const win = { isDestroyed: () => false, webContents: { send: (_c, m) => sent.push(m) } };
+    try {
+        initAnliegen(win, { host: '127.0.0.1', port: server.address().port, env: {}, logger: { log: (l) => lines.push(l) }, retryMs: 20 });
+        for (let waited = 0; requests < 4 && waited < 2000; waited += 10) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(requests >= 4, 'three retries happened, saw ' + requests + ' connects');
+        assert.deepEqual(sent, [{ type: 'anliegen_stand', anliegen: [] }]);
+        assert.equal(lines.filter((l) => /not available/.test(l)).length, 1, lines.join(' | '));
+        assert.equal(lines.filter((l) => / open$/.test(l)).length, 1, lines.join(' | '));
+        closeAnliegen();
+        const after = requests;
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(requests, after);
+        assert.equal(sent.length, 1);
+    } finally {
+        closeAnliegen();
+        server.closeAllConnections();
+        await new Promise((r) => server.close(r));
+    }
 });
