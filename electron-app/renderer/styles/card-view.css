@@ -449,6 +449,28 @@
     align-self: center;
 }
 
+/* one of several white papers of a bubble, one per root (card-view.js numberMark): "2 von 3" next to the kind */
+.kv-nummer {
+    margin-right: auto;
+    padding: 0 7px;
+    border-radius: 8px;
+    background: rgba(var(--space-accent-rgb, 167, 139, 250), 0.18);
+    font-size: 11px;
+    color: #e6eeff;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* both marks: the root mark stands right after the number, the space goes after it */
+.kv-top .kv-nummer:has(+ .kv-wurzel) {
+    margin-right: 0;
+}
+
+.kv-read-head .kv-nummer {
+    margin-right: 0;
+    align-self: center;
+}
+
 /* a card named in the text of a summary: a jump to that card */
 .kv-jump {
     color: #9cc4ff;

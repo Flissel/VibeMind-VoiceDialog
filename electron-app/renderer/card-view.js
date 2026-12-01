@@ -154,6 +154,24 @@
         return title || 'Ohne Titel';
     }
 
+    // One white paper per root of a bubble: "White Paper 2 von 3: <Titel der Wurzel>".
+    const PAPER_NUMBER = /^White Paper (\d+) von (\d+):\s*(\S.*)$/;
+
+    /**
+     * Which of several white papers of its bubble a card is: { marke: "2 von 3", titel: title of its
+     * root }, or null. A single white paper ("White Paper: …") and every other kind have no number;
+     * cardTitle stays whole (search, order, titles of the links).
+     */
+    function paperNumber(row, fmt) {
+        if (fmt !== 'white_paper') return null;
+        const found = PAPER_NUMBER.exec(cardTitle(row));
+        if (!found) return null;
+        const nr = Number(found[1]);
+        const von = Number(found[2]);
+        if (nr < 1 || nr > von) return null;
+        return { marke: `${nr} von ${von}`, titel: found[3] };
+    }
+
     /** Woher die Karte kommt, in einem kurzen Satz; null fuer eine von Hand notierte Karte. */
     function cardSource(row) {
         const metadata = isMap(row.metadata) ? row.metadata : {};
@@ -383,9 +401,12 @@
             shown = sections.slice(0, CARD_LINES).map(([head, found]) =>
                 `${head} (${found.length})${found.length ? ': ' + found[0] : ''}`);
         }
+        // a numbered white paper: the kind stands on the card, the number as a mark, the title is its root
+        const number = paperNumber(row, fmt);
         return {
-            titel: cardTitle(row),
+            titel: number ? number.titel : cardTitle(row),
             art: FORMAT_NAMES[fmt] || 'Notiz',
+            ...(number ? { nummer: number.marke } : {}),
             zeilen: shown,
             umfang: said,
             quelle: cardSource(row),
@@ -418,14 +439,21 @@
         return links;
     }
 
-    /** The cards a summary or white paper was written from (metadata.quellen), by title; unknown ids show nothing. */
+    /**
+     * The cards a summary or white paper was written from (metadata.quellen), by title; unknown ids show nothing.
+     * For a white paper the first id is its root: that entry says wurzel: true (a summary has no root).
+     */
     function cardSources(row, titles) {
         const metadata = isMap(row.metadata) ? row.metadata : {};
+        const list = items(metadata.quellen);
+        const root = cardFormat(row) === 'white_paper' && list.length && list[0] != null ? String(list[0]) : null;
         const found = [];
-        for (const id of items(metadata.quellen)) {
+        for (const id of list) {
             const key = id != null ? String(id) : null;
             const known = titles instanceof Map ? titles.get(key) : (titles || {})[key];
-            if (key && key !== row.id && isText(known) && !found.some((s) => s.id === key)) found.push({ id: key, titel: known });
+            if (key && key !== row.id && isText(known) && !found.some((s) => s.id === key)) {
+                found.push(key === root ? { id: key, titel: known, wurzel: true } : { id: key, titel: known });
+            }
         }
         return found;
     }
@@ -459,10 +487,12 @@
             const title = isText(row.title) ? row.title : '';
             text = isText(raw) && raw.trim() && raw.trim() !== title.trim() ? raw : null;
         }
+        const number = paperNumber(row, fmt);
         return {
             id: row.id,
-            titel: cardTitle(row),
+            titel: number ? number.titel : cardTitle(row),
             art: FORMAT_NAMES[fmt] || 'Notiz',
+            ...(number ? { nummer: number.marke } : {}),
             umfang: said,
             quelle: cardSource(row),
             bewertung: ratingOf(row),
@@ -704,6 +734,13 @@
             return mark;
         }
 
+        /** "2 von 3" next to the kind: one of several white papers of the bubble, one per root. */
+        function numberMark(marke) {
+            const mark = el('span', 'kv-nummer', marke);
+            mark.title = `White Paper ${marke} dieser Bubble, eines je Wurzel`;
+            return mark;
+        }
+
         function cardEl(row) {
             const short = cardShort(row);
             const card = el('article', 'kv-card' + (short.leer ? ' kv-leer' : ''));
@@ -711,6 +748,7 @@
             card.dataset.cardId = row.id || '';
             const top = el('div', 'kv-top');
             top.append(el('span', 'kv-art', short.art));
+            if (short.nummer) top.append(numberMark(short.nummer));
             if (rootId && row.id === rootId) top.append(rootMark());
             const marken = todoMarken.get(row.id);
             if (marken && marken.length) {
@@ -949,6 +987,7 @@
             const titleBox = el('div', 'kv-read-titles');
             titleBox.append(el('div', 'kv-read-meta', meta), el('h2', 'kv-read-title', view.titel));
             head.append(titleBox);
+            if (view.nummer) head.append(numberMark(view.nummer));
             if (rootId && row.id === rootId) head.append(rootMark());
             if (view.bewertung != null) {
                 const chip = el('span', 'kv-wert kv-wert-gross', String(view.bewertung));
@@ -982,9 +1021,14 @@
                 box.append(el('h3', null, view.quellen.length === 1 ? 'Geschrieben aus dieser Karte' : `Geschrieben aus diesen Karten (${view.quellen.length})`));
                 const list = el('div', 'kv-link-list');
                 for (const source of view.quellen) {
-                    const go = el('button', 'kv-link-btn', source.titel);
+                    let go;
+                    if (source.wurzel) {
+                        // the root of a white paper, first in its list: marked like the kind of a connection
+                        go = el('button', 'kv-link-btn kv-quelle-wurzel');
+                        go.append(el('span', 'kv-link-art', 'Wurzel'), el('span', null, source.titel));
+                    } else go = el('button', 'kv-link-btn', source.titel);
                     go.type = 'button';
-                    go.title = 'Karte öffnen';
+                    go.title = source.wurzel ? 'Die Wurzel dieses White Papers – Karte öffnen' : 'Karte öffnen';
                     go.addEventListener('click', () => open(source.id));
                     list.append(go);
                 }
