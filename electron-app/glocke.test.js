@@ -67,8 +67,8 @@ function world(current = 'ideas') {
             externalSpacePath: (space, pfad) => log.push('pfad ' + space + ' ' + pfad),
         },
         addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-        setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
-        clearTimeout() {},
+        setTimeout: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+        clearTimeout: (t) => { if (t) t.live = false; },
     };
     const doc = { getElementById: (id) => byId.get(id) || null, createElement: element };
     byId.set('minimize-btn', controls.children[0]);
@@ -76,6 +76,8 @@ function world(current = 'ideas') {
     const glocke = install(win, doc);
     return {
         glocke, log, byId, win, timers,
+        pending: (ms) => timers.filter((t) => t.live && t.ms === ms),
+        run: (t) => { t.live = false; t.fn(); },
         arrive: (space) => { for (const fn of listeners['vibemind:space-arrived'] || []) fn({ detail: { space } }); },
     };
 }
@@ -121,4 +123,36 @@ test('Beenden goes back to where the person was; a tab by hand ends the tour wit
     w.arrive('video');
     assert.equal(w.byId.get('tour-leiste').hidden, true);
     assert.deepEqual(w.log, []);
+});
+
+test('a space that appears after the first list is counted without a click', () => {
+    const w = world();
+    delete w.win.multiverseApp.spaces.sales;
+    w.glocke.stand([item()]);
+    assert.equal(w.byId.get('glocke-zahl').textContent, '');
+    assert.ok('data-leer' in w.byId.get('glocke').attrs);
+    assert.equal(w.pending(1000).length, 1);
+    w.win.multiverseApp.spaces.sales = {};
+    w.run(w.pending(1000)[0]);
+    assert.equal(w.byId.get('glocke-zahl').textContent, '1');
+    assert.ok(w.byId.get('glocke').classList.contains('neu'));
+    assert.equal(w.pending(1000).length, 0);
+    assert.deepEqual(w.log, []);
+});
+test('the recheck stops after 30 tries', () => {
+    const w = world();
+    delete w.win.multiverseApp.spaces.sales;
+    w.glocke.stand([item()]);
+    for (let i = 0; i < 30; i++) {
+        assert.equal(w.pending(1000).length, 1, 'try ' + i);
+        w.run(w.pending(1000)[0]);
+    }
+    assert.equal(w.pending(1000).length, 0);
+    assert.equal(w.byId.get('glocke-zahl').textContent, '');
+});
+test('no timer when everything is reachable', () => {
+    const w = world();
+    w.glocke.stand([item()]);
+    assert.equal(w.pending(1000).length, 0);
+    assert.equal(w.pending(1500).length, 1);
 });

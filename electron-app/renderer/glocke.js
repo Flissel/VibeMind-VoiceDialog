@@ -15,6 +15,8 @@
 
     const NEW_MS = 1500;
     const MAX_SHOWN = 99;
+    const RECHECK_MS = 1000;
+    const MAX_TRIES = 30;
 
     /** What the bell says: the number (99+ at most) and a title that doubles as its aria-label. */
     function bellView(count) {
@@ -52,6 +54,8 @@
         let known = new Set(); // ids the bell has seen
         let heading = null;    // the space the tour itself is moving to; its arrival is not a detour
         let newTimer = null;
+        let recheckTimer = null;
+        let tries = 0;
         let bell = null;
         let badge = null;
         let list = null;
@@ -136,20 +140,39 @@
             if (!tour.state().aktiv) closeList();
         }
 
-        function stand(items) {
-            all = Array.isArray(items) ? items : [];
-            reachable = reachableOf(all, win.multiverseApp);
+        /**
+         * Derives what the app can show from the last full list. Runs on every stand, every arrival and
+         * every bell click: external spaces join the scene late, so the same list can count more later.
+         */
+        function refresh() {
+            const next = reachableOf(all, win.multiverseApp);
+            const same = next.length === reachable.length && next.every((item, i) => item.id === reachable[i].id);
             let fresh = false;
-            for (const item of reachable) {
+            for (const item of next) {
                 if (!known.has(item.id)) { known.add(item.id); fresh = true; }
             }
-            tour.stand(reachable);
+            reachable = next;
+            if (!same) tour.stand(reachable);
             render();
             if (fresh && bell) {
                 bell.classList.add('neu');
                 if (newTimer) win.clearTimeout(newTimer);
                 newTimer = win.setTimeout(() => { newTimer = null; bell.classList.remove('neu'); }, NEW_MS);
             }
+            scheduleRecheck();
+        }
+
+        /** While some matter has no space in the scene yet: look again every second, a bounded number of times. */
+        function scheduleRecheck() {
+            if (recheckTimer || tries >= MAX_TRIES || all.length === reachable.length) return;
+            recheckTimer = win.setTimeout(() => { recheckTimer = null; tries += 1; refresh(); }, RECHECK_MS);
+        }
+
+        function stand(items) {
+            all = Array.isArray(items) ? items : [];
+            if (recheckTimer) { win.clearTimeout(recheckTimer); recheckTimer = null; }
+            tries = 0;
+            refresh();
         }
 
         function follower() {
@@ -226,8 +249,8 @@
                 else closeList();
                 return;
             }
-            reachable = reachableOf(all, win.multiverseApp);
-            if (!reachable.length) { render(); return; }
+            refresh();
+            if (!reachable.length) return;
             const app = win.multiverseApp || {};
             const inside = !!app.isInsideBubble && win.spaceCanvas && win.spaceCanvas.bubbleId != null;
             const state = tour.start(reachable, {
@@ -246,7 +269,7 @@
                     tour.abbruch();
                     heading = null;
                 }
-                render();
+                refresh();
             });
         }
         if (typeof doc.addEventListener === 'function') {
