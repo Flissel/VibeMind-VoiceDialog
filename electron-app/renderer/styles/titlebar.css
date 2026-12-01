@@ -203,7 +203,6 @@
 }
 
 .tour-leiste[hidden],
-.glocke-liste[hidden],
 .tour-knopf[hidden] {
     display: none;
 }
@@ -228,37 +227,4 @@
 
 .tour-knopf:hover {
     background: rgba(var(--space-accent-rgb), 0.32);
-}
-
-.glocke-liste {
-    -webkit-app-region: no-drag;
-    position: fixed;
-    top: 32px;
-    right: 100px;
-    z-index: 10000;
-    display: flex;
-    flex-direction: column;
-    min-width: 220px;
-    max-width: 360px;
-    max-height: 60vh;
-    overflow-y: auto;
-    border: 1px solid rgba(var(--space-accent-rgb), 0.45);
-    background: rgba(16, 14, 28, 0.98);
-}
-
-.glocke-zeile {
-    padding: 6px 10px;
-    border: 0;
-    background: transparent;
-    color: #e6eeff;
-    font: 500 12px system-ui, "Segoe UI", sans-serif;
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: pointer;
-}
-
-.glocke-zeile:hover {
-    background: rgba(var(--space-accent-rgb), 0.25);
 }

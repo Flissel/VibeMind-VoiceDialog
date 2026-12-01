@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bellView, barView, reachableOf, install } = require('./renderer/glocke');
+const { bellView, barView, reachableOf, checkedOf, install } = require('./renderer/glocke');
 
 const item = (over = {}) => ({ id: 'q-1', space: 'sales', stelle: null, grund: 'Antwort freigeben', art: 'freigabe', erstellt: '2026-01-01T10:00:00Z', ...over });
 const name = (space) => ({ sales: 'Sales', ideas: 'Ideen' }[space] || space);
@@ -24,8 +24,31 @@ test('only spaces the app has and shows count', () => {
     const app = { spaces: { sales: {}, video: { hidden: true } } };
     assert.deepEqual(reachableOf([item(), item({ id: 'q-2', space: 'video' }), item({ id: 'q-3', space: 'events' })], app).map((i) => i.id), ['q-1']);
 });
+test('a space name the app only inherits (constructor) is not a space of the app', () => {
+    const app = { spaces: { sales: {} } };
+    assert.deepEqual(reachableOf([item({ space: 'constructor' }), item({ id: 'q-2', space: 'toString' })], app), []);
+});
+test('the renderer checks every item again: plain id, string space and reason, stelle null or an object', () => {
+    const list = [
+        item(),
+        item({ id: 'q-2', grund: 42 }),
+        item({ id: 'q 3' }),
+        item({ id: 'a'.repeat(129) }),
+        item({ id: 'q-5', space: 7 }),
+        item({ id: 'q-6', stelle: 'nach-oben' }),
+        item({ id: 'q-7', stelle: { pfad: '/freigaben' } }),
+        null,
+    ];
+    assert.deepEqual(checkedOf(list).map((i) => i.id), ['q-1', 'q-7']);
+    assert.deepEqual(checkedOf('kaputt'), []);
+});
 
-/** A small stand-in window and title bar; every navigation call is recorded in `log`. */
+/**
+ * A small stand-in window and title bar with the REAL way to a place (renderer/result-target.js);
+ * every navigation call is recorded in `log`. A switch of space arrives ARRIVE_MS later on the
+ * stand-in clock; timers run only when a test drives them.
+ */
+const ARRIVE_MS = 300;
 function world(current = 'ideas') {
     const byId = new Map();
     const log = [];
@@ -52,33 +75,89 @@ function world(current = 'ideas') {
     const anchor = element('span');
     anchor.id = 'titlebar-space';
     drag.appendChild(anchor);
-    const listeners = {};
+    const listeners = { capture: {}, bubble: {} };
+    let now = 0;
     const timers = [];
+    const app = {
+        currentSpace: current, isNavigating: false, isInsideBubble: false,
+        spaces: { sales: {}, ideas: {}, video: {} },
+        getBubbleById: () => null,   // the bubble of a station never appears in the overview
+        navigateToSpace: (space) => log.push('navigate ' + space),
+    };
     const win = {
         currentSpace: current,
-        multiverseApp: { spaces: { sales: {}, ideas: {}, video: {} }, isInsideBubble: false },
+        multiverseApp: app,
         spaceNavigator: {
-            switchSpace: (space) => log.push('space ' + space),
+            switchSpace: (space) => {
+                log.push('space ' + space);
+                app.isNavigating = true;
+                win.setTimeout(() => arrive(space), ARRIVE_MS);
+            },
             displayName: name,
         },
-        VibeResultTarget: { create: () => ({ follow: (z) => { log.push('follow ' + z.space + ' ' + z.bubble_id); return true; } }) },
+        bubbleNavigation: {
+            enterSpace: (id) => log.push('enter ' + id),
+            exitSpace: () => { log.push('exit'); app.isInsideBubble = false; win.spaceCanvas.bubbleId = null; },
+        },
+        spaceCanvas: { bubbleId: null, selectNode() {} },
+        VibeResultTarget: require('./renderer/result-target'),
         vibemind: {
             anliegenGesehen: async (id) => { log.push('gesehen ' + id); },
             externalSpacePath: (space, pfad) => log.push('pfad ' + space + ' ' + pfad),
         },
-        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-        setTimeout: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+        addEventListener(type, fn, capture) {
+            const phase = capture === true || (capture && capture.capture) ? listeners.capture : listeners.bubble;
+            (phase[type] = phase[type] || []).push(fn);
+        },
+        setTimeout: (fn, ms) => { const t = { fn, ms, at: now + ms, live: true }; timers.push(t); return t; },
         clearTimeout: (t) => { if (t) t.live = false; },
     };
-    const doc = { getElementById: (id) => byId.get(id) || null, createElement: element };
+    /** The scene arrives in a space (after a switch, or by hand: a tab, the arrow keys). */
+    function arrive(space) {
+        app.currentSpace = space;
+        win.currentSpace = space;
+        app.isNavigating = false;
+        for (const fn of listeners.bubble['vibemind:space-arrived'] || []) fn({ detail: { space } });
+    }
+    /** A key goes the way of the DOM: capture listeners of the window first, then the others. */
+    function key(k, target = { tagName: 'DIV' }) {
+        const event = {
+            key: k, target, stopped: false, prevented: false,
+            stopImmediatePropagation() { event.stopped = true; },
+            stopPropagation() { event.stopped = true; },
+            preventDefault() { event.prevented = true; },
+        };
+        for (const fn of listeners.capture.keydown || []) { if (event.stopped) break; fn(event); }
+        for (const fn of listeners.bubble.keydown || []) { if (event.stopped) break; fn(event); }
+        return event;
+    }
+    const doc = { getElementById: (id) => byId.get(id) || null, createElement: element, querySelector: () => null };
     byId.set('minimize-btn', controls.children[0]);
     byId.set('titlebar-space', anchor);
     const glocke = install(win, doc);
+    const next = () => timers.filter((t) => t.live).sort((a, b) => a.at - b.at)[0];
     return {
-        glocke, log, byId, win, timers,
+        glocke, log, byId, win, app, timers, arrive, key, listeners,
         pending: (ms) => timers.filter((t) => t.live && t.ms === ms),
         run: (t) => { t.live = false; t.fn(); },
-        arrive: (space) => { for (const fn of listeners['vibemind:space-arrived'] || []) fn({ detail: { space } }); },
+        /** Runs every timer due within `ms` on the stand-in clock, in order. */
+        advance(ms) {
+            const until = now + ms;
+            for (let due = next(); due && due.at <= until; due = next()) { due.live = false; now = due.at; due.fn(); }
+            now = until;
+        },
+        /** Runs every pending timer, including the ones they set, until none is left. */
+        flush() {
+            for (let i = 0; i < 10000; i++) {
+                const due = next();
+                if (!due) return;
+                due.live = false;
+                now = due.at;
+                due.fn();
+            }
+            throw new Error('timers never ran out');
+        },
+        state: () => glocke.tour.state(),
     };
 }
 
@@ -124,6 +203,15 @@ test('Beenden goes back to where the person was; a tab by hand ends the tour wit
     assert.equal(w.byId.get('tour-leiste').hidden, true);
     assert.deepEqual(w.log, []);
 });
+test('a bell click while the tour runs does nothing; there is no list under the bell', () => {
+    const w = world('ideas');
+    w.glocke.stand([item(), item({ id: 'q-2', erstellt: '2026-01-02T10:00:00Z' })]);
+    w.byId.get('glocke').click();
+    const before = [w.log.length, w.state().station.id, w.state().nummer];
+    w.byId.get('glocke').click();
+    assert.deepEqual([w.log.length, w.state().station.id, w.state().nummer], before);
+    assert.equal(w.byId.has('glocke-liste'), false);
+});
 
 test('a space that appears after the first list is counted without a click', () => {
     const w = world();
@@ -155,4 +243,123 @@ test('no timer when everything is reachable', () => {
     w.glocke.stand([item()]);
     assert.equal(w.pending(1000).length, 0);
     assert.equal(w.pending(1500).length, 1);
+});
+test('an item the renderer rejects is not counted and starts no recheck', () => {
+    const w = world();
+    w.glocke.stand([item(), item({ id: 'q-2', grund: { text: 'x' } }), item({ id: 'q-3', space: 'constructor' })]);
+    assert.equal(w.byId.get('glocke-zahl').textContent, '1');
+});
+
+// A bubble station whose bubble never appears: the way there keeps looking for it (result-target.js,
+// every 250 ms for 12 s). Every later move of the tour must replace that way, not run beside it.
+const bubbleStation = item({ id: 'q-b', space: 'ideas', stelle: { bubble_id: 'b-7' }, grund: 'Karte pruefen', erstellt: '2026-01-01T09:00:00Z' });
+function onBubbleStation(from, rest = []) {
+    const w = world(from);
+    w.glocke.stand([bubbleStation, ...rest]);
+    w.byId.get('glocke').click();
+    w.advance(1000);   // arrived in Ideas, still looking for the bubble
+    assert.equal(w.app.currentSpace, 'ideas');
+    return w;
+}
+const movesAfter = (w, at) => w.log.slice(at).filter((l) => l.startsWith('space '));
+
+test('Weiter from a bubble station that never opens: the next space stays, the tour goes on', () => {
+    const w = onBubbleStation('sales', [item({ id: 'q-v', space: 'video', erstellt: '2026-01-02T10:00:00Z' })]);
+    const at = w.log.length;
+    w.byId.get('tour-weiter').click();
+    w.flush();
+    assert.deepEqual(movesAfter(w, at), ['space video']);
+    assert.equal(w.app.currentSpace, 'video');
+    assert.equal(w.state().aktiv, true);
+    assert.equal(w.state().station.id, 'q-v');
+});
+test('Beenden from a bubble station that never opens: back in the origin space for good', () => {
+    const w = onBubbleStation('sales');
+    const at = w.log.length;
+    w.byId.get('tour-beenden').click();
+    w.flush();
+    assert.deepEqual(movesAfter(w, at), ['space sales']);
+    assert.equal(w.app.currentSpace, 'sales');
+    assert.equal(w.state().aktiv, false);
+});
+test('a tab by hand during a bubble station that never opens: nothing pulls the person back', () => {
+    const w = onBubbleStation('sales');
+    const at = w.log.length;
+    w.arrive('video');   // a tab chosen by hand
+    assert.equal(w.state().aktiv, false);
+    w.flush();
+    assert.deepEqual(movesAfter(w, at), []);
+    assert.equal(w.app.currentSpace, 'video');
+});
+
+test('Esc during a tour ends it, brings the person back and goes no further', () => {
+    const w = world('ideas');
+    let reachedScene = 0;
+    w.win.addEventListener('keydown', () => { reachedScene += 1; });   // the scene's own Esc (multiverse.js)
+    w.glocke.stand([item()]);
+    w.byId.get('glocke').click();
+    w.flush();
+    const at = w.log.length;
+    const event = w.key('Escape');
+    assert.equal(w.state().aktiv, false);
+    assert.deepEqual(movesAfter(w, at), ['space ideas']);
+    assert.equal(event.stopped, true);
+    assert.equal(event.prevented, true);
+    assert.equal(reachedScene, 0);
+});
+test('Esc without a tour passes untouched', () => {
+    const w = world('ideas');
+    let reachedScene = 0;
+    w.win.addEventListener('keydown', () => { reachedScene += 1; });
+    const event = w.key('Escape');
+    assert.equal(event.stopped, false);
+    assert.equal(event.prevented, false);
+    assert.equal(reachedScene, 1);
+});
+test('Esc in a text field during a tour: the tour stays', () => {
+    const w = world('ideas');
+    w.glocke.stand([item()]);
+    w.byId.get('glocke').click();
+    const event = w.key('Escape', { tagName: 'INPUT' });
+    assert.equal(w.state().aktiv, true);
+    assert.equal(event.stopped, false);
+});
+
+test('two quick clicks on Weiter: the late arrivals of the earlier stations are the tour\'s own', () => {
+    const w = world('ideas');
+    w.glocke.stand([
+        item({ id: 'q-1', space: 'sales', erstellt: '2026-01-01T10:00:00Z' }),
+        item({ id: 'q-2', space: 'video', erstellt: '2026-01-02T10:00:00Z' }),
+        item({ id: 'q-3', space: 'ideas', erstellt: '2026-01-03T10:00:00Z' }),
+    ]);
+    w.byId.get('glocke').click();
+    w.byId.get('tour-weiter').click();
+    w.byId.get('tour-weiter').click();
+    w.arrive('sales');
+    w.arrive('video');
+    assert.equal(w.state().aktiv, true);
+    assert.equal(w.state().station.id, 'q-3');
+});
+
+test('Beenden to the Ideas overview leaves the bubble the station opened', () => {
+    const w = onBubbleStation('ideas');
+    // the bubble of the station is open now
+    w.app.isInsideBubble = true;
+    w.win.spaceCanvas.bubbleId = 'b-7';
+    w.advance(1000);
+    const at = w.log.length;
+    w.byId.get('tour-beenden').click();
+    w.flush();
+    assert.deepEqual(w.log.slice(at).filter((l) => l === 'exit'), ['exit']);
+    assert.equal(w.app.isInsideBubble, false);
+    assert.equal(w.app.currentSpace, 'ideas');
+});
+test('Beenden to a space switched off meanwhile: a plain switch, and the bubble still looked for pulls no one back', () => {
+    const w = onBubbleStation('sales');
+    w.app.spaces.sales.hidden = true;   // result-target.js does not go to a space switched off
+    const at = w.log.length;
+    w.byId.get('tour-beenden').click();
+    w.flush();
+    assert.deepEqual(movesAfter(w, at), ['space sales']);
+    assert.equal(w.app.currentSpace, 'sales');
 });

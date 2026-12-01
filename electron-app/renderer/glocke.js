@@ -17,6 +17,7 @@
     const MAX_SHOWN = 99;
     const RECHECK_MS = 1000;
     const MAX_TRIES = 30;
+    const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
     /** What the bell says: the number (99+ at most) and a title that doubles as its aria-label. */
     function bellView(count) {
@@ -39,26 +40,41 @@
         return { hidden: false, text: head + station.grund, weiter: 'Weiter', spaeter: 'Später', beenden: 'Beenden' };
     }
 
-    /** Only matters whose space the app has and shows. */
+    /**
+     * The items as the main process should have checked them (anliegen.js); the renderer checks
+     * again and drops the rest: a plain id, a string space and reason, a stelle that is null or an object.
+     */
+    function checkedOf(list) {
+        if (!Array.isArray(list)) return [];
+        return list.filter((item) => item && typeof item === 'object'
+            && typeof item.id === 'string' && ID_PATTERN.test(item.id)
+            && typeof item.space === 'string' && typeof item.grund === 'string'
+            && (item.stelle === null || (typeof item.stelle === 'object' && !Array.isArray(item.stelle))));
+    }
+
+    /** Only matters whose space the app has (as its own key) and shows. */
     function reachableOf(list, app) {
         const spaces = app && app.spaces ? app.spaces : null;
         if (!spaces || !Array.isArray(list)) return [];
-        return list.filter((item) => item && spaces[item.space] && !spaces[item.space].hidden);
+        return list.filter((item) => item && typeof item.space === 'string'
+            && Object.prototype.hasOwnProperty.call(spaces, item.space)
+            && spaces[item.space] && !spaces[item.space].hidden);
     }
 
     function install(win, doc) {
-        const Tour = win.VibeTour || require('./tour');
+        const Tour = win.VibeTour || (typeof require === 'function' ? require('./tour') : null);
+        if (!Tour) return null;
         const tour = Tour.createTour();
         let all = [];          // everything the main process reported
         let reachable = [];    // the part the app can show
         let known = new Set(); // ids the bell has seen
-        let heading = null;    // the space the tour itself is moving to; its arrival is not a detour
+        let heading = null;    // the space the tour moved to last
+        let asked = new Set(); // every space the tour moved to since the last arrival that settled
         let newTimer = null;
         let recheckTimer = null;
         let tries = 0;
         let bell = null;
         let badge = null;
-        let list = null;
         let bar = null;
         let label = null;
         const buttons = {};
@@ -86,9 +102,6 @@
                 bell.appendChild(icon);
                 bell.appendChild(badge);
                 minimize.parentNode.insertBefore(bell, minimize);
-                list = make('div', 'glocke-liste', 'glocke-liste');
-                list.hidden = true;
-                minimize.parentNode.insertBefore(list, minimize);
                 bell.addEventListener('click', onBell);
             }
             const anchor = doc.getElementById('titlebar-space');
@@ -130,14 +143,9 @@
             }
         }
 
-        function closeList() {
-            if (list) list.hidden = true;
-        }
-
         function render() {
             renderBell();
             renderBar();
-            if (!tour.state().aktiv) closeList();
         }
 
         /**
@@ -169,7 +177,7 @@
         }
 
         function stand(items) {
-            all = Array.isArray(items) ? items : [];
+            all = checkedOf(items);
             if (recheckTimer) { win.clearTimeout(recheckTimer); recheckTimer = null; }
             tries = 0;
             refresh();
@@ -185,70 +193,65 @@
             else if (win.multiverseApp && win.multiverseApp.navigateToSpace) win.multiverseApp.navigateToSpace(space, { quelle: 'tour', quick: true });
         }
 
-        function followOrSwitch(space, bubbleId, nodeId) {
+        /**
+         * Every move of the tour takes the one way of result-target.js: a new place replaces the one on
+         * the way, so a bubble still looked for cannot pull the person back later. Without that way (or
+         * for a place it does not take) a plain switch; a place still on the way is then settled where
+         * the scene is now, so it pulls no one back either.
+         */
+        function move(space, bubbleId, nodeId) {
             if (!target) target = follower();
-            if (target && target.follow({ space, bubble_id: bubbleId, node_id: nodeId }, { quick: true })) return;
+            if (target && target.follow({ space, bubble_id: bubbleId || null, node_id: nodeId || null }, { quick: true })) return;
+            const app = win.multiverseApp;
+            if (target && target.pending && target.pending() && app && app.currentSpace) target.follow({ space: app.currentSpace }, { quick: true });
             switchTo(space);
         }
 
         function goTo(item) {
             if (!item) return;
             heading = item.space;
+            asked.add(item.space);
             if (win.vibemind && win.vibemind.anliegenGesehen) {
                 const seen = win.vibemind.anliegenGesehen(item.id);
                 if (seen && typeof seen.catch === 'function') seen.catch(() => {});
             }
             const stelle = item.stelle || null;
             if (stelle && stelle.bubble_id) {
-                followOrSwitch(item.space, stelle.bubble_id, stelle.node_id === undefined ? null : stelle.node_id);
+                move(item.space, stelle.bubble_id, stelle.node_id);
             } else {
                 if (stelle && stelle.pfad && win.vibemind && win.vibemind.externalSpacePath) {
                     win.vibemind.externalSpacePath(item.space, stelle.pfad);
                 }
-                if (stelle || win.currentSpace !== item.space) switchTo(item.space);
+                move(item.space);
             }
             if (win.VibeJumpBack && win.VibeJumpBack.hide) win.VibeJumpBack.hide();
         }
 
         function afterStep() {
             render();
-            closeList();
             goTo(tour.state().station);
         }
 
+        /** The way back: the origin's space, its bubble if it was in one, else out of a bubble the tour opened. */
         function end() {
             if (!tour.state().aktiv) return;
             const origin = tour.beenden();
+            heading = null;
+            asked = new Set();
             render();
             if (!origin || !origin.space) return;
-            heading = origin.space;
-            if (origin.bubble_id) followOrSwitch(origin.space, origin.bubble_id, null);
-            else switchTo(origin.space);
-        }
-
-        function openList() {
-            if (!list) return;
-            list.textContent = '';
-            for (const item of reachable) {
-                const row = make('button', null, 'glocke-zeile');
-                row.textContent = nameOf(item.space) + ': ' + item.grund;
-                row.addEventListener('click', () => {
-                    const state = tour.springe(item.id);
-                    render();
-                    closeList();
-                    if (state.station && state.station.id === item.id) goTo(state.station);
-                });
-                list.appendChild(row);
+            if (origin.bubble_id) { move(origin.space, origin.bubble_id); return; }
+            move(origin.space);
+            const app = win.multiverseApp;
+            if (app && app.isInsideBubble && app.currentSpace === origin.space) {
+                const nav = win.bubbleNavigation;
+                if (nav && typeof nav.exitSpace === 'function') nav.exitSpace(false, 'tour');
+                else if (typeof app.exitBubbleWithAnimation === 'function') app.exitBubbleWithAnimation();
             }
-            list.hidden = false;
         }
 
         function onBell() {
-            if (tour.state().aktiv) {
-                if (list && list.hidden) openList();
-                else closeList();
-                return;
-            }
+            if (tour.state().aktiv) return;
             refresh();
             if (!reachable.length) return;
             const app = win.multiverseApp || {};
@@ -265,21 +268,28 @@
             win.addEventListener('vibemind:space-arrived', (event) => {
                 const space = event && event.detail ? event.detail.space : '';
                 const state = tour.state();
-                if (state.aktiv && space && space !== heading && !(state.station && state.station.space === space)) {
-                    tour.abbruch();
-                    heading = null;
+                if (state.aktiv && space) {
+                    if (space === heading) asked = new Set();
+                    else if (!asked.has(space) && !(state.station && state.station.space === space)) {
+                        // a place chosen by hand: the tour ends there, and nothing on the way pulls back
+                        tour.abbruch();
+                        heading = null;
+                        asked = new Set();
+                        move(space);
+                    }
                 }
                 refresh();
             });
-        }
-        if (typeof doc.addEventListener === 'function') {
-            doc.addEventListener('keydown', (event) => {
+            // Capture on the window: runs before the scene's own Esc (multiverse.js), which would leave the bubble.
+            win.addEventListener('keydown', (event) => {
                 if (!event || event.key !== 'Escape' || !tour.state().aktiv) return;
                 const t = event.target;
                 const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
                 if (tag === 'input' || tag === 'textarea' || (t && t.isContentEditable)) return;
+                if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+                if (typeof event.preventDefault === 'function') event.preventDefault();
                 end();
-            });
+            }, true);
         }
 
         build();
@@ -297,5 +307,5 @@
         return { stand, tour };
     }
 
-    return { bellView, barView, reachableOf, install, NEW_MS };
+    return { bellView, barView, checkedOf, reachableOf, install, NEW_MS };
 });
