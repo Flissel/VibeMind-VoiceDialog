@@ -97,11 +97,12 @@ test('the entry is a local page with its own narrow bridge, and tasks of these s
     assert.match(preload, /exposeInMainWorld\('auftraege'/);
     assert.deepEqual(preload.match(/ipcRenderer\.invoke\('[^']+'/g), [
         "ipcRenderer.invoke('orders:read'", "ipcRenderer.invoke('orders:pm-project'", "ipcRenderer.invoke('orders:pm-chat-state'", "ipcRenderer.invoke('orders:pm-chat-send'",
-    ], 'reading, one project and the two ways of the chat, nothing else');
-    assert.equal((preload.match(/ipcRenderer\.\w+\(/g) || []).length, 4);
+        "ipcRenderer.invoke('orders:board-read'", "ipcRenderer.invoke('orders:project-create'", "ipcRenderer.invoke('orders:task-create'", "ipcRenderer.invoke('orders:task-state'",
+    ], 'reading, one project, the two ways of the chat and the Auftragsbuch (board, project, sub-order, stand), nothing else');
+    assert.equal((preload.match(/ipcRenderer\.\w+\(/g) || []).length, 8);
     assert.doesNotMatch(preload, /PM_|process\.env/, 'no key reaches the page');
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-    for (const name of ['orders:read', 'orders:pm-chat-state', 'orders:pm-chat-send']) {
+    for (const name of ['orders:read', 'orders:pm-chat-state', 'orders:pm-chat-send', 'orders:board-read', 'orders:project-create', 'orders:task-create', 'orders:task-state']) {
         assert.ok(main.includes(`ipcMain.handle('${name}', (event`), name);
         const line = main.slice(main.indexOf(`ipcMain.handle('${name}'`)).split('\n')[0];
         assert.match(line, /=> \(fromOrdersPage\(event\)/, name + ' only from the page of the entry');

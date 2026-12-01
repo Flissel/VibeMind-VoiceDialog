@@ -2172,6 +2172,15 @@ function setupIpcHandlers() {
     ipcMain.handle('orders:pm-chat-send', (event, text) => (fromOrdersPage(event)
         ? pmChatOf().send(text)
         : { ok: false, text: 'Nicht erlaubt.' }));
+    // The work list of the Auftragsbuch (auftragsbuch-data.js): the board reads, projects and their
+    // sub-orders are written by hand only. Address and key of the service stay here.
+    let tafel = null;
+    const tafelOf = () => tafel || (tafel = require('./auftragsbuch-data').createTafel());
+    const notAllowed = { ok: false, text: 'Nicht erlaubt.' };
+    ipcMain.handle('orders:board-read', (event, tage) => (fromOrdersPage(event) ? tafelOf().lesen(tage) : notAllowed));
+    ipcMain.handle('orders:project-create', (event, daten) => (fromOrdersPage(event) ? tafelOf().projektAnlegen(daten) : notAllowed));
+    ipcMain.handle('orders:task-create', (event, daten) => (fromOrdersPage(event) ? tafelOf().aufgabeAnlegen(daten) : notAllowed));
+    ipcMain.handle('orders:task-state', (event, daten) => (fromOrdersPage(event) ? tafelOf().standSetzen(daten) : notAllowed));
 
     ipcMain.on('show-external-space', (_event, id) => {
         if (!externalSpaces || !externalSpaces.has(id)) return;

@@ -57,6 +57,21 @@
   .eingabe { display: flex; gap: 8px; }
   textarea { flex: 1; min-height: 44px; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
   .chat small { color: var(--dim); display: block; margin-top: 6px; }
+  .filter { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+  .filter label, .formular label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--dim); }
+  select, input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
+  .karte.gewaehlt { border-color: var(--mark); }
+  .karte .quelle { color: var(--mark); }
+  .detail { margin-top: 14px; }
+  .detail p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .kette button { margin: 2px 6px 2px 0; padding: 3px 10px; font-size: 13px; }
+  .balken { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 6px 0 2px; }
+  .balken span { display: block; height: 100%; background: var(--ok); }
+  .formular { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-top: 10px; }
+  .formular input[type=text] { min-width: 200px; }
+  .meldung { color: var(--warn); margin: 8px 0 0; }
+  .knoepfe { display: inline-flex; gap: 6px; margin-left: 8px; }
+  .knoepfe button { padding: 2px 8px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -64,7 +79,7 @@
   <header>
     <div>
       <h1>Aufträge</h1>
-      <p>Was heute wartet, alle Projekte nach Phase und der Chat mit dem Projektmanager.</p>
+      <p>Alle Aufträge aus dem Auftragsbuch als Tafel, Projekte mit ihren Teilaufträgen, was heute wartet und der Chat mit dem Projektmanager.</p>
     </div>
     <button id="neu" type="button">Aktualisieren</button>
   </header>
@@ -81,9 +96,10 @@
   const knopf = document.getElementById('neu');
 
   // What the page knows: the sections as read, the view shown, and the one project that is open.
-  const SEITEN = [['heute', 'Heute'], ['projekte', 'Projekte'], ['weiteres', 'Weiteres']];
+  // tafel and vorhaben come from the Auftragsbuch; projekte is the project manager (pm-claw).
+  const SEITEN = [['tafel', 'Tafel'], ['vorhaben', 'Projekte'], ['heute', 'Heute'], ['projekte', 'Projektmanager'], ['weiteres', 'Weiteres']];
   let bereicheGelesen = [];
-  let seite = 'heute';
+  let seite = 'tafel';
   let akte = null; // { slug, laedt, projekt, text }
 
   function element(name, klasse, text) {
@@ -248,15 +264,352 @@
     return raster;
   }
 
+  // ── The Auftragsbuch: one board for all orders, projects with their sub-orders (written by hand) ──
+  // buch: what was read last; filter: the choices above the board; gewaehlt: the card shown in detail;
+  // vorhaben: the project that is open; meldung: the answer to the last thing written by hand.
+  let buch = { laedt: true, ok: false, text: '', karten: [], spalten: [] };
+  const filter = { bereich: '', firma: '', frist: '', quelle: '' };
+  let gewaehlt = '';
+  let vorhaben = '';
+  let meldung = '';
+  let schreibt = false;
+  const BEREICH_WORT = { sales: 'Sales', marketing: 'Marketing', brain: 'Brain' };
+  const ENDE = ['fertig', 'fehler'];
+
+  const karteMit = (id) => buch.karten.find((k) => k.id === id) || null;
+  const kinderVon = (id) => buch.karten.filter((k) => k.quelle === 'buch' && k.eltern === id);
+  const tag = (iso) => { const t = new Date(iso); return Number.isNaN(t.getTime()) ? '' : t.toLocaleDateString('de-DE'); };
+
+  function auswahl(name, werte, aktuell, aendern) {
+    const feld = element('label', '', name);
+    const box = element('select');
+    for (const [wert, wort] of werte) {
+      const option = element('option', '', wort);
+      option.value = wert;
+      if (wert === aktuell) option.selected = true;
+      box.append(option);
+    }
+    box.value = aktuell;
+    box.addEventListener('change', () => aendern(box.value));
+    feld.append(box);
+    return feld;
+  }
+
+  function eingabefeld(name, typ, platzhalter) {
+    const feld = element('label', '', name);
+    const box = element('input');
+    box.type = typ;
+    box.value = '';
+    if (platzhalter) box.placeholder = platzhalter;
+    feld.append(box);
+    return { feld, box };
+  }
+
+  // Frist: overdue (still running), due today, due within seven days.
+  function passtFrist(karte, jetzt) {
+    if (!filter.frist) return true;
+    if (!karte.frist) return false;
+    const frist = new Date(karte.frist).getTime();
+    if (filter.frist === 'ueberfaellig') return frist < jetzt && !ENDE.includes(karte.spalte);
+    if (filter.frist === 'heute') { const ende = new Date(jetzt); ende.setHours(23, 59, 59, 999); return frist <= ende.getTime(); }
+    return frist <= jetzt + 7 * 24 * 3600 * 1000;
+  }
+
+  function gefiltert() {
+    const jetzt = Date.now();
+    return buch.karten.filter((k) => (!filter.quelle || k.quelle === filter.quelle)
+      && (!filter.bereich || k.bereich.includes(filter.bereich))
+      && (!filter.firma || k.firma === filter.firma)
+      && passtFrist(k, jetzt));
+  }
+
+  function filterLeiste() {
+    const firmen = [...new Set(buch.karten.map((k) => k.firma).filter(Boolean))].sort();
+    const leiste = element('div', 'filter');
+    const neu = (feld) => (wert) => { filter[feld] = wert; malen(); };
+    leiste.append(
+      auswahl('Bereich', [['', 'Alle'], ['sales', 'Sales'], ['marketing', 'Marketing'], ['brain', 'Brain']], filter.bereich, neu('bereich')),
+      auswahl('Firma', [['', 'Alle'], ...firmen.map((f) => [f, f])], filter.firma, neu('firma')),
+      auswahl('Frist', [['', 'Alle'], ['ueberfaellig', 'Überfällig'], ['heute', 'Bis heute'], ['woche', 'Bis in 7 Tagen']], filter.frist, neu('frist')),
+      auswahl('Quelle', [['', 'Alle'], ['buch', 'Auftragsbuch'], ['k1', 'K1 (Agenten des Gehirns)']], filter.quelle, neu('quelle')),
+    );
+    return leiste;
+  }
+
+  function buchKarte(karte) {
+    const knopf = element('button', 'karte' + (karte.id === gewaehlt ? ' gewaehlt' : ''), karte.titel);
+    knopf.type = 'button';
+    knopf.dataset.id = karte.id;
+    const unten = [karte.quelle === 'k1' ? 'K1' : karte.artWort, karte.bereich.map((b) => BEREICH_WORT[b]).join(', '), karte.firma]
+      .filter(Boolean).join(' · ');
+    knopf.append(element('small', karte.quelle === 'k1' ? 'quelle' : '', unten));
+    const zusatz = [];
+    if (karte.frist) zusatz.push('Frist ' + tag(karte.frist));
+    if (karte.quelle === 'buch') {
+      const kinder = kinderVon(karte.id).length;
+      if (kinder) zusatz.push(kinder + (kinder === 1 ? ' Teilauftrag' : ' Teilaufträge'));
+    }
+    if (karte.spalte === 'fehler') zusatz.push(karte.standWort);
+    if (zusatz.length) knopf.append(element('small', karte.spalte === 'fehler' ? 'marke' : '', zusatz.join(' · ')));
+    knopf.addEventListener('click', () => { gewaehlt = gewaehlt === karte.id ? '' : karte.id; malen(); });
+    return knopf;
+  }
+
+  function kettenKnopf(karte) {
+    const knopf = element('button', '', karte.titel + ' · ' + karte.standWort);
+    knopf.type = 'button';
+    knopf.addEventListener('click', () => { gewaehlt = karte.id; malen(); });
+    return knopf;
+  }
+
+  // The chosen card: chain (parent and children; for K1 the other orders of the same plan) and result.
+  function kartenDetail(karte) {
+    const teil = element('section', 'detail');
+    teil.dataset.id = 'detail';
+    teil.append(kopfzeile({ title: karte.titel }));
+    const angaben = [karte.standWort, karte.quelle === 'k1' ? 'K1' : karte.artWort,
+      karte.von && karte.an ? karte.von + ' → ' + karte.an : '', karte.firma, karte.frist ? 'Frist ' + ortszeit(karte.frist) : '',
+      karte.angelegt ? 'angelegt ' + ortszeit(karte.angelegt) : ''].filter(Boolean);
+    teil.append(element('p', 'text', angaben.join(' · ')));
+    if (karte.auftrag) teil.append(element('h3', '', 'Auftrag'), element('p', '', karte.auftrag));
+    const kette = element('div', 'kette');
+    if (karte.quelle === 'buch') {
+      if (karte.eltern) {
+        const eltern = karteMit(karte.eltern);
+        kette.append(element('h3', '', 'Eltern'), eltern ? kettenKnopf(eltern) : element('p', 'text', 'Älter, nicht geladen.'));
+      }
+      const kinder = kinderVon(karte.id);
+      kette.append(element('h3', '', 'Kinder'));
+      if (kinder.length) kette.append(...kinder.map(kettenKnopf));
+      else kette.append(element('p', 'text', 'Keine.'));
+    } else if (karte.plan) {
+      const gleiche = buch.karten.filter((k) => k.quelle === 'k1' && k.plan === karte.plan && k.id !== karte.id);
+      kette.append(element('h3', '', 'Gleicher Plan'));
+      if (gleiche.length) kette.append(...gleiche.map(kettenKnopf));
+      else kette.append(element('p', 'text', 'Keine weiteren Aufträge.'));
+    }
+    teil.append(kette);
+    teil.append(element('h3', '', 'Ergebnis'), element('p', karte.ergebnis ? '' : 'text', karte.ergebnis || 'Noch keins.'));
+    if (karte.fehler) teil.append(element('h3', '', 'Fehler'), element('p', 'marke', karte.fehler));
+    return teil;
+  }
+
+  function buchHinweis() {
+    const karte = element('section', buch.laedt ? 'leer' : 'aus');
+    karte.append(kopfzeile({ title: 'Auftragsbuch' }), element('p', 'text', buch.laedt ? 'Wird gelesen …' : buch.text || 'Auftragsbuch nicht erreichbar.'));
+    return karte;
+  }
+
+  // The board: offen → in Arbeit → wartet auf dich → fertig, and Fehler. Reading only.
+  function buchTafelAnsicht() {
+    if (!buch.ok) return buchHinweis();
+    const huelle = element('div');
+    huelle.append(filterLeiste());
+    const karten = gefiltert();
+    const tafel = element('div', 'tafel');
+    for (const spalte of buch.spalten) {
+      const teil = element('div', 'spalte');
+      teil.dataset.id = spalte.id;
+      const drin = karten.filter((k) => k.spalte === spalte.id);
+      const titel = element('h3', '', spalte.title);
+      titel.append(element('span', '', String(drin.length)));
+      teil.append(titel, ...drin.map(buchKarte));
+      tafel.append(teil);
+    }
+    huelle.append(tafel);
+    const karte = gewaehlt && karteMit(gewaehlt);
+    if (karte) huelle.append(kartenDetail(karte));
+    return huelle;
+  }
+
+  // All sub-orders of a project, depth first, with their depth.
+  function teilauftraege(wurzel) {
+    const aus = [];
+    const gehen = (id) => { for (const kind of kinderVon(id)) { aus.push(kind); gehen(kind.id); } };
+    gehen(wurzel);
+    return aus;
+  }
+
+  function fortschritt(wurzel) {
+    const teile = teilauftraege(wurzel).filter((k) => k.stand !== 'abgebrochen');
+    const fertig = teile.filter((k) => k.stand === 'fertig').length;
+    return { fertig, alle: teile.length, anteil: teile.length ? Math.round((100 * fertig) / teile.length) : 0 };
+  }
+
+  function balken(anteil) {
+    const b = element('div', 'balken');
+    const fuellung = element('span');
+    fuellung.style.width = anteil + '%';
+    b.append(fuellung);
+    return b;
+  }
+
+  async function schreiben(aufruf, daten) {
+    if (schreibt) return false;
+    schreibt = true;
+    meldung = '';
+    let antwort = null;
+    try { antwort = await aufruf(daten); } catch (_) { antwort = null; }
+    schreibt = false;
+    if (!antwort || !antwort.ok) { meldung = (antwort && antwort.text) || 'Auftragsbuch nicht erreichbar.'; malen(); return false; }
+    await tafelLaden();
+    return true;
+  }
+
+  function neuesProjekt() {
+    const teil = element('section');
+    teil.dataset.id = 'neues-projekt';
+    teil.append(element('h3', '', 'Neues Projekt'));
+    const titel = eingabefeld('Titel', 'text', 'z. B. Website neu');
+    const ziel = eingabefeld('Ziel', 'text', 'Woran sieht man, dass es fertig ist?');
+    const frist = eingabefeld('Frist', 'date');
+    const kontakt = eingabefeld('Kontakt (freiwillig)', 'text', 'Name oder Kennung aus Sales');
+    const anlegen = element('button', '', 'Projekt anlegen');
+    anlegen.type = 'button';
+    anlegen.addEventListener('click', async () => {
+      const ok = await schreiben(window.auftraege.projektAnlegen, {
+        titel: titel.box.value, ziel: ziel.box.value, frist: frist.box.value, kontakt: kontakt.box.value });
+      if (ok) malen();
+    });
+    const formular = element('div', 'formular');
+    formular.append(titel.feld, ziel.feld, frist.feld, kontakt.feld, anlegen);
+    teil.append(formular);
+    return teil;
+  }
+
+  // Projects: root orders made by hand, each with its progress.
+  function projekteAnsicht() {
+    if (!buch.ok) return buchHinweis();
+    const huelle = element('div');
+    const projekte = buch.karten.filter((k) => k.art === 'projekt' && k.hand);
+    const raster = element('div', 'grid');
+    for (const projekt of projekte) {
+      const stand = fortschritt(projekt.id);
+      const karte = element('section', projekt.spalte === 'fehler' ? 'fehler' : projekt.spalte === 'fertig' ? 'ok' : 'leer');
+      karte.dataset.id = projekt.id;
+      const oeffnen = element('button', 'zeile', projekt.titel);
+      oeffnen.type = 'button';
+      oeffnen.addEventListener('click', () => { vorhaben = projekt.id; meldung = ''; malen(); });
+      karte.append(oeffnen, element('p', 'text', [projekt.standWort, projekt.frist ? 'Frist ' + tag(projekt.frist) : '',
+        stand.fertig + ' von ' + stand.alle + ' fertig'].filter(Boolean).join(' · ')), balken(stand.anteil));
+      raster.append(karte);
+    }
+    if (!projekte.length) raster.append(element('p', 'text', 'Noch kein Projekt.'));
+    huelle.append(raster, neuesProjekt());
+    if (meldung) huelle.append(element('p', 'meldung', meldung));
+    return huelle;
+  }
+
+  // The buttons of one row made by hand: what may follow its stand (as in auftrag.hand_stand).
+  const SCHRITTE = { offen: [['in_arbeit', 'Beginnen'], ['fertig', 'Erledigt'], ['abgebrochen', 'Abbrechen']],
+    in_arbeit: [['fertig', 'Erledigt'], ['offen', 'Zurück'], ['abgebrochen', 'Abbrechen']] };
+
+  function standKnoepfe(karte) {
+    const knoepfe = element('span', 'knoepfe');
+    for (const [nach, wort] of (karte.hand && SCHRITTE[karte.stand]) || []) {
+      const knopf = element('button', '', wort);
+      knopf.type = 'button';
+      knopf.dataset.nach = nach;
+      knopf.addEventListener('click', async () => {
+        if (await schreiben(window.auftraege.standSetzen, { id: karte.id, von: karte.stand, nach })) malen();
+      });
+      knoepfe.append(knopf);
+    }
+    return knoepfe;
+  }
+
+  // One project: goal, deadline, contact, progress, sub-orders and the timeline of all of them.
+  function projektSeite(projekt) {
+    const huelle = element('div');
+    const kopf = element('div', 'kopf');
+    const zurueck = element('button', '', '← Alle Projekte');
+    zurueck.type = 'button';
+    zurueck.addEventListener('click', () => { vorhaben = ''; meldung = ''; malen(); });
+    kopf.append(zurueck, element('h2', '', projekt.titel), standKnoepfe(projekt));
+    huelle.append(kopf);
+    const stand = fortschritt(projekt.id);
+    const links = element('section');
+    links.append(element('h3', '', 'Projekt'));
+    const angaben = element('dl');
+    for (const [name, wert] of [['Stand', projekt.standWort], ['Ziel', (projekt.projekt && projekt.projekt.ziel) || '–'],
+      ['Frist', projekt.frist ? tag(projekt.frist) : '–'], ['Kontakt', projekt.kontakt || '–'], ['Firma', projekt.firma || '–'],
+      ['Fortschritt', stand.fertig + ' von ' + stand.alle + ' fertig']]) angaben.append(element('dt', '', name), element('dd', '', wert));
+    links.append(angaben, balken(stand.anteil));
+
+    const mitte = element('section');
+    mitte.append(element('h3', '', 'Teilaufträge'));
+    const teile = teilauftraege(projekt.id);
+    const ul = element('ul');
+    for (const teil of teile) {
+      const zeile = element('li');
+      zeile.dataset.id = teil.id;
+      zeile.textContent = (teil.tiefe > 1 ? '↳ ' : '') + teil.titel;
+      zeile.append(standKnoepfe(teil), element('small', '', [teil.standWort, teil.bereich.map((b) => BEREICH_WORT[b]).join(', '),
+        teil.frist ? 'Frist ' + tag(teil.frist) : ''].filter(Boolean).join(' · ')));
+      ul.append(zeile);
+    }
+    mitte.append(teile.length ? ul : element('p', 'text', 'Noch keine.'));
+    if (!ENDE.includes(projekt.spalte)) {
+      const titel = eingabefeld('Neuer Teilauftrag', 'text', 'Was ist zu tun?');
+      const bereich = { wert: '' };
+      const frist = eingabefeld('Frist (freiwillig)', 'date');
+      const unter = { wert: projekt.id };
+      const moegliche = [[projekt.id, 'Projekt'], ...teile.filter((t) => t.tiefe === 1 && !ENDE.includes(t.spalte)).map((t) => [t.id, t.titel])];
+      const anlegen = element('button', '', 'Anlegen');
+      anlegen.type = 'button';
+      anlegen.addEventListener('click', async () => {
+        if (await schreiben(window.auftraege.aufgabeAnlegen, { eltern: unter.wert, titel: titel.box.value, bereich: bereich.wert, frist: frist.box.value })) malen();
+      });
+      const formular = element('div', 'formular');
+      formular.append(titel.feld,
+        auswahl('Bereich', [['', 'Ohne'], ['sales', 'Sales'], ['marketing', 'Marketing'], ['brain', 'Brain']], '', (w) => { bereich.wert = w; }),
+        auswahl('Unter', moegliche, projekt.id, (w) => { unter.wert = w; }), frist.feld, anlegen);
+      mitte.append(formular);
+    }
+    if (meldung) mitte.append(element('p', 'meldung', meldung));
+
+    const rechts = element('section');
+    rechts.append(element('h3', '', 'Zeitleiste'));
+    const punkte = [projekt, ...teile].flatMap((k) => k.verlauf.map((v) => ({
+      title: (k.id === projekt.id ? 'Projekt' : k.titel) + ': ' + (v.was || v.stand), zeit: v.zeit, detail: '' })))
+      .sort((a, b) => String(b.zeit).localeCompare(String(a.zeit)));
+    rechts.append(punkte.length ? liste(punkte) : element('p', 'text', 'Noch nichts.'));
+
+    const spalten = element('div', 'akte');
+    spalten.append(links, mitte, rechts);
+    huelle.append(spalten);
+    return huelle;
+  }
+
+  function vorhabenAnsicht() {
+    const projekt = vorhaben && karteMit(vorhaben);
+    return projekt && buch.ok ? projektSeite(projekt) : projekteAnsicht();
+  }
+
+  let buchLiest = false;
+  async function tafelLaden() {
+    if (buchLiest || !window.auftraege.tafelLesen) return;
+    buchLiest = true;
+    let antwort = null;
+    try { antwort = await window.auftraege.tafelLesen(30); } catch (_) { antwort = null; }
+    buch = antwort && antwort.ok
+      ? { laedt: false, ok: true, text: '', karten: antwort.karten || [], spalten: antwort.spalten || [] }
+      : { laedt: false, ok: false, text: (antwort && antwort.text) || 'Auftragsbuch nicht erreichbar.', karten: [], spalten: [] };
+    buchLiest = false;
+    malen();
+  }
+
   function malen() {
     leiste.replaceChildren(...SEITEN.map(([id, titel]) => {
       const reiter = element('button', id === seite ? 'aktiv' : '', titel);
       reiter.type = 'button';
       reiter.dataset.id = id;
-      reiter.addEventListener('click', () => { seite = id; akte = null; malen(); });
+      reiter.addEventListener('click', () => { seite = id; akte = null; vorhaben = ''; meldung = ''; malen(); });
       return reiter;
     }));
-    if (seite === 'projekte') ansicht.replaceChildren(akte ? aktenAnsicht() : tafelAnsicht());
+    if (seite === 'tafel') ansicht.replaceChildren(buchTafelAnsicht());
+    else if (seite === 'vorhaben') ansicht.replaceChildren(vorhabenAnsicht());
+    else if (seite === 'projekte') ansicht.replaceChildren(akte ? aktenAnsicht() : tafelAnsicht());
     else if (seite === 'weiteres') ansicht.replaceChildren(weiteresAnsicht());
     else ansicht.replaceChildren(heuteAnsicht());
   }
@@ -349,6 +702,7 @@
     liest = true;
     knopf.disabled = true;
     stand.textContent = 'Wird gelesen …';
+    tafelLaden();
     try {
       bereicheGelesen = (await window.auftraege.lesen()).sections;
       malen();
@@ -370,7 +724,7 @@
       const neu = (await window.auftraege.lesen('pm')).sections.find((bereich) => bereich.id === 'pm');
       if (neu) {
         bereicheGelesen = pm() ? bereicheGelesen.map((bereich) => (bereich.id === 'pm' ? neu : bereich)) : [neu, ...bereicheGelesen];
-        if (!akte) malen();
+        if (!akte && (seite === 'heute' || seite === 'projekte')) malen(); // never redraw over a half-typed form
       }
     } catch (_) { /* next minute */ }
     pmLiest = false;
