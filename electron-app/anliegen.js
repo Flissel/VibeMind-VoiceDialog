@@ -19,13 +19,13 @@ const ITEMS_MAX = 50;
 const REASON_MAX = 140;
 const AGENT_MAX = 64;
 const KINDS = Object.freeze(['freigabe', 'pruefen', 'frage', 'hinweis']);
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const CONTROL = /[\x00-\x1f\x7f-\x9f]+/g;
 
 const plainText = (value, max) => (typeof value === 'string'
   ? value.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim()
   : '');
-const idOf = (value) => (typeof value === 'string' && ID_PATTERN.test(value) ? value : '');
+const idOf = (value) => (typeof value === 'string' && ID_PATTERN.test(value) && !/^[.]+$/.test(value) ? value : '');
 
 /** Where in the app the item points: { pfad }, { bubble_id, node_id? } or null. */
 function stelleOf(raw, appKey, pathAllowed) {
@@ -163,42 +163,68 @@ function initAnliegen(mainWindow, options = {}) {
     _timer = setTimeout(() => { _timer = null; connect(); }, ms);
   };
 
-  function loadList() {
-    let body = '';
-    _listRequest = http.get({ host, port, path: LIST_PATH, timeout: 4000 }, (res) => {
-      if (res.statusCode !== 200) { res.resume(); return; }
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => {
-        try { store.replace(JSON.parse(body)); } catch (_) { store.replace([]); }
-      });
-    });
-    _listRequest.on('timeout', () => _listRequest.destroy());
-    _listRequest.on('error', () => {});
-  }
-
+  // One connection: the stream is opened first, its events wait until the list has arrived;
+  // then the list replaces the store and the waiting events follow in order.
   function connect() {
     if (_closed) return;
+    if (_listRequest) { _listRequest.destroy(); _listRequest = null; }
     let buffer = '';
-    const fail = () => { if (_stream === req) store.replace([]); reconnect(5000); };
+    let queue = [];
+    let ready = false;
+    let over = false;
+    const fail = (why) => {
+      if (over) return;
+      over = true;
+      log.log(`[Anliegen] ${why}`);
+      store.replace([]);
+      reconnect(5000);
+      if (_listRequest === listReq) _listRequest = null;
+      if (listReq) listReq.destroy();
+      req.destroy();
+    };
+    let listReq = null;
+    const loadList = () => {
+      let text = '';
+      listReq = _listRequest = http.get({ host, port, path: LIST_PATH, timeout: 4000 }, (res) => {
+        if (res.statusCode !== 200) { res.resume(); fail('list not available'); return; }
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { text += chunk; });
+        res.on('end', () => {
+          if (over) return;
+          let list;
+          try { list = JSON.parse(text); } catch (_) { fail('list not readable'); return; }
+          store.replace(list);
+          ready = true;
+          for (const event of queue) store.handle(event.kind, event.payload);
+          queue = [];
+        });
+        res.on('error', () => fail('list failed'));
+      });
+      listReq.on('timeout', () => fail('list timed out'));
+      listReq.on('error', () => fail('list failed'));
+    };
     const req = _stream = http.get({ host, port, path: STREAM_PATH, headers: { Accept: 'text/event-stream' } }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
-        fail();
+        fail('stream not available');
         return;
       }
       log.log('[Anliegen] Connected');
       loadList();
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
+        if (over) return;
         const parsed = parseSse(buffer + chunk);
         buffer = parsed.rest;
-        for (const event of parsed.events) store.handle(event.kind, event.payload);
+        for (const event of parsed.events) {
+          if (ready) store.handle(event.kind, event.payload);
+          else queue.push(event);
+        }
       });
-      res.on('end', () => reconnect(2000));
-      res.on('error', () => reconnect(3000));
+      res.on('end', () => { if (!over) { over = true; if (listReq) listReq.destroy(); reconnect(2000); } });
+      res.on('error', () => { if (!over) { over = true; if (listReq) listReq.destroy(); reconnect(3000); } });
     });
-    req.on('error', fail);
+    req.on('error', () => fail('stream failed'));
   }
 
   connect();

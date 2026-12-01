@@ -100,3 +100,59 @@ test('initAnliegen with nothing listening sends an empty list and does not throw
     closeAnliegen();
     assert.deepEqual(sent.at(-1), { type: 'anliegen_stand', anliegen: [] });
 });
+
+test('ids: 128 characters and a leading underscore pass; dots only and 129 characters fail', () => {
+    const ok = (id) => anliegenOf(raw({ id }), { pathAllowed: allow });
+    assert.ok(ok('a'.repeat(128)));
+    assert.ok(ok('_q-1'));
+    assert.equal(ok('a'.repeat(129)), null);
+    assert.equal(ok('..'), null);
+    assert.equal(ok('.'), null);
+    const { s, posted } = store();
+    s.replace([raw()]);
+    s.seen('..');
+    assert.deepEqual(posted, []);
+});
+
+// A local Brain: the stream answers at once, the list only after `afterEvent` was written.
+async function runAgainstBrain(streamEvents, listBody) {
+    const http = require('node:http');
+    const { initAnliegen, closeAnliegen } = require('./anliegen');
+    let stream = null;
+    const server = http.createServer((req, res) => {
+        if (req.url === '/api/anliegen/stream') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            stream = res;
+            for (const e of streamEvents) res.write(`event: ${e.kind}
+data: ${JSON.stringify(e.payload)}
+
+`);
+            // answer the list only after the events have left
+            setTimeout(() => {
+                server.listRes.writeHead(200, { 'Content-Type': 'application/json' });
+                server.listRes.end(JSON.stringify(listBody));
+            }, 150);
+        } else if (req.url.startsWith('/api/anliegen?')) {
+            server.listRes = res;
+        } else { res.writeHead(404); res.end(); }
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const sent = [];
+    const win = { isDestroyed: () => false, webContents: { send: (_c, m) => sent.push(m) } };
+    initAnliegen(win, { host: '127.0.0.1', port: server.address().port, env: {}, logger: { log() {} } });
+    await new Promise((r) => setTimeout(r, 500));
+    closeAnliegen();
+    if (stream) stream.destroy();
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    return sent.at(-1).anliegen.map((i) => i.id);
+}
+
+test('an event that arrives before the list is applied after it', async () => {
+    const ids = await runAgainstBrain([{ kind: 'anliegen.neu', payload: raw({ id: 'q-2' }) }], { anliegen: [raw()] });
+    assert.deepEqual(ids, ['q-1', 'q-2']);
+});
+test('a closing event that arrives before the list is not lost', async () => {
+    const ids = await runAgainstBrain([{ kind: 'anliegen.geschlossen', payload: { id: 'q-1' } }], [raw()]);
+    assert.deepEqual(ids, []);
+});
