@@ -216,7 +216,9 @@ function initAnliegen(mainWindow, options = {}) {
         res.setEncoding('utf8');
         res.on('data', (chunk) => { text += chunk; });
         res.on('end', () => {
-          if (over) return;
+          if (_closed) return;
+          // a list of a connection closed meanwhile does nothing more
+          if (_stream !== req || _listRequest !== listReq || over) return;
           let list;
           try { list = JSON.parse(text); } catch (_) { fail('list not readable'); return; }
           store.replace(list);

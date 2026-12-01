@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bellView, barView, reachableOf, checkedOf, install } = require('./renderer/glocke');
+const { bellView, barView, reachableOf, checkedOf, overlayOpen, install } = require('./renderer/glocke');
 
 const item = (over = {}) => ({ id: 'q-1', space: 'sales', stelle: null, grund: 'Antwort freigeben', art: 'freigabe', erstellt: '2026-01-01T10:00:00Z', ...over });
 const name = (space) => ({ sales: 'Sales', ideas: 'Ideen' }[space] || space);
@@ -131,13 +131,14 @@ function world(current = 'ideas') {
         for (const fn of listeners.bubble.keydown || []) { if (event.stopped) break; fn(event); }
         return event;
     }
-    const doc = { getElementById: (id) => byId.get(id) || null, createElement: element, querySelector: () => null };
+    const shown = new Set();   // selectors of overlays open on the page
+    const doc = { getElementById: (id) => byId.get(id) || null, createElement: element, querySelector: (sel) => (shown.has(sel) ? {} : null) };
     byId.set('minimize-btn', controls.children[0]);
     byId.set('titlebar-space', anchor);
     const glocke = install(win, doc);
     const next = () => timers.filter((t) => t.live).sort((a, b) => a.at - b.at)[0];
     return {
-        glocke, log, byId, win, app, timers, arrive, key, listeners,
+        glocke, log, byId, win, app, timers, arrive, key, listeners, shown,
         pending: (ms) => timers.filter((t) => t.live && t.ms === ms),
         run: (t) => { t.live = false; t.fn(); },
         /** Runs every timer due within `ms` on the stand-in clock, in order. */
@@ -362,4 +363,29 @@ test('Beenden to a space switched off meanwhile: a plain switch, and the bubble 
     w.flush();
     assert.deepEqual(movesAfter(w, at), ['space sales']);
     assert.equal(w.app.currentSpace, 'sales');
+});
+
+test('Esc while the card reader is open belongs to the reader; once it is closed, Esc ends the tour', () => {
+    const w = world('ideas');
+    w.glocke.stand([item()]);
+    w.byId.get('glocke').click();
+    w.flush();
+    w.shown.add('.kv-reader:not([hidden])');
+    const first = w.key('Escape');
+    assert.equal(w.state().aktiv, true);
+    assert.equal(first.stopped, false);
+    assert.equal(first.prevented, false);
+    w.shown.delete('.kv-reader:not([hidden])');
+    const second = w.key('Escape');
+    assert.equal(w.state().aktiv, false);
+    assert.equal(second.stopped, true);
+});
+test('overlays with their own Esc: reader, format panel, exploration dialog', () => {
+    const doc = (sel, byId = {}) => ({ querySelector: (q) => (q === sel ? {} : null), getElementById: (id) => byId[id] || null });
+    assert.equal(overlayOpen(doc('.kv-reader:not([hidden])')), true);
+    assert.equal(overlayOpen(doc('#exploration-dialog:not(.hidden)')), true);
+    assert.equal(overlayOpen(doc(null, { 'format-card': { style: { display: 'flex' } } })), true);
+    assert.equal(overlayOpen(doc(null, { 'format-card': { style: { display: 'none' } } })), false);
+    assert.equal(overlayOpen(doc(null)), false);
+    assert.equal(overlayOpen(null), false);
 });

@@ -206,3 +206,35 @@ test('a Brain without the routes: one send, one outage line, quiet retries; noth
         await new Promise((r) => server.close(r));
     }
 });
+
+test('a list body that ends after closeAnliegen() replaces and sends nothing', async () => {
+    const http = require('node:http');
+    const { EventEmitter } = require('node:events');
+    const { initAnliegen, closeAnliegen } = require('./anliegen');
+    const realGet = http.get;
+    let listAnswer = null;
+    const response = (statusCode) => Object.assign(new EventEmitter(), { statusCode, setEncoding() {}, resume() {} });
+    // a stand-in network: the stream answers at once, the list waits for the test
+    http.get = (options, onResponse) => {
+        const req = Object.assign(new EventEmitter(), { destroy() {} });
+        if (options.path === '/api/anliegen/stream') setImmediate(() => onResponse(response(200)));
+        else listAnswer = onResponse;
+        return req;
+    };
+    const sent = [];
+    const win = { isDestroyed: () => false, webContents: { send: (_c, m) => sent.push(m) } };
+    try {
+        initAnliegen(win, { host: '127.0.0.1', port: 1, env: {}, logger: { log() {} } });
+        for (let i = 0; i < 50 && !listAnswer; i++) await new Promise((r) => setImmediate(r));
+        assert.ok(listAnswer, 'the list was asked for');
+        closeAnliegen();
+        const res = response(200);
+        listAnswer(res);
+        res.emit('data', JSON.stringify([raw()]));
+        res.emit('end');
+        assert.deepEqual(sent, []);
+    } finally {
+        http.get = realGet;
+        closeAnliegen();
+    }
+});

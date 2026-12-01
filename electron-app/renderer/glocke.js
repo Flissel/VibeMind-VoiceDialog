@@ -61,6 +61,21 @@
             && spaces[item.space] && !spaces[item.space].hidden);
     }
 
+    /**
+     * An overlay that handles Esc itself is open, recognised by the condition of its own handler:
+     * the card reader (card-view.js), the format panel (format-renderer.js), the exploration dialog
+     * (exploration_dialog.js). Not the game console (multiverse.js): it is open by default, and its
+     * Esc only clears its own text field, where the tour's Esc does nothing anyway.
+     */
+    function overlayOpen(doc) {
+        if (!doc) return false;
+        const find = (sel) => (typeof doc.querySelector === 'function' ? doc.querySelector(sel) : null);
+        if (find('.kv-reader:not([hidden])')) return true;
+        const format = typeof doc.getElementById === 'function' ? doc.getElementById('format-card') : null;
+        if (format && format.style && format.style.display === 'flex') return true;
+        return !!find('#exploration-dialog:not(.hidden)');
+    }
+
     function install(win, doc) {
         const Tour = win.VibeTour || (typeof require === 'function' ? require('./tour') : null);
         if (!Tour) return null;
@@ -286,6 +301,7 @@
                 const t = event.target;
                 const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
                 if (tag === 'input' || tag === 'textarea' || (t && t.isContentEditable)) return;
+                if (overlayOpen(doc)) return;   // Esc closes that overlay first, not the tour
                 if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
                 if (typeof event.preventDefault === 'function') event.preventDefault();
                 end();
@@ -307,5 +323,5 @@
         return { stand, tour };
     }
 
-    return { bellView, barView, checkedOf, reachableOf, install, NEW_MS };
+    return { bellView, barView, checkedOf, reachableOf, overlayOpen, install, NEW_MS };
 });
