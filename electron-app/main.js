@@ -83,6 +83,7 @@ const OpenFangManager = require('./openfang-manager');
 const { initRealtimeSubscriptions, destroyRealtimeSubscriptions } = require('./supabase-realtime');
 const { initBrainEventBridge } = require('./brain-event-bridge');
 const { initTaskNavigation, closeTaskNavigation } = require('./task-navigation');
+const { initAnliegen, closeAnliegen } = require('./anliegen');
 const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin, logPreview, incomingPreview } = require('./chat-input');
 const { remoteControlOpen, showBanner, nativeQuestion, askNatively, TEXT: REMOTE_TEXT } = require('./fernsteuerung');
 // How long a chat field waits for its answer. Longer than the limit of the Brain bridge in Python
@@ -3161,6 +3162,10 @@ app.whenReady().then(async () => {
     await startupPolicy.runExternalStartup('External spaces', async () => {
         externalSpaces = new ExternalSpaceManager(mainWindow);
     });
+    await startupPolicy.runExternalStartup('Anliegen', async () => {
+        // Open items for the user (bell and tour); the list is read from the Brain, checked against the pages of the external spaces
+        initAnliegen(mainWindow, { ipcMain, externalSpaces: () => externalSpaces });
+    });
     await startupPolicy.runExternalStartup('Flowzen manager', async () => {
         flowzenManager = new FlowzenManager(mainWindow, sendToPython);
     });
@@ -3350,6 +3355,7 @@ app.on('will-quit', () => {
     if (lauraEmbedHost) lauraEmbedHost.dispose();
     destroyRealtimeSubscriptions(realtimeChannels);
     closeTaskNavigation();
+    closeAnliegen();
 
     globalShortcut.unregisterAll();
 });

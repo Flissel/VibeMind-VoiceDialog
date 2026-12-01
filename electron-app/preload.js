@@ -439,6 +439,9 @@ contextBridge.exposeInMainWorld('vibemind', {
     showExternalSpace: (id) => ipcRenderer.send('show-external-space', id),
     hideExternalSpaces: () => ipcRenderer.send('hide-external-spaces'),
     externalSpacePath: (id, path) => ipcRenderer.send('external-space-path', id, path),
+    // Open items for the user: the current list (later changes come as `anliegen_stand` via onPythonMessage)
+    anliegenStand: () => ipcRenderer.invoke('anliegen:stand'),
+    anliegenGesehen: (id) => ipcRenderer.send('anliegen:gesehen', String(id)),
     externalSpaceBack: (id) => ipcRenderer.send('external-space-back', id),
     externalSpaceHome: (id) => ipcRenderer.send('external-space-home', id),
     // { space, verlassen, zurueck } of the embedded page on screen (space null: none on screen)
