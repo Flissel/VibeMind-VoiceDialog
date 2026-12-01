@@ -547,6 +547,88 @@ test('eine Dokument-Karte heisst nach ihrer Art und sagt, aus wie vielen Karten 
     assert.equal(cv.cardShort({ ...doc, metadata: { art: 'zusammenfassung' } }).quelle, null);
 });
 
+// Seit eine Bubble ein White Paper je Wurzel haben kann: "White Paper 2 von 3: <Titel der Wurzel>".
+test('White Paper je Wurzel: Marke "2 von 3", Titel ohne Praefix, die Wurzel steht in den Quellen vorn', () => {
+    const papier = { id: 'karte-9', title: 'White Paper 2 von 3: Bühnenplan', node_type: 'dokument',
+        content: '## Kern\n\nDer Bühnenplan trägt das Stadtfest.',
+        metadata: { art: 'white_paper', quellen: ['karte-2', 'karte-3', 'karte-4'] } };
+    const kurz = cv.cardShort(papier);
+    assert.equal(kurz.titel, 'Bühnenplan', 'die Art steht an der Karte, der Titel sagt die Wurzel');
+    assert.equal(kurz.art, 'White Paper');
+    assert.equal(kurz.nummer, '2 von 3');
+    assert.equal(kurz.quelle, 'aus 3 Karten');
+
+    // ein einzelnes White Paper, eine andere Art mit demselben Titel, eine unmoegliche Zahl: wie bisher
+    const einzeln = cv.cardShort({ ...papier, title: 'White Paper: Stadtfest' });
+    assert.equal(einzeln.titel, 'White Paper: Stadtfest');
+    assert.equal('nummer' in einzeln, false);
+    const notiz = cv.cardShort({ id: 'karte-8', title: 'White Paper 2 von 3: Bühnenplan', content: 'Nur eine Notiz', metadata: {} });
+    assert.equal(notiz.titel, 'White Paper 2 von 3: Bühnenplan', 'ohne die Art ginge "White Paper" verloren');
+    assert.equal('nummer' in notiz, false);
+    assert.equal('nummer' in cv.cardShort({ ...papier, title: 'White Paper 4 von 3: Bühnenplan' }), false);
+    assert.equal(cv.cardTitle(papier), 'White Paper 2 von 3: Bühnenplan', 'Suche, Reihenfolge und Spruenge sehen den ganzen Titel');
+
+    const titles = new Map([['karte-2', 'Bühnenplan'], ['karte-3', 'Zeltlager'], ['karte-4', 'Stadtfest'], ['karte-9', cv.cardTitle(papier)]]);
+    const gelesen = cv.cardRead(papier, [], titles);
+    assert.equal(gelesen.titel, 'Bühnenplan');
+    assert.equal(gelesen.nummer, '2 von 3');
+    assert.deepEqual(gelesen.quellen, [{ id: 'karte-2', titel: 'Bühnenplan', wurzel: true },
+        { id: 'karte-3', titel: 'Zeltlager' }, { id: 'karte-4', titel: 'Stadtfest' }]);
+    for (const text of lesbareTexte(gelesen)) assert.doesNotMatch(text, FELDNAMEN, text);
+    // die Wurzel ist keine bekannte Karte (mehr): keine andere wird zur Wurzel
+    assert.deepEqual(cv.cardRead({ ...papier, metadata: { art: 'white_paper', quellen: ['weg', 'karte-3'] } }, [], titles).quellen,
+        [{ id: 'karte-3', titel: 'Zeltlager' }]);
+    // eine Zusammenfassung hat keine Wurzel: ihre erste Quelle ist eine Karte wie jede andere
+    const zusammen = { id: 'karte-7', title: 'Zusammenfassung Stadtfest', node_type: 'dokument', content: 'Kurz gesagt: alles gut.',
+        metadata: { art: 'zusammenfassung', quellen: ['karte-2', 'karte-3'] } };
+    assert.deepEqual(cv.cardRead(zusammen, [], titles).quellen, [{ id: 'karte-2', titel: 'Bühnenplan' }, { id: 'karte-3', titel: 'Zeltlager' }]);
+    assert.equal('nummer' in cv.cardRead(zusammen, [], titles), false);
+
+    // im Raster und in der Leseansicht
+    const made = [];
+    const fake = (tag) => {
+        const node = { tag, children: [], className: '', textContent: '', value: '', title: '', hidden: false, disabled: false, dataset: {},
+            style: { setProperty() {} }, classList: { add() {} },
+            append(...c) { node.children.push(...c); }, prepend(...c) { node.children.unshift(...c); }, replaceChildren(...c) { node.children = c; },
+            setAttribute() {}, addEventListener() {}, remove() {}, focus() {}, querySelector: () => null, querySelectorAll: () => [] };
+        made.push(node);
+        return node;
+    };
+    const doc = { createElement: fake, addEventListener() {}, removeEventListener() {}, defaultView: null };
+    const board = cv.board(doc, {});
+    const karte = (id, title) => ({ id, title, content: 'Text zu ' + title, metadata: {} });
+    board.update([papier, karte('karte-2', 'Bühnenplan'), karte('karte-3', 'Zeltlager'), karte('karte-4', 'Stadtfest')], []);
+    const grid = made.find((n) => n.className === 'kv-grid');
+    const card = grid.children.find((c) => c.dataset.cardId === 'karte-9');
+    const top = card.children.find((c) => c.className === 'kv-top');
+    assert.deepEqual(top.children.map((c) => [c.className, c.textContent]), [['kv-art', 'White Paper'], ['kv-nummer', '2 von 3']]);
+    assert.equal(card.children.find((c) => c.className === 'kv-title').textContent, 'Bühnenplan');
+    const andere = grid.children.filter((c) => c.dataset.cardId !== 'karte-9');
+    assert.equal(made.filter((n) => n.className === 'kv-nummer').length, 1, 'nur das White Paper traegt die Marke');
+    assert.ok(andere.every((c) => c.children.find((p) => p.className === 'kv-top').children.length === 1));
+    board.setQuery('white paper 2');
+    assert.equal(board.state.shown, 1, 'die Suche findet es weiter nach seinem ganzen Titel');
+    board.setQuery('');
+
+    assert.equal(board.open('karte-9'), true);
+    const reader = made.find((n) => n.className === 'kv-reader');
+    const panel = reader.children[0];
+    const head = panel.children.find((c) => c.className === 'kv-read-head');
+    const titleBox = head.children.find((c) => c.className === 'kv-read-titles');
+    assert.equal(titleBox.children.find((c) => c.className === 'kv-read-meta').textContent, 'White Paper · aus 3 Karten');
+    assert.equal(titleBox.children.find((c) => c.className === 'kv-read-title').textContent, 'Bühnenplan');
+    assert.equal(head.children.find((c) => c.className === 'kv-nummer').textContent, '2 von 3');
+    const quellen = made.find((n) => n.className === 'kv-section kv-links kv-quellen');
+    assert.equal(quellen.children[0].textContent, 'Geschrieben aus diesen Karten (3)');
+    const knoepfe = quellen.children[1].children;
+    assert.equal(knoepfe[0].className, 'kv-link-btn kv-quelle-wurzel');
+    assert.deepEqual(knoepfe[0].children.map((c) => c.textContent), ['Wurzel', 'Bühnenplan']);
+    assert.deepEqual(knoepfe.slice(1).map((b) => [b.className, b.textContent]), [['kv-link-btn', 'Zeltlager'], ['kv-link-btn', 'Stadtfest']]);
+
+    const css = fs.readFileSync(path.join(__dirname, 'renderer', 'styles', 'card-view.css'), 'utf8');
+    assert.match(css, /\.kv-nummer \{[^}]*margin-right: auto;/);
+});
+
 // Gruppieren nach Thema legt Ueberschrift-Karten an (metadata.gruppen_kopf), je eine ueber ihrer Spalte.
 test('Gruppieren: die Ueberschrift-Karte steht als Kopf ueber den Karten ihrer Spalte, nicht als Karte', () => {
     const karte = (id, title, x, y, kopf = false) => ({ id, title, content: kopf ? '' : 'Text ' + title, node_type: 'note',
