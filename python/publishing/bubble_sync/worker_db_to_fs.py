@@ -41,6 +41,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -206,9 +207,16 @@ def _fehler_kurz(exc: BaseException) -> str:
     return name
 
 
+# Form einer echten Kurzkennung: ``darstellung.kurzkennung`` einer UUID (Kleinbuchstaben, ohne
+# Bindestriche) - genau KURZ_LAENGE Hex-Zeichen. Eine Marke anderer Form (``Notiz ~Tom``) kann ein
+# Stueck eines frei gewaehlten Namens sein und kommt deshalb nicht ins Protokoll.
+_KURZ_FORM = re.compile(r"[0-9a-f]{%d}" % dar.KURZ_LAENGE)
+
+
 def _pfad_kurz(pfad: str) -> str:
     """Pfad unter ``knowledge/Projects`` ohne Titel: je Teil nur die Kurzkennung aus dem Namen
-    (``Ordner ~abcd1234/Datei ~ef567890``), ``_overview.md`` bleibt, sonst ``ohne Kennung``."""
+    (``Ordner ~abcd1234/Datei ~ef567890``), ``_overview.md`` bleibt, sonst ``ohne Kennung`` - auch
+    bei einer Marke, die nicht die Form einer Kurzkennung hat."""
     rest = pfad[len(PROJEKTE) + 1:] if pfad.startswith(PROJEKTE + "/") else pfad
     teile = rest.split("/")
     aus: list[str] = []
@@ -218,7 +226,8 @@ def _pfad_kurz(pfad: str) -> str:
             continue
         art = "Datei" if i == len(teile) - 1 and teil.endswith(".md") else "Ordner"
         marke = dar.kennung_aus_name(teil)
-        aus.append(f"{art} ~{marke}" if marke else f"{art} ohne Kennung")
+        echt = marke is not None and _KURZ_FORM.fullmatch(marke)
+        aus.append(f"{art} ~{marke}" if echt else f"{art} ohne Kennung")
     return "/".join(aus)
 
 

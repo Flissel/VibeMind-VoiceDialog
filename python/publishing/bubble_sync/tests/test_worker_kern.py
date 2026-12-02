@@ -402,6 +402,18 @@ def test_pfad_kurz_ohne_titel():
         "Ordner ohne Kennung/Datei ohne Kennung"
 
 
+def test_pfad_kurz_zeigt_nur_marken_in_kennungsform():
+    """``kennung_aus_name`` findet auch ``~Tom`` - das kann ein Stueck eines frei gewaehlten Namens
+    sein. Ins Protokoll kommt eine Marke nur in der Form einer echten Kurzkennung."""
+    echt = d.kurzkennung(str(uuid.uuid4()))
+    assert d.kennung_aus_name("Notiz ~Tom.md") == "Tom"              # Zuordnung bleibt wie sie ist
+    assert wa._pfad_kurz(f"{PROJ}/VibeMind - Lesenacht ~{echt}/Notiz ~Tom.md") == \
+        f"Ordner ~{echt}/Datei ohne Kennung"
+    assert wa._pfad_kurz(f"{PROJ}/VibeMind - Lesenacht ~zzzzqqqq/Liste ~{echt}.md") == \
+        f"Ordner ohne Kennung/Datei ~{echt}"
+    assert wa._pfad_kurz(f"{PROJ}/VibeMind - Lesenacht ~{echt[:5]}") == "Ordner ohne Kennung"
+
+
 def test_boeser_titel_bleibt_unter_projects(welt):
     welt.db.karten[K_BUEHNE]["title"] = "../../config/security.json"
     welt.db.bubbles[B_FEST]["title"] = "..\\..\\server-key"
