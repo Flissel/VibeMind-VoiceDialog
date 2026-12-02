@@ -201,6 +201,13 @@ def _sicher(pfad: str) -> bool:
         return False
 
 
+def _ganzer_kern(exc: Exception) -> bool:
+    """Haengt der Fehler am ganzen Kern (Netz, Schluessel) statt an einer Datei? Dann nicht als
+    "Ordner ohne Kennung" weitermachen, sondern abbrechen - die Outbox-Zeilen bleiben offen."""
+    return isinstance(exc, rk.KernNichtErreichbar) or (
+        isinstance(exc, rk.KernAntwortFehler) and exc.status in (401, 403))
+
+
 def _bubble_daten(bubble_id: str, container: str | None) -> tuple[dict, list, list] | None:
     """(bubble, karten, kanten) aus der DB (psql wie die Outbox), ``None``, wenn die Bubble fehlt.
 
@@ -248,13 +255,23 @@ class _Ordnerkarte:
         return name in self.namen()
 
     def idea_id(self, name: str) -> str | None:
+        """Kennung aus ``_overview.md``; ``None``, wenn keine lesbar ist. Ein Lesefehler gilt nur
+        fuer diesen Ordner: er wird gemeldet (ohne Titel) und der Ordner zaehlt als ohne Kennung."""
         if name not in self._idee:
             pfad = f"{PROJEKTE}/{name}/{UEBERSICHT}"
             if not _sicher(pfad):                       # z. B. ".." im Namen: nie anfassen
                 self._idee[name] = None
                 return None
-            gelesen = self.kern.lesen(pfad)
-            fm = dar.frontmatter_lesen(gelesen[0]) if gelesen else None
+            try:
+                gelesen = self.kern.lesen(pfad)
+                fm = dar.frontmatter_lesen(gelesen[0]) if gelesen else None
+            except (rk.KernFehler, ValueError) as exc:
+                if _ganzer_kern(exc):
+                    raise
+                marke = dar.kennung_aus_name(name)
+                wer = f"Ordner ~{marke}" if marke else "Ordner ohne lesbare Kennung"
+                _log(f"{wer}: {UEBERSICHT} nicht lesbar ({type(exc).__name__}) - zaehlt als ohne Kennung")
+                fm = None
             wert = fm.get("idea_id") if fm else None
             self._idee[name] = wert if isinstance(wert, str) and wert else None
         return self._idee[name]
@@ -374,6 +391,14 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
         if not trocken:
             karte.umbenannt(ist_name, soll_name)
             ist_name = soll_name
+    elif karte.belegt(soll_name):
+        # Den Soll-Ordner gibt es, er ist ihr aber nicht ueber die Kennung zuzuordnen (kaputte oder
+        # fehlende _overview.md, fremde Kennung): nichts hineinschreiben, sonst ginge Nutzertext
+        # verloren (ohne etag wird ueberschrieben).
+        _log(f"uebersprungen Bubble ~{dar.kurzkennung(bubble_id)}: ein Ordner mit ihrem Namen ist "
+             f"schon da, aber ohne lesbare Kennung dieser Bubble - bleibt unberuehrt")
+        zahlen["uebersprungen"] += 1
+        return zahlen
     else:
         ist_name = None
     for name in vorhanden:

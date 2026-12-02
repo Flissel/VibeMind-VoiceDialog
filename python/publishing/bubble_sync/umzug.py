@@ -10,7 +10,8 @@ Frontmatter ihrer ``_overview.md`` den lebenden Bubbles (public.ideas, ueber psq
   ``karten_datei()`` (Zuordnung ueber ``canvas_node_id``), danach einmal neu darstellen - das ist
   derselbe Abgleich wie bei Worker A (``worker_db_to_fs._bubble_im_kern``).
 - Waise (Kennung, aber keine lebende Bubble): ganzer Ordner in den Rowboat-Papierkorb.
-- Ordner ohne ``idea_id``, Ordner ``VibeMind - TODO ...`` und alle anderen Ordner unter Projects:
+- Ordner ohne ``idea_id`` oder mit unlesbarer Kennung (kaputte Datei, Lesefehler des Kerns, Wert
+  ohne Kennungsform), Ordner ``VibeMind - TODO ...`` und alle anderen Ordner unter Projects:
   nie anfassen. Mehrere Ordner derselben Bubble: nur einer wird umgezogen, die anderen bleiben.
 
 Sicherungen: Trockenlauf ist Standard; ``--ausfuehren`` tut nur mit ``VIBEMIND_UMZUG_JA=1``
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -34,6 +36,8 @@ from . import worker_db_to_fs as wa
 
 GRENZE_PAPIERKORB = 30
 BESTAETIGUNG_ENV = "VIBEMIND_UMZUG_JA"
+# Form einer Bubble-Kennung (UUID); nur damit darf ein Ordner als Waise in den Papierkorb.
+_KENNUNG = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 UMBENENNEN, NEU, PAPIERKORB, UNBERUEHRT = "umbenennen", "neu darstellen", "Papierkorb", "unberuehrt"
 
@@ -67,8 +71,14 @@ def planen(kern: rk.RowboatKern, lebende: dict[str, dict]) -> list[Schritt]:
         if not wa._sicher(f"{wa.PROJEKTE}/{name}/{wa.UEBERSICHT}"):
             plan.append(Schritt(name, UNBERUEHRT, "Name nicht sicher ansprechbar (z. B. '..')"))
             continue
-        gelesen = kern.lesen(f"{wa.PROJEKTE}/{name}/{wa.UEBERSICHT}")
-        fm = dar.frontmatter_lesen(gelesen[0]) if gelesen else None
+        try:
+            gelesen = kern.lesen(f"{wa.PROJEKTE}/{name}/{wa.UEBERSICHT}")
+            fm = dar.frontmatter_lesen(gelesen[0]) if gelesen else None
+        except (rk.KernFehler, ValueError) as exc:      # nur dieser Ordner, der Umzug laeuft weiter
+            if wa._ganzer_kern(exc):                     # Netz/Schluessel: ganzer Plan bricht ab
+                raise
+            plan.append(Schritt(name, UNBERUEHRT, f"Kennung nicht lesbar ({type(exc).__name__})"))
+            continue
         idee = fm.get("idea_id") if fm else None
         if not isinstance(idee, str) or not idee:
             grund = "ohne _overview.md" if gelesen is None else "ohne idea_id"
@@ -79,6 +89,10 @@ def planen(kern: rk.RowboatKern, lebende: dict[str, dict]) -> list[Schritt]:
                 plan.append(Schritt(name, NEU, "lebende Bubble, Name passt", idee))
             else:
                 plan.append(Schritt(name, UMBENENNEN, "lebende Bubble", idee, soll))
+        elif not _KENNUNG.fullmatch(idee):
+            # Keine Kennungsform (z. B. ungueltige Escape-Folge, woertlich gelesen): das ist kein
+            # Beleg fuer eine Waise - nie in den Papierkorb.
+            plan.append(Schritt(name, UNBERUEHRT, "Kennung nicht lesbar (keine Kennungsform)"))
         else:
             plan.append(Schritt(name, PAPIERKORB,
                                 f"Waise: Bubble ~{dar.kurzkennung(idee)} nicht in der DB", idee))

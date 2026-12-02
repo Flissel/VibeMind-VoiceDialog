@@ -338,6 +338,48 @@ def test_frontmatter_lesen_versteht_fremde_schreibweisen():
     assert d.frontmatter_lesen("kein Frontmatter") is None
 
 
+# Ungueltige Escape-Folgen in doppelt gequoteten Texten (fremde oder kaputte Datei im Kern): wie
+# ``_lesen`` - der Rueckstrich faellt weg, der Rest bleibt woertlich stehen, kein Fehler.
+@pytest.mark.parametrize("roh, erwartet", [
+    ("\\UFFFFFFFF", "UFFFFFFFF"),          # weit ueber 0x10FFFF (chr() wirft hier OverflowError)
+    ("\\U00110000", "U00110000"),          # knapp ueber 0x10FFFF
+    ("\\uD800", "uD800"),                  # Surrogat
+    ("\\udfff", "udfff"),                  # Surrogat, Kleinbuchstaben
+    ("\\x4", "x4"),                        # nur eine Ziffer, dann Textende
+    ("\\u12", "u12"),                      # zu kurz
+    ("\\U0001F60", "U0001F60"),            # zu kurz
+    ("\\xg1", "xg1"),                      # keine Hex-Ziffer
+    ("\\u12zz", "u12zz"),                  # Hex-Ziffern nicht vollstaendig
+])
+def test_yaml_ungueltige_escapes_bleiben_woertlich(roh, erwartet):
+    for text in (f'"{roh}"', f'"{roh}', f'"vor {roh} nach"'):
+        wert, _ = d._yaml_doppelt(text, 0)
+        assert wert.replace("vor ", "").replace(" nach", "") == erwartet
+    fm = d.frontmatter_lesen(f'---\ntitle: "Lesenacht {roh}"\nliste: ["{roh}", "b"]\n---\nText')
+    assert fm == {"title": f"Lesenacht {erwartet}", "liste": [erwartet, "b"]}
+
+
+@pytest.mark.parametrize("roh, erwartet", [
+    ("\\u00e4", "ä"), ("\\u00C4", "Ä"), ("\\U0001F600", "\U0001F600"), ("\\x41", "A"),
+    ("\\U0010FFFF", "\U0010FFFF"), ("\\uFFFD", "�"), ("\\n\\t", "\n\t"),
+])
+def test_yaml_gueltige_escapes_werden_dekodiert(roh, erwartet):
+    assert d._yaml_doppelt(f'"{roh}"', 0) == (erwartet, len(roh) + 2)
+    assert d.frontmatter_lesen(f'---\ntitle: "{roh}"\n---\n')["title"] == erwartet
+
+
+def test_frontmatter_lesen_kaputte_datei_gibt_none(monkeypatch):
+    kaputt = '---\nidea_id: "\\UFFFFFFFF"\ntitle: Lesenacht\n---\nText'
+    assert d.frontmatter_lesen(kaputt) == {"idea_id": "UFFFFFFFF", "title": "Lesenacht"}
+
+    # Was beim Parsen sonst noch werfen koennte, endet ebenfalls in None statt im Abbruch.
+    def wirft(*a, **k):
+        raise ValueError("kaputt")
+
+    monkeypatch.setattr(d, "_yaml_skalar", wirft)
+    assert d.frontmatter_lesen('---\ntitle: "Lesenacht"\n---\nText') is None
+
+
 # ── Verbindungen und White Paper ─────────────────────────────────────────────
 
 def test_verbindungen_in_frontmatter_und_als_links():

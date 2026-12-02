@@ -17,7 +17,7 @@ from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
 from publishing.bubble_sync import umzug  # noqa: E402
 from publishing.bubble_sync import worker_db_to_fs as wa  # noqa: E402
 from publishing.bubble_sync.render_md import render_canvas_note, render_overview  # noqa: E402
-from _kern_attrappe import KernAttrappe  # noqa: E402
+from _kern_attrappe import KernAttrappe, lesefehler_bei  # noqa: E402
 
 PROJ = "knowledge/Projects"
 
@@ -142,6 +142,40 @@ def test_doppel_und_belegtes_ziel_bleiben_unberuehrt(welt, monkeypatch):
     assert plan[soll].aktion == umzug.NEU
     assert plan["VibeMind - Lesenacht"].aktion == umzug.UNBERUEHRT
     assert "Doppel" in plan["VibeMind - Lesenacht"].grund
+
+
+@pytest.mark.parametrize("art", ["escape", "escape_kurz", "lesefehler"])
+def test_kaputter_ordner_wird_nie_angefasst(welt, monkeypatch, art):
+    """Ein Ordner, dessen Kennung nicht lesbar ist: kein Abbruch des Umzugs, kein Papierkorb, kein
+    Umbenennen - die anderen Ordner ziehen trotzdem um."""
+    kaputt = "VibeMind - Lesenacht Herbst"
+    idee = {"escape": "\\UFFFFFFFF", "escape_kurz": "\\x4"}.get(art, "\\U00110000")
+    welt.attrappe.lege(f"{PROJ}/{kaputt}/_overview.md", f'---\nidea_id: "{idee}"\n---\n# Herbst\n')
+    welt.attrappe.lege(f"{PROJ}/{kaputt}/Notiz.md", "meine Notiz\n")
+    if art == "lesefehler":
+        lesefehler_bei(welt.attrappe, f"{PROJ}/{kaputt}")
+    vorher = {p: welt.attrappe.dateien[p] for p in welt.attrappe.unter(f"{PROJ}/{kaputt}")}
+    monkeypatch.setenv(umzug.BESTAETIGUNG_ENV, "1")
+
+    assert welt.lauf("--ausfuehren") == 0
+    assert _zeile(welt, kaputt).startswith("unberuehrt")
+    assert "Kennung nicht lesbar" in _zeile(welt, kaputt)
+    assert {p: welt.attrappe.dateien[p] for p in welt.attrappe.unter(f"{PROJ}/{kaputt}")} == vorher
+    pfade = [b.get("path") or b.get("from") for _, b in welt.attrappe.schreibende()]
+    ziele = [b.get("to") for _, b in welt.attrappe.schreibende() if b.get("to")]
+    assert not any(kaputt in p for p in pfade + ziele)
+    # die anderen laufen: Lesenacht umgezogen, Waise im Papierkorb
+    assert [a for a, _ in welt.attrappe.papierkorb] == [f"{PROJ}/VibeMind - Zeltlager"]
+    soll = f"{PROJ}/{d.ordner_name({'id': B_FEST, 'title': 'Lesenacht'})}"
+    assert f"{soll}/_overview.md" in welt.attrappe.dateien
+
+
+def test_netzfehler_beim_planen_bricht_ganz_ab(welt, monkeypatch):
+    lesefehler_bei(welt.attrappe, f"{PROJ}/VibeMind - Zeltlager", netz=True)
+    monkeypatch.setenv(umzug.BESTAETIGUNG_ENV, "1")
+    with pytest.raises(rk.KernNichtErreichbar):
+        welt.lauf("--ausfuehren")
+    assert welt.attrappe.schreibende() == []
 
 
 def test_keine_lebenden_bubbles_bricht_ab(welt):

@@ -24,6 +24,7 @@ class KernAttrappe:
         self.aufrufe: list[tuple[str, dict]] = []
         self.uhr = 1000
         self.vor_schreiben = None                          # Haken: f(pfad) vor jedem writeFile
+        self.vor_lesen = None                              # Haken: f(pfad) vor jedem readFile
 
     # ── Helfer fuer Tests ────────────────────────────────────────────────────
     def _tick(self) -> int:
@@ -100,6 +101,8 @@ class KernAttrappe:
 
     def _ws_readFile(self, b: dict) -> dict:
         p = b["path"]
+        if self.vor_lesen:
+            self.vor_lesen(p)
         if p not in self.dateien:
             raise _Fehler(f"ENOENT: no such file or directory, lstat '/arbeit/{p}'")
         text, mtime = self.dateien[p]
@@ -159,3 +162,14 @@ class KernAttrappe:
 
 class _Fehler(Exception):
     pass
+
+
+def lesefehler_bei(attrappe: KernAttrappe, ordner: str, netz: bool = False) -> None:
+    """Lesefehler des Kerns (500 ``internal``, kein ENOENT) fuer jede Datei unter ``ordner``;
+    mit ``netz`` statt dessen ein Abbruch der Leitung (der Client meldet: nicht erreichbar)."""
+    def haken(pfad: str) -> None:
+        if pfad.startswith(ordner + "/"):
+            if netz:
+                raise TimeoutError()
+            raise _Fehler("EIO: i/o error, read")
+    attrappe.vor_lesen = haken

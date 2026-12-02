@@ -21,7 +21,7 @@ from publishing.bubble_sync import darstellung as d  # noqa: E402
 from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
 from publishing.bubble_sync import worker_db_to_fs as wa  # noqa: E402
 from publishing.bubble_sync.render_md import USER_FENCE, render_canvas_note, render_overview  # noqa: E402
-from _kern_attrappe import KernAttrappe  # noqa: E402
+from _kern_attrappe import KernAttrappe, lesefehler_bei  # noqa: E402
 
 PROJ = "knowledge/Projects"
 
@@ -246,6 +246,89 @@ def test_alter_ordner_ohne_kennung_wird_gefunden_und_umbenannt(welt):
     assert "Aufbau um acht." in welt.attrappe.text(datei(welt, K_BUEHNE))
     assert len(welt.attrappe.unter(o)) == 4
     assert f"{PROJ}/VibeMind - TODO Lesenacht/_overview.md" in welt.attrappe.dateien   # nie angefasst
+
+
+KAPUTT_UEBERSICHT = '---\nidea_id: "\\UFFFFFFFF"\ntitle: "Lesenacht \\uD800"\n---\n# Herbst\n'
+KAPUTT_NOTIZ = '---\ncanvas_node_id: "\\U00110000"\n---\nmeine Notiz\n'
+
+
+def _kaputter_ordner(welt, name: str, art: str) -> dict:
+    """Ein Ordner, dessen Kennung nicht lesbar ist: ungueltige Escape-Folgen oder Lesefehler des
+    Kerns. Gibt den Stand seiner Dateien zurueck (zum Vergleich: unberuehrt?)."""
+    welt.attrappe.lege(f"{name}/_overview.md", KAPUTT_UEBERSICHT)
+    welt.attrappe.lege(f"{name}/Notiz.md", KAPUTT_NOTIZ)
+    if art == "lesefehler":
+        lesefehler_bei(welt.attrappe, name)
+    return {p: welt.attrappe.dateien[p] for p in welt.attrappe.unter(name)}
+
+
+def _zweite_bubble(welt):
+    welt.db.bubbles[B_ZELT] = {"id": B_ZELT, "title": "Lesenacht Winter", "status": "", "tags": [],
+                               "description": "", "metadata": {}}
+    welt.db.karten[K_ZELT] = {"id": K_ZELT, "title": "Zeltplan", "linked_idea_id": B_ZELT,
+                              "node_type": "note", "content": "Zeltlager", "content_json": None}
+
+
+def _beruehrt(welt, ordner_pfad: str) -> list:
+    return [b for _, b in welt.attrappe.schreibende()
+            if any(str(b.get(f, "")).startswith(ordner_pfad + "/") or b.get(f) == ordner_pfad
+                   for f in ("path", "from", "to"))]
+
+
+@pytest.mark.parametrize("art", ["escape", "lesefehler"])
+def test_kaputter_ordner_haelt_die_anderen_nicht_auf(welt, capsys, art):
+    """Drei Ordner, einer kaputt (alter Name ohne Kennung - wird fuer jede Bubble gelesen): die
+    beiden guten werden abgeglichen, der kaputte bleibt unberuehrt und zaehlt als ohne Kennung."""
+    _zweite_bubble(welt)
+    lauf(welt, B_FEST, B_ZELT)
+    kaputt = f"{PROJ}/VibeMind - Lesenacht Herbst"
+    vorher = _kaputter_ordner(welt, kaputt, art)
+    welt.db.karten[K_BUEHNE]["content"] = "Aufbau um neun."
+    welt.db.karten[K_ZELT]["content"] = "Zeltlager, ergaenzt"
+    welt.attrappe.aufrufe.clear()
+    capsys.readouterr()
+
+    erledigt = wa._bubbles_in_kern({B_FEST: ["zeile-fest"], B_ZELT: ["zeile-zelt"]}, "behaelter", "test")
+
+    assert erledigt == ["zeile-fest", "zeile-zelt"]
+    assert "Aufbau um neun." in welt.attrappe.text(datei(welt, K_BUEHNE))
+    assert "Zeltlager, ergaenzt" in welt.attrappe.text(datei(welt, K_ZELT))
+    assert {p: welt.attrappe.dateien[p] for p in welt.attrappe.unter(kaputt)} == vorher
+    assert _beruehrt(welt, kaputt) == [] and welt.attrappe.papierkorb == []
+    out = capsys.readouterr().out
+    assert "FEHLER" not in out
+    if art == "lesefehler":
+        assert "Ordner ohne lesbare Kennung" in out
+        assert out.count("Ordner ohne lesbare Kennung") == 1          # je Durchlauf einmal gelesen
+        assert "Herbst" not in out                                    # kein Titel im Protokoll
+
+
+@pytest.mark.parametrize("art", ["escape", "lesefehler"])
+def test_kaputter_ordner_mit_kurzkennung_wird_nicht_ueberschrieben(welt, capsys, art):
+    """Der kaputte Ordner traegt genau den Soll-Namen der Bubble: er zaehlt als ohne Kennung, wird
+    aber weder ueberschrieben noch umbenannt noch in den Papierkorb gelegt."""
+    kaputt = ordner(welt, B_FEST)
+    vorher = _kaputter_ordner(welt, kaputt, art)
+    capsys.readouterr()
+    assert lauf(welt, B_FEST)
+    assert {p: welt.attrappe.dateien[p] for p in welt.attrappe.unter(kaputt)} == vorher
+    assert _beruehrt(welt, kaputt) == [] and welt.attrappe.papierkorb == []
+    out = capsys.readouterr().out
+    assert f"~{d.kurzkennung(B_FEST)}" in out and "Lesenacht" not in out
+    if art == "lesefehler":
+        assert f"Ordner ~{d.kurzkennung(B_FEST)}: _overview.md nicht lesbar" in out
+
+
+def test_netzfehler_beim_ordner_lesen_laesst_zeile_offen(welt):
+    """Haengt der Fehler am ganzen Kern (Leitung weg), zaehlt der Ordner NICHT als ohne Kennung -
+    sonst wuerde ein zweiter Ordner angelegt; die Bubble bleibt offen fuer den naechsten Lauf."""
+    lauf(welt, B_FEST)
+    welt.db.bubbles[B_FEST]["title"] = "Lesenacht Sommer"          # alter Ordner muesste umbenannt werden
+    alt = ordner(welt, B_FEST).replace("Lesenacht Sommer", "Lesenacht")
+    lesefehler_bei(welt.attrappe, alt, netz=True)
+    welt.attrappe.aufrufe.clear()
+    assert lauf(welt, B_FEST) == []
+    assert welt.attrappe.schreibende() == []
 
 
 def test_boeser_titel_bleibt_unter_projects(welt):

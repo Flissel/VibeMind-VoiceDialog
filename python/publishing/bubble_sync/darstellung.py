@@ -1134,7 +1134,10 @@ _YAML_ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "/": "/", "0
 
 
 def _yaml_doppelt(s: str, i: int) -> tuple[str, int]:
-    """Doppelt gequoteten Skalar ab ``s[i] == '"'`` lesen -> (Text, Index nach dem Ende)."""
+    """Doppelt gequoteten Skalar ab ``s[i] == '"'`` lesen -> (Text, Index nach dem Ende).
+
+    ``\\x``/``\\u``/``\\U`` nur mit genau 2/4/8 Hex-Ziffern und einem Wert bis 0x10FFFF, der kein
+    Surrogat ist; sonst wie bei ``_lesen``: der Rueckstrich faellt weg, der Rest bleibt woertlich."""
     out: list[str] = []
     i += 1
     while i < len(s):
@@ -1144,10 +1147,13 @@ def _yaml_doppelt(s: str, i: int) -> tuple[str, int]:
         if ch == "\\" and i + 1 < len(s):
             c = s[i + 1]
             laenge = {"x": 2, "u": 4, "U": 8}.get(c)
-            if laenge and re.fullmatch(r"[0-9a-fA-F]+", s[i + 2:i + 2 + laenge] or "-"):
-                out.append(chr(int(s[i + 2:i + 2 + laenge], 16)))
-                i += 2 + laenge
-                continue
+            hexa = s[i + 2:i + 2 + laenge] if laenge else ""
+            if laenge and re.fullmatch(r"[0-9a-fA-F]{%d}" % laenge, hexa):
+                wert = int(hexa, 16)
+                if wert <= 0x10FFFF and not 0xD800 <= wert <= 0xDFFF:
+                    out.append(chr(wert))
+                    i += 2 + laenge
+                    continue
             out.append(_YAML_ESC.get(c, c))
             i += 2
             continue
@@ -1202,7 +1208,9 @@ def _yaml_flussliste(roh: str) -> list[str]:
 
 
 def frontmatter_lesen(md: str) -> dict[str, str | list[str]] | None:
-    """Flaches Frontmatter lesen: Schluessel -> Text oder Liste von Texten. ``None`` ohne Block."""
+    """Flaches Frontmatter lesen: Schluessel -> Text oder Liste von Texten. ``None`` ohne Block
+    und bei einem Block, der sich nicht lesen laesst - eine kaputte Datei im Kern darf keinen
+    ganzen Lauf abbrechen."""
     if not isinstance(md, str):
         return None
     md = md.replace("\r\n", "\n").lstrip("﻿")
@@ -1211,9 +1219,16 @@ def frontmatter_lesen(md: str) -> dict[str, str | list[str]] | None:
     ende = md.find("\n---", 3)
     if ende < 0:
         return None
+    try:
+        return _frontmatter_block(md[4:ende])
+    except (ValueError, OverflowError):        # z. B. chr() ausserhalb des Unicode-Bereichs
+        return None
+
+
+def _frontmatter_block(block: str) -> dict[str, str | list[str]]:
     out: dict[str, str | list[str]] = {}
     liste: str | None = None
-    for zeile in md[4:ende].split("\n"):
+    for zeile in block.split("\n"):
         if not zeile.strip() or zeile.lstrip().startswith("#"):
             continue
         if liste is not None and re.match(r"\s*- |\s*-\Z", zeile):
