@@ -1,0 +1,339 @@
+"""Worker A auf dem Kern-Weg (VIBEMIND_BUBBLE_SYNC_ZIEL=kern, Standard) - nur gegen Attrappen.
+
+Kern: _kern_attrappe.KernAttrappe (im Speicher, dieselbe Leitung wie POST /rpc/workspace:*).
+DB: ein Woerterbuch statt public.ideas/canvas_nodes/canvas_edges; die Outbox-Abfragen werden
+ersetzt. Kein Netz, kein echter Kern, keine Datenbank. Beispieldaten erfunden.
+"""
+import copy
+import sys
+import types
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from publishing.bubble_sync import darstellung as d  # noqa: E402
+from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
+from publishing.bubble_sync import worker_db_to_fs as wa  # noqa: E402
+from publishing.bubble_sync.render_md import USER_FENCE, render_canvas_note, render_overview  # noqa: E402
+from _kern_attrappe import KernAttrappe  # noqa: E402
+
+PROJ = "knowledge/Projects"
+
+
+def _kennung(n: int) -> str:
+    return str(uuid.UUID(int=n << 96 | n))
+
+
+B_FEST, B_ZELT = _kennung(0x1A), _kennung(0x2B)
+K_BUEHNE, K_SPONS_A, K_SPONS_B, K_ZELT = _kennung(0x31), _kennung(0x32), _kennung(0x33), _kennung(0x34)
+
+
+class DB:
+    def __init__(self):
+        self.bubbles: dict[str, dict] = {}
+        self.karten: dict[str, dict] = {}
+        self.kanten: list[dict] = []
+
+    def daten(self, bubble_id, container=None):
+        b = self.bubbles.get(bubble_id)
+        if b is None:
+            return None
+        karten = [copy.deepcopy(k) for k in self.karten.values() if k["linked_idea_id"] == bubble_id]
+        ids = {k["id"] for k in karten}
+        return copy.deepcopy(b), karten, [dict(e) for e in self.kanten if e["from_node_id"] in ids]
+
+
+@pytest.fixture
+def welt(monkeypatch):
+    attrappe = KernAttrappe()
+    kern = rk.RowboatKern("http://kern.test:48765", attrappe.token, transport=attrappe)
+    db = DB()
+    db.bubbles[B_FEST] = {"id": B_FEST, "title": "Stadtfest", "status": "active", "tags": ["fest"],
+                          "description": "Ein Fest in der Stadt.", "metadata": {}}
+    db.karten[K_BUEHNE] = {"id": K_BUEHNE, "title": "Bühnenplan", "linked_idea_id": B_FEST,
+                           "node_type": "note", "content": "Aufbau um acht.", "content_json": None}
+    db.karten[K_SPONS_A] = {"id": K_SPONS_A, "title": "Sponsoren", "linked_idea_id": B_FEST,
+                            "node_type": "note", "content": "Liste A", "content_json": None}
+    db.karten[K_SPONS_B] = {"id": K_SPONS_B, "title": "Sponsoren", "linked_idea_id": B_FEST,
+                            "node_type": "note", "content": "Liste B", "content_json": None}
+    db.kanten.append({"id": "e1", "from_node_id": K_BUEHNE, "to_node_id": K_SPONS_A,
+                      "edge_type": "expanded_from"})
+    monkeypatch.setattr(wa, "_bubble_daten", db.daten)
+    monkeypatch.setattr(wa, "_kern_bauen", lambda: kern)
+    monkeypatch.delenv(wa.ZIEL_ENV, raising=False)
+    monkeypatch.delenv(wa.DRY_RUN_ENV, raising=False)
+    wa._trocken_gesehen.clear()
+    return types.SimpleNamespace(attrappe=attrappe, kern=kern, db=db)
+
+
+def lauf(welt, *bubbles):
+    return wa._bubbles_in_kern({b: [f"zeile-{b[:4]}"] for b in bubbles}, "behaelter", "test")
+
+
+def ordner(welt, bubble_id):
+    return f"{PROJ}/{d.ordner_name(welt.db.bubbles[bubble_id])}"
+
+
+def datei(welt, karten_id):
+    k = welt.db.karten[karten_id]
+    return f"{ordner(welt, k['linked_idea_id'])}/{d.karten_datei(k)}"
+
+
+# ── Grundfaelle ──────────────────────────────────────────────────────────────
+
+def test_neue_bubble_landet_im_kern(welt):
+    assert lauf(welt, B_FEST) == [f"zeile-{B_FEST[:4]}"]
+    o = ordner(welt, B_FEST)
+    assert o == f"{PROJ}/VibeMind - Stadtfest ~{B_FEST.replace('-', '')[:8]}"
+    assert welt.attrappe.unter(o) == sorted([f"{o}/_overview.md", datei(welt, K_BUEHNE),
+                                             datei(welt, K_SPONS_A), datei(welt, K_SPONS_B)])
+    # gleiche Titel -> zwei Dateien
+    assert datei(welt, K_SPONS_A) != datei(welt, K_SPONS_B)
+    fm = d.frontmatter_lesen(welt.attrappe.text(datei(welt, K_BUEHNE)))
+    assert fm["canvas_node_id"] == K_BUEHNE and fm["weiterentwicklungen"] == [K_SPONS_A]
+    assert d.frontmatter_lesen(welt.attrappe.text(f"{o}/_overview.md"))["idea_id"] == B_FEST
+    # Uebersicht zuerst, dann Karten; alles atomar mit mkdirp (prueft die Attrappe)
+    schreib = [b["path"] for k, b in welt.attrappe.schreibende()]
+    assert schreib[0] == f"{o}/_overview.md"
+
+
+def test_unveraenderter_stand_schreibt_nicht(welt):
+    lauf(welt, B_FEST)
+    vorher = len(welt.attrappe.schreibende())
+    welt.attrappe.aufrufe.clear()
+    assert lauf(welt, B_FEST)
+    assert welt.attrappe.schreibende() == []
+    assert "workspace:readFile" in welt.attrappe.kanaele()            # gelesen wurde
+    assert vorher == 4
+
+
+def test_aenderung_schreibt_mit_etag_und_nutzertext_bleibt(welt):
+    lauf(welt, B_FEST)
+    pfad = datei(welt, K_BUEHNE)
+    welt.attrappe.lege(pfad, welt.attrappe.text(pfad) + "\nMeine Notiz zum Zeltlager\n")
+    etag = welt.attrappe.etag(pfad)
+    welt.db.karten[K_BUEHNE]["content"] = "Aufbau um neun."
+    welt.attrappe.aufrufe.clear()
+    lauf(welt, B_FEST)
+    text = welt.attrappe.text(pfad)
+    assert "Aufbau um neun." in text and text.endswith("\nMeine Notiz zum Zeltlager\n")
+    assert text.count(USER_FENCE) == 1
+    geschrieben = [b for k, b in welt.attrappe.schreibende() if k == "workspace:writeFile"]
+    assert [b["path"] for b in geschrieben] == [pfad]                # nur diese Karte
+    assert geschrieben[0]["opts"]["expectedEtag"] == etag
+
+
+def test_etag_konflikt_ueberspringt_nur_diese_karte(welt, capsys):
+    lauf(welt, B_FEST)
+    pfad = datei(welt, K_BUEHNE)
+    welt.db.karten[K_BUEHNE]["content"] = "Aufbau um neun."
+    welt.db.karten[K_SPONS_A]["content"] = "Liste A, ergaenzt"
+
+    def dazwischen(p):
+        if p == pfad:                                    # jemand speichert gerade in Rowboat
+            welt.attrappe.vor_schreiben = None
+            welt.attrappe.lege(pfad, welt.attrappe.text(pfad) + "\nfrisch von Hand\n")
+
+    welt.attrappe.vor_schreiben = dazwischen
+    assert lauf(welt, B_FEST)                            # Bubble gilt trotzdem als erledigt
+    assert welt.attrappe.text(pfad).endswith("frisch von Hand\n")
+    assert "Aufbau um neun." not in welt.attrappe.text(pfad)
+    assert "Liste A, ergaenzt" in welt.attrappe.text(datei(welt, K_SPONS_A))
+    assert "Konflikt" in capsys.readouterr().out
+
+
+def test_karte_geloescht_in_den_papierkorb(welt):
+    lauf(welt, B_FEST)
+    pfad = datei(welt, K_SPONS_B)
+    del welt.db.karten[K_SPONS_B]
+    lauf(welt, B_FEST)
+    assert [a for a, _ in welt.attrappe.papierkorb] == [pfad]
+    assert pfad not in welt.attrappe.dateien
+    assert d.karten_datei({"id": K_SPONS_B, "title": "Sponsoren"})[:-3] not in \
+        welt.attrappe.text(f"{ordner(welt, B_FEST)}/_overview.md")
+
+
+def test_bubble_geloescht_ordner_in_den_papierkorb(welt):
+    lauf(welt, B_FEST)
+    o = ordner(welt, B_FEST)
+    del welt.db.bubbles[B_FEST]
+    assert lauf(welt, B_FEST)
+    assert [a for a, _ in welt.attrappe.papierkorb] == [o]
+    assert welt.attrappe.unter(o) == []
+    assert not any(k == "workspace:remove" and b.get("opts", {}).get("trash") is not True
+                   for k, b in welt.attrappe.aufrufe)
+
+
+def test_titel_geaendert_umbenennen_statt_neu(welt):
+    lauf(welt, B_FEST)
+    alt_ordner = ordner(welt, B_FEST)
+    alt_karte = datei(welt, K_BUEHNE)
+    welt.attrappe.lege(alt_karte, welt.attrappe.text(alt_karte) + "\nNotiz bleibt\n")
+    welt.db.bubbles[B_FEST]["title"] = "Stadtfest Sommer"
+    welt.db.karten[K_BUEHNE]["title"] = "Bühnenplan neu"
+    welt.attrappe.aufrufe.clear()
+    lauf(welt, B_FEST)
+    neu_ordner = ordner(welt, B_FEST)
+    assert neu_ordner != alt_ordner and welt.attrappe.unter(alt_ordner) == []
+    umbenannt = [(b["from"], b["to"]) for k, b in welt.attrappe.aufrufe if k == "workspace:rename"]
+    assert umbenannt[0] == (alt_ordner, neu_ordner)
+    neu_karte = datei(welt, K_BUEHNE)
+    assert (f"{neu_ordner}/{alt_karte.rsplit('/', 1)[1]}", neu_karte) in umbenannt
+    assert welt.attrappe.text(neu_karte).endswith("\nNotiz bleibt\n")
+    assert "# Bühnenplan neu" in welt.attrappe.text(neu_karte)
+    assert len(welt.attrappe.unter(neu_ordner)) == 4
+    assert welt.attrappe.papierkorb == []
+
+
+def test_zuordnung_ueber_kennung_nicht_titel(welt):
+    welt.db.bubbles[B_ZELT] = {"id": B_ZELT, "title": "Stadtfest", "status": "", "tags": [],
+                               "description": "", "metadata": {}}
+    welt.db.karten[K_ZELT] = {"id": K_ZELT, "title": "Bühnenplan", "linked_idea_id": B_ZELT,
+                              "node_type": "note", "content": "Zeltlager", "content_json": None}
+    lauf(welt, B_FEST, B_ZELT)
+    assert ordner(welt, B_FEST) != ordner(welt, B_ZELT)
+    assert "Zeltlager" in welt.attrappe.text(datei(welt, K_ZELT))
+    assert "Zeltlager" not in welt.attrappe.text(datei(welt, K_BUEHNE))
+    del welt.db.bubbles[B_ZELT]
+    lauf(welt, B_ZELT)
+    assert [a for a, _ in welt.attrappe.papierkorb] == [ordner(welt, B_FEST).replace(
+        d.kurzkennung(B_FEST), d.kurzkennung(B_ZELT))]
+    assert len(welt.attrappe.unter(ordner(welt, B_FEST))) == 4
+
+
+def test_fremde_dateien_bleiben(welt):
+    lauf(welt, B_FEST)
+    o = ordner(welt, B_FEST)
+    welt.attrappe.lege(f"{o}/Meine Notiz.md", "---\ntitle: frei\n---\nText")
+    welt.attrappe.lege(f"{o}/_requirements.md", "Anforderungen")
+    welt.attrappe.lege(f"{o}/Unterpunkt.md", "---\nidea_id: kind-1\n---\nalte Kind-Idee")
+    del welt.db.karten[K_SPONS_A]
+    lauf(welt, B_FEST)
+    assert {a for a, _ in welt.attrappe.papierkorb} == {f"{o}/{d.karten_datei({'id': K_SPONS_A, 'title': 'Sponsoren'})}"}
+    for name in ("Meine Notiz.md", "_requirements.md", "Unterpunkt.md"):
+        assert f"{o}/{name}" in welt.attrappe.dateien
+
+
+def test_sicherung_keine_karten_nichts_in_den_papierkorb(welt, capsys):
+    lauf(welt, B_FEST)
+    for k in (K_BUEHNE, K_SPONS_A, K_SPONS_B):
+        del welt.db.karten[k]
+    lauf(welt, B_FEST)
+    assert welt.attrappe.papierkorb == []
+    assert "Sicherung" in capsys.readouterr().out
+
+
+def test_alter_ordner_ohne_kennung_wird_gefunden_und_umbenannt(welt):
+    alt = f"{PROJ}/VibeMind - Stadtfest"
+    welt.attrappe.lege(f"{alt}/_overview.md", render_overview(bubble_id=B_FEST, overview_body="# alt\n"))
+    note = {"id": K_BUEHNE, "title": "Bühnenplan", "content": "alt", "tags": [], "node_type": "note",
+            "is_canvas": True, "has_content_json": False, "reformat_pending": False}
+    welt.attrappe.lege(f"{alt}/Bühnenplan.md",
+                       render_canvas_note(note, bubble_id=B_FEST, folder_name="VibeMind - Stadtfest")
+                       + "\nalte Nutzernotiz\n")
+    welt.attrappe.lege(f"{PROJ}/VibeMind - TODO Stadtfest/_overview.md",
+                       render_overview(bubble_id=B_FEST, overview_body="# geschuetzt\n"))
+    lauf(welt, B_FEST)
+    o = ordner(welt, B_FEST)
+    assert welt.attrappe.unter(alt) == []
+    assert welt.attrappe.text(datei(welt, K_BUEHNE)).endswith("alte Nutzernotiz\n")
+    assert "Aufbau um acht." in welt.attrappe.text(datei(welt, K_BUEHNE))
+    assert len(welt.attrappe.unter(o)) == 4
+    assert f"{PROJ}/VibeMind - TODO Stadtfest/_overview.md" in welt.attrappe.dateien   # nie angefasst
+
+
+def test_boeser_titel_bleibt_unter_projects(welt):
+    welt.db.karten[K_BUEHNE]["title"] = "../../config/security.json"
+    welt.db.bubbles[B_FEST]["title"] = "..\\..\\server-key"
+    lauf(welt, B_FEST)
+    for k, b in welt.attrappe.schreibende():
+        assert b["path"].startswith(PROJ + "/") and ".." not in b["path"]
+
+
+# ── Trockenlauf, Outbox, Schalter ────────────────────────────────────────────
+
+def _outbox(monkeypatch, idea_rows, canvas_rows):
+    antworten = iter([idea_rows, canvas_rows] * 10)
+    monkeypatch.setattr(wa._db, "query_via_docker", MagicMock(side_effect=lambda *a, **k: next(antworten)))
+    ausgefuehrt = []
+    monkeypatch.setattr(wa._db, "execute_via_docker",
+                        MagicMock(side_effect=lambda sql, **k: ausgefuehrt.append(sql) or "OK"))
+    monkeypatch.setattr(wa, "_save_hash_store", lambda *a, **k: None)
+    return ausgefuehrt
+
+
+IDEA_ROWS = [{"id": "zeile-ideen-1", "idea_id": "x", "bubble_id": B_FEST, "operation": "UPDATE"}]
+CANVAS_ROWS = [{"id": "zeile-canvas-1", "node_id": "y", "bubble_id": B_FEST, "operation": "INSERT"}]
+
+
+def test_drain_kern_markiert_erledigt(welt, monkeypatch):
+    ausgefuehrt = _outbox(monkeypatch, IDEA_ROWS, CANVAS_ROWS)
+    assert wa.drain_outbox("behaelter", {}) == 2
+    assert any("mark_ideas_outbox_applied" in s for s in ausgefuehrt)
+    assert any("mark_canvas_outbox_applied" in s for s in ausgefuehrt)
+    assert len(welt.attrappe.unter(ordner(welt, B_FEST))) == 4
+
+
+def test_trockenlauf_schreibt_nichts_und_markiert_nichts(welt, monkeypatch, capsys):
+    lauf(welt, B_FEST)
+    welt.db.bubbles[B_FEST]["title"] = "Stadtfest Sommer"
+    welt.db.karten[K_BUEHNE]["content"] = "anders"
+    del welt.db.karten[K_SPONS_B]
+    welt.attrappe.aufrufe.clear()
+    vorher = dict(welt.attrappe.dateien)
+    monkeypatch.setenv(wa.DRY_RUN_ENV, "1")
+    ausgefuehrt = _outbox(monkeypatch, IDEA_ROWS, CANVAS_ROWS)
+    assert wa.drain_outbox("behaelter", {}) == 0
+    assert welt.attrappe.schreibende() == [] and welt.attrappe.dateien == vorher
+    assert ausgefuehrt == []
+    out = capsys.readouterr().out
+    assert "TROCKEN wuerde umbenannt" in out and "TROCKEN wuerde Papierkorb" in out
+    assert "TROCKEN wuerde geschrieben" in out
+    assert wa.drain_outbox("behaelter", {}) == 0                  # gleiche Zeilen: nicht noch einmal
+    assert "TROCKEN" not in capsys.readouterr().out
+
+
+def test_ohne_fern_datei_nichts_erledigt(welt, monkeypatch, tmp_path):
+    monkeypatch.setenv(rk.FERN_ENV, str(tmp_path / "fehlt.json"))
+    monkeypatch.setattr(wa, "_kern_bauen", rk.RowboatKern.aus_fern_datei)
+    ausgefuehrt = _outbox(monkeypatch, IDEA_ROWS, CANVAS_ROWS)
+    assert wa.drain_outbox("behaelter", {}) == 0
+    assert ausgefuehrt == []
+
+
+def test_kern_fehler_laesst_zeile_offen(welt, monkeypatch):
+    def kaputt(*a):
+        raise TimeoutError()
+
+    kern = rk.RowboatKern("http://kern.test", "x", transport=kaputt)
+    monkeypatch.setattr(wa, "_kern_bauen", lambda: kern)
+    assert lauf(welt, B_FEST) == []
+
+
+def test_schalter_pc_nimmt_den_alten_weg(welt, monkeypatch):
+    monkeypatch.setenv(wa.ZIEL_ENV, "pc")
+    gerufen = []
+    monkeypatch.setattr(wa, "_republish_bubbles_pc", lambda *a, **k: gerufen.append(a) or ["z"])
+    assert wa._republish_bubbles({B_FEST: ["z"]}, "behaelter", {}, "test") == ["z"]
+    assert gerufen and welt.attrappe.aufrufe == []
+    monkeypatch.setenv(wa.ZIEL_ENV, "irgendwas")
+    with pytest.raises(ValueError):
+        wa._republish_bubbles({B_FEST: ["z"]}, "behaelter", {}, "test")
+    monkeypatch.delenv(wa.ZIEL_ENV)
+    assert wa._ziel() == "kern"
+
+
+def test_bubble_daten_sql_nur_lesend(monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(wa._db, "query_one", lambda sql, p, container=None: gesehen.append(sql) or {"id": B_FEST})
+    monkeypatch.setattr(wa._db, "query_via_docker", lambda sql, p, container=None: gesehen.append(sql) or [])
+    bubble, karten, kanten = wa._bubble_daten(B_FEST, "behaelter")
+    assert bubble["id"] == B_FEST and karten == [] and kanten == []
+    assert all(s.lstrip().upper().startswith("SELECT") for s in gesehen)
+    monkeypatch.setattr(wa._db, "query_one", lambda *a, **k: None)
+    assert wa._bubble_daten(B_FEST, "behaelter") is None

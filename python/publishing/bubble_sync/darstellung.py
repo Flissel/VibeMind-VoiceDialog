@@ -70,8 +70,11 @@ KURZ_LAENGE = 8              # Zeichen der Kennung im Namen
 TITEL_MAX_BYTES = 80         # Titelanteil im Namen (UTF-8), damit Pfade unter Windows kurz bleiben
 
 # Kanten-Art -> Frontmatter-Schluessel (ausgehende Kanten from_node_id -> to_node_id).
+# expanded_from zeigt von der Ausgangskarte zur Weiterentwicklung, die Ziele der ausgehenden
+# Kante sind also Weiterentwicklungen dieser Karte - daher "weiterentwicklungen" (frueher
+# "erweitert_aus", das die Richtung verdrehte).
 KANTEN_SCHLUESSEL: dict[str, str] = {
-    "related": "verwandt", "parent_child": "unterpunkte", "expanded_from": "erweitert_aus",
+    "related": "verwandt", "parent_child": "unterpunkte", "expanded_from": "weiterentwicklungen",
 }
 # Ueberschrift im Abschnitt "## Verbindungen". expanded_from fuehrt von der Ausgangskarte zur
 # Weiterentwicklung (spaces/ideas/mcp_server.py), die Ziele der ausgehenden Kante sind also
@@ -1044,6 +1047,7 @@ def titel_saeubern(titel: Any, max_bytes: int = TITEL_MAX_BYTES) -> str:
     t = unicodedata.normalize("NFC", titel if isinstance(titel, str) else "")
     t = re.sub(r"[\t\n\r\x0b\x0c\x85  ]", " ", t)
     t = _VERBOTEN.sub(" ", t)
+    t = re.sub(r"\.{2,}", ".", t)       # ".." in einem Pfad weist der Rowboat-Kern ab (assertSafeRelPath)
     t = re.sub(r"\s+", " ", t).strip().strip(". ")
     if len(t.encode("utf-8")) > max_bytes:
         roh = t.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")

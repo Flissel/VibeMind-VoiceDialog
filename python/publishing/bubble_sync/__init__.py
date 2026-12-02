@@ -12,4 +12,8 @@ Layers:
   - _queries.py     SQL against public.ideas.
   - render_md.py    render_idea_md / render_overview_md (DB -> .md).
   - validate.py     validate_idea_md / parse_idea_md (format checks both ways).
+  - darstellung.py  Markdown-Darstellung mit Kennung im Namen (Rowboat-Abgleich).
+  - rowboat_kern.py Client fuer den Kern der eingebetteten Rowboat-App (POST /rpc/workspace:*);
+                    Worker A schreibt standardmaessig dorthin (VIBEMIND_BUBBLE_SYNC_ZIEL=kern).
+  - umzug.py        Bestand im Kern auf die Namen mit Kennung umziehen (Trockenlauf Standard).
 """

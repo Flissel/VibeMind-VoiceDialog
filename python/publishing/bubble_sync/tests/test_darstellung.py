@@ -265,7 +265,7 @@ def test_gleiche_titel_verschiedene_namen():
 def test_boese_titel(titel):
     name = d.karten_datei({"id": K_BUEHNE, "title": titel})
     stamm = name[:-len(f" ~{K_BUEHNE[:8]}.md")]
-    assert stamm and stamm == stamm.strip() and not stamm.endswith(".")
+    assert stamm and stamm == stamm.strip() and not stamm.endswith(".") and ".." not in name
     assert not any(c in stamm for c in '<>:"/\\|?*#^[]') and all(ord(c) >= 32 for c in stamm)
     assert stamm.split(".")[0].upper() not in {"CON", "PRN", "AUX", "NUL", "COM1", "LPT1"}
     assert len(stamm.encode("utf-8")) <= d.TITEL_MAX_BYTES + 1
@@ -278,6 +278,8 @@ def test_boese_titel_ergebnisse():
     assert d.titel_saeubern("..") == "Ohne Titel"
     assert d.titel_saeubern("a/b") == "a b"
     assert d.titel_saeubern("<>:") == "Ohne Titel"
+    assert d.titel_saeubern("Bühne..Plan") == "Bühne.Plan"          # ".." lehnt der Kern ab
+    assert ".." not in d.ordner_name({"id": BUBBLE_ID, "title": "Fest ... Zelt...."})
 
 
 # ── Frontmatter ──────────────────────────────────────────────────────────────
@@ -344,7 +346,8 @@ def test_verbindungen_in_frontmatter_und_als_links():
     fm = d.frontmatter_lesen(md)
     assert fm["verwandt"] == sorted([K_SPONSOREN, "weg-1"])
     assert fm["unterpunkte"] == [K_ZELT]
-    assert fm["erweitert_aus"] == [K_SPONSOREN]
+    assert fm["weiterentwicklungen"] == [K_SPONSOREN]       # Ausgangskarte -> Weiterentwicklung
+    assert "erweitert_aus" not in fm
     verbindungen = md.split("## Verbindungen\n", 1)[1].split(USER_FENCE)[0]
     ziel_sponsoren = d.karten_datei(karten[K_SPONSOREN])[:-3]
     ziel_zelt = d.karten_datei(karten[K_ZELT])[:-3]
