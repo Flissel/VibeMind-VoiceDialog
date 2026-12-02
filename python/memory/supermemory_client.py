@@ -11,7 +11,7 @@ import os
 import json
 import logging
 import requests
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Sequence
 from datetime import datetime
 from dotenv import load_dotenv
 
@@ -302,6 +302,213 @@ class SupermemoryClient:
                     pass
 
         return projects
+
+
+# ---------------------------------------------------------------------------
+# Async client for the services (SDK v5, hosted or self-hosted)
+#
+# The memory services were written against an older SDK surface
+# (documents.add / search.execute / documents.bulk_delete / memories.add with
+# container tags). SDK v5 replaced that with namespaces (client.add,
+# client.search, client.list, client.documents.delete). The classes below keep
+# the old call shape so the services stay unchanged in spirit; a container tag
+# becomes a namespace.
+#
+# Configuration:
+#   SUPERMEMORY_API_KEY   required
+#   SUPERMEMORY_BASE_URL  optional, e.g. a self-hosted server; unset = hosted API
+#   SUPERMEMORY_DREAMING  optional, "dynamic" (default) or "instant"
+# ---------------------------------------------------------------------------
+
+
+SESSION_TAG_PREFIX = "vibemind-session-"
+
+
+class MemoryResult:
+    """One search hit with the attributes the services read."""
+
+    def __init__(self, id: str, content: str, metadata: Dict[str, Any], score: float):
+        self.id = id
+        self.content = content
+        self.metadata = metadata
+        self.score = score
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"id": self.id, "content": self.content, "metadata": self.metadata, "score": self.score}
+
+
+class MemorySearchResponse:
+    def __init__(self, results: List[MemoryResult]):
+        self.results = results
+
+
+class MemoryRef:
+    def __init__(self, id: str, status: str):
+        self.id = id
+        self.status = status
+
+
+def _clean_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """SDK v5 accepts str, number, bool or list of str; drop None, serialize the rest."""
+    cleaned: Dict[str, Any] = {}
+    for key, value in (metadata or {}).items():
+        if value is None:
+            continue
+        if isinstance(value, (str, bool, int, float)):
+            cleaned[key] = value
+        elif isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):
+            cleaned[key] = list(value)
+        else:
+            cleaned[key] = json.dumps(value, default=str)
+    return cleaned
+
+
+def _value_of(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+class _Documents:
+    def __init__(self, owner: "AsyncMemoryClient"):
+        self._owner = owner
+
+    async def add(
+        self,
+        content: str,
+        container_tag: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        custom_id: Optional[str] = None,
+    ) -> MemoryRef:
+        return await self._owner.add(container_tag, content, metadata, custom_id)
+
+    async def bulk_delete(self, container_tags: List[str]) -> int:
+        return await self._owner.delete_tagged(container_tags)
+
+
+class _Memories:
+    def __init__(self, owner: "AsyncMemoryClient"):
+        self._owner = owner
+
+    async def add(
+        self,
+        content: str,
+        container_tag: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        custom_id: Optional[str] = None,
+    ) -> MemoryRef:
+        return await self._owner.add(container_tag, content, metadata, custom_id)
+
+
+class _Search:
+    def __init__(self, owner: "AsyncMemoryClient"):
+        self._owner = owner
+
+    async def execute(self, q: str, container_tags: List[str], limit: int = 10) -> MemorySearchResponse:
+        return await self._owner.search_namespaces(q, container_tags, limit)
+
+
+class AsyncMemoryClient:
+    """Old call shape on top of the v5 SDK. A container tag is a namespace."""
+
+    def __init__(self, sdk_client: Any, dreaming: Optional[str] = None, namespaces: Sequence[str] = ()):
+        self._sdk = sdk_client
+        self._dreaming = dreaming
+        # namespaces searched when deleting by session tag: the service's own plus any written to
+        self._namespaces_written: set = set(namespaces)
+        self.documents = _Documents(self)
+        self.memories = _Memories(self)
+        self.search = _Search(self)
+
+    async def add(
+        self,
+        namespace: str,
+        content: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        custom_id: Optional[str] = None,
+    ) -> MemoryRef:
+        kwargs: Dict[str, Any] = {"content": content}
+        cleaned = _clean_metadata(metadata)
+        if cleaned:
+            kwargs["metadata"] = cleaned
+        if custom_id:
+            kwargs["id"] = custom_id
+        if self._dreaming:
+            kwargs["dreaming"] = self._dreaming
+        ref = await self._sdk.add(namespace, **kwargs)
+        self._namespaces_written.add(namespace)
+        return MemoryRef(str(_value_of(ref, "id", custom_id or "")), str(_value_of(ref, "status", "")))
+
+    async def search_namespaces(self, query: str, namespaces: List[str], limit: int = 10) -> MemorySearchResponse:
+        """Search the stored passages (with their metadata) of every namespace, best first."""
+        hits: List[MemoryResult] = []
+        for namespace in namespaces:
+            response = await self._sdk.search(namespace, query=query, limit=limit, search_mode="chunks")
+            for item in _value_of(response, "results", None) or []:
+                text = _value_of(item, "chunk") or _value_of(item, "memory") or ""
+                hits.append(MemoryResult(
+                    id=str(_value_of(item, "id", "")),
+                    content=text,
+                    metadata=dict(_value_of(item, "metadata", None) or {}),
+                    score=float(_value_of(item, "similarity", 0.0) or 0.0),
+                ))
+        hits.sort(key=lambda hit: hit.score, reverse=True)
+        return MemorySearchResponse(hits[:limit])
+
+    async def delete_tagged(self, tags: List[str]) -> int:
+        """Delete every document in a namespace named like a tag, and every document in a
+        known namespace whose session_tag equals the tag. A tag "vibemind-session-<id>" also
+        matches documents whose session_id is <id> (task events store only the id)."""
+        deleted = 0
+        for tag in tags:
+            deleted += await self._delete_matching(tag, None)
+            filter_expr: Dict[str, Any] = {"field": "session_tag", "operator": "eq", "value": tag}
+            if tag.startswith(SESSION_TAG_PREFIX):
+                filter_expr = {"operator": "or", "operands": [
+                    filter_expr,
+                    {"field": "session_id", "operator": "eq", "value": tag[len(SESSION_TAG_PREFIX):]},
+                ]}
+            for namespace in sorted(self._namespaces_written - {tag}):
+                deleted += await self._delete_matching(namespace, filter_expr)
+        return deleted
+
+    async def _delete_matching(self, namespace: str, filter_expr: Optional[Dict[str, Any]]) -> int:
+        deleted = 0
+        while True:
+            kwargs: Dict[str, Any] = {"limit": 100}
+            if filter_expr:
+                kwargs["filter"] = filter_expr
+            page = await self._sdk.list(namespace, "documents", **kwargs)
+            ids = [str(_value_of(doc, "id")) for doc in (_value_of(page, "documents", None) or [])]
+            if not ids:
+                return deleted
+            await self._sdk.documents.delete(namespace, ids=ids)
+            deleted += len(ids)
+
+
+def create_async_memory_client(log_prefix: str, namespaces: Sequence[str] = ()) -> Optional[AsyncMemoryClient]:
+    """Build the async client from the environment, or None when it cannot be used."""
+    api_key = os.getenv("SUPERMEMORY_API_KEY")
+    if not api_key:
+        logger.warning(f"{log_prefix} SUPERMEMORY_API_KEY not set")
+        return None
+    try:
+        from supermemory import AsyncSupermemory
+    except ImportError:
+        logger.warning(f"{log_prefix} supermemory package not installed")
+        return None
+    base_url = os.getenv("SUPERMEMORY_BASE_URL") or None
+    dreaming = os.getenv("SUPERMEMORY_DREAMING") or None
+    sdk_kwargs: Dict[str, Any] = {"api_key": api_key}
+    if base_url:
+        sdk_kwargs["base_url"] = base_url
+    try:
+        client = AsyncMemoryClient(AsyncSupermemory(**sdk_kwargs), dreaming=dreaming, namespaces=namespaces)
+    except Exception as e:
+        logger.warning(f"{log_prefix} Initialization failed: {e}")
+        return None
+    logger.info(f"{log_prefix} Initialized with Supermemory SDK ({'self-hosted' if base_url else 'hosted'})")
+    return client
 
 
 # Test functionality

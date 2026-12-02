@@ -53,19 +53,9 @@ class TaskMemoryService:
             logger.debug("[TaskMemoryService] Disabled via USE_TASK_MEMORY=false")
             return
 
-        api_key = os.getenv("SUPERMEMORY_API_KEY")
-        if not api_key:
-            logger.warning("[TaskMemoryService] USE_TASK_MEMORY=true but SUPERMEMORY_API_KEY not set")
-            return
-
-        # Lazy import to avoid startup delay
-        try:
-            from supermemory import AsyncSupermemory
-            self._client = AsyncSupermemory(api_key=api_key)
-            self._available = True
-            logger.info("[TaskMemoryService] Initialized with Supermemory SDK")
-        except ImportError:
-            logger.warning("[TaskMemoryService] USE_TASK_MEMORY=true but supermemory package not installed")
+        from .supermemory_client import create_async_memory_client
+        self._client = create_async_memory_client("[TaskMemoryService]", [self.CONTAINER_TAG])
+        self._available = self._client is not None
 
     @property
     def is_available(self) -> bool:
