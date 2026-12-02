@@ -126,3 +126,63 @@ def test_create_client_uses_base_url(monkeypatch):
     monkeypatch.setenv("SUPERMEMORY_BASE_URL", "http://127.0.0.1:9")
     client = create_async_memory_client("[Test]")
     assert client is not None
+
+
+# --- legacy SupermemoryClient and tools/memory_tools.py honour SUPERMEMORY_BASE_URL ---
+
+class _FakeResponse:
+    status_code = 200
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return {"results": []}
+
+
+def _record_posts():
+    import memory.supermemory_client as smc
+    calls = []
+    original = smc.requests.post
+
+    def fake_post(url, *args, **kwargs):
+        calls.append(url)
+        return _FakeResponse()
+
+    smc.requests.post = fake_post
+    return calls, lambda: setattr(smc.requests, "post", original)
+
+
+def test_legacy_client_uses_base_url_and_never_calls_hosted_api(monkeypatch):
+    from memory.supermemory_client import SupermemoryClient
+    monkeypatch.setenv("SUPERMEMORY_BASE_URL", "http://127.0.0.1:9/")
+    calls, restore = _record_posts()
+    try:
+        client = SupermemoryClient(api_key="test-key")
+        assert client.base_url == "http://127.0.0.1:9/v3"
+        client.store_memory("hallo", {"type": "probe"})
+        client.retrieve_context("s-1", "frage")
+    finally:
+        restore()
+    assert calls, "expected the client to post somewhere"
+    assert all(url.startswith("http://127.0.0.1:9/v3/") for url in calls)
+    assert not any("api.supermemory.ai" in url for url in calls)
+
+
+def test_legacy_client_without_base_url_keeps_hosted_api(monkeypatch):
+    from memory.supermemory_client import SupermemoryClient
+    monkeypatch.delenv("SUPERMEMORY_BASE_URL", raising=False)
+    assert SupermemoryClient(api_key="test-key").base_url == "https://api.supermemory.ai/v3"
+
+
+def test_memory_tools_with_base_url_send_nothing_to_hosted_api(monkeypatch):
+    import tools.memory_tools as memory_tools
+    monkeypatch.setenv("SUPERMEMORY_API_KEY", "test-key")
+    monkeypatch.setenv("SUPERMEMORY_BASE_URL", "http://127.0.0.1:9")
+    calls, restore = _record_posts()
+    try:
+        _run(memory_tools.store_command_history("probe befehl", app_context="editor"))
+        _run(memory_tools.get_frequent_commands(app_context="editor"))
+    finally:
+        restore()
+    assert not any("api.supermemory.ai" in url for url in calls)

@@ -19,6 +19,14 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
+HOSTED_API_URL = "https://api.supermemory.ai"
+
+
+def configured_base_url() -> Optional[str]:
+    """SUPERMEMORY_BASE_URL (e.g. a self-hosted server) without trailing slash, or None for the hosted API."""
+    value = (os.getenv("SUPERMEMORY_BASE_URL") or "").strip()
+    return value.rstrip("/") or None
+
 
 class SupermemoryClient:
     """Client for Supermemory AI memory API"""
@@ -29,7 +37,7 @@ class SupermemoryClient:
         if not self.api_key:
             raise ValueError("SUPERMEMORY_API_KEY not found in environment")
 
-        self.base_url = "https://api.supermemory.ai/v3"
+        self.base_url = f"{configured_base_url() or HOSTED_API_URL}/v3"
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
@@ -497,7 +505,7 @@ def create_async_memory_client(log_prefix: str, namespaces: Sequence[str] = ()) 
     except ImportError:
         logger.warning(f"{log_prefix} supermemory package not installed")
         return None
-    base_url = os.getenv("SUPERMEMORY_BASE_URL") or None
+    base_url = configured_base_url()
     dreaming = os.getenv("SUPERMEMORY_DREAMING") or None
     sdk_kwargs: Dict[str, Any] = {"api_key": api_key}
     if base_url:
