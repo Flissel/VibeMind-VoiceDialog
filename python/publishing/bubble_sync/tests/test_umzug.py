@@ -17,7 +17,7 @@ from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
 from publishing.bubble_sync import umzug  # noqa: E402
 from publishing.bubble_sync import worker_db_to_fs as wa  # noqa: E402
 from publishing.bubble_sync.render_md import render_canvas_note, render_overview  # noqa: E402
-from _kern_attrappe import KernAttrappe, lesefehler_bei  # noqa: E402
+from _kern_attrappe import KernAttrappe, _Fehler, lesefehler_bei  # noqa: E402
 
 PROJ = "knowledge/Projects"
 
@@ -186,4 +186,19 @@ def test_keine_lebenden_bubbles_bricht_ab(welt):
 def test_ohne_fern_datei_bricht_ab(welt, monkeypatch, tmp_path):
     monkeypatch.setenv(rk.FERN_ENV, str(tmp_path / "fehlt.json"))
     assert umzug.main([], lebende=welt.lebende, ausgabe=welt.ausgabe.append) == 2
-    assert any("Fern-Datei fehlt" in z for z in welt.ausgabe)
+    assert "Abbruch: Kern nicht nutzbar (FernDateiFehler)" in welt.ausgabe
+    assert not any("fehlt.json" in z for z in welt.ausgabe)          # kein Pfad, kein Ausnahme-Text
+
+
+def test_fehler_beim_ausfuehren_ohne_ausnahme_text(welt, monkeypatch):
+    """Scheitert ein Ordner, steht in der FEHLER-Zeile nur der Fehlertyp mit HTTP-Status, nicht die
+    Meldung des Kerns (sie kann Pfade mit Titeln tragen)."""
+    def kaputt(pfad):
+        raise _Fehler(f"EIO: write '/arbeit/{pfad}' (Lesenacht Sondertitel)")
+
+    welt.attrappe.vor_schreiben = kaputt
+    monkeypatch.setenv(umzug.BESTAETIGUNG_ENV, "1")
+    assert welt.lauf("--ausfuehren") == 1
+    fehler = [z for z in welt.ausgabe if z.startswith("FEHLER")]
+    assert fehler == ["FEHLER    VibeMind - Lesenacht: KernAntwortFehler 500"]
+    assert not any("EIO" in z or "Sondertitel" in z for z in welt.ausgabe)

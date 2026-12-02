@@ -21,7 +21,7 @@ from publishing.bubble_sync import darstellung as d  # noqa: E402
 from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
 from publishing.bubble_sync import worker_db_to_fs as wa  # noqa: E402
 from publishing.bubble_sync.render_md import USER_FENCE, render_canvas_note, render_overview  # noqa: E402
-from _kern_attrappe import KernAttrappe, lesefehler_bei  # noqa: E402
+from _kern_attrappe import KernAttrappe, _Fehler, lesefehler_bei  # noqa: E402
 
 PROJ = "knowledge/Projects"
 
@@ -331,6 +331,77 @@ def test_netzfehler_beim_ordner_lesen_laesst_zeile_offen(welt):
     assert welt.attrappe.schreibende() == []
 
 
+# ── Protokoll ohne Titel ─────────────────────────────────────────────────────
+
+TITEL = ("Lesenacht", "Bühnenplan", "Sponsoren")
+
+
+def test_fehler_beim_schreiben_protokolliert_keinen_titel(welt, capsys):
+    """Der Kern scheitert mit einer Meldung, die den Pfad (also Bubble- und Kartentitel) enthaelt:
+    ins Protokoll kommen nur Kurzkennung, Fehlertyp und HTTP-Status."""
+    karte = datei(welt, K_BUEHNE)
+
+    def kaputt(pfad):
+        if pfad == karte:
+            raise _Fehler(f"EIO: i/o error, write '/arbeit/{pfad}' (Lesenacht Sondertitel)")
+
+    welt.attrappe.vor_schreiben = kaputt
+    assert lauf(welt, B_FEST) == []                                  # Zeile bleibt offen
+    out = capsys.readouterr().out
+    zeile = next(z for z in out.splitlines() if "FEHLER" in z)
+    assert zeile.endswith(f"Bubble ~{d.kurzkennung(B_FEST)} FEHLER: KernAntwortFehler 500")
+    assert "EIO" not in out and "Sondertitel" not in out
+    for titel in TITEL:
+        assert titel not in out
+
+
+def test_ganzer_lauf_protokolliert_keine_titel(welt, capsys, monkeypatch):
+    """Neu anlegen, Titel aendern (umbenennen), Karte loeschen (Papierkorb), Trockenlauf: im
+    Protokoll stehen Kurzkennungen und feste Woerter, nie Titel."""
+    lauf(welt, B_FEST)
+    welt.db.bubbles[B_FEST]["title"] = "Lesenacht Sommer"
+    welt.db.karten[K_BUEHNE]["title"] = "Bühnenplan neu"
+    welt.db.karten[K_SPONS_A]["content"] = "Liste A, ergaenzt"
+    del welt.db.karten[K_SPONS_B]
+    monkeypatch.setenv(wa.DRY_RUN_ENV, "1")
+    lauf(welt, B_FEST)
+    monkeypatch.delenv(wa.DRY_RUN_ENV)
+    lauf(welt, B_FEST)
+    out = capsys.readouterr().out
+    for titel in TITEL:
+        assert titel not in out
+    assert f"umbenannt: Ordner ~{d.kurzkennung(B_FEST)} -> Ordner ~{d.kurzkennung(B_FEST)}" in out
+    assert f"Papierkorb: Ordner ~{d.kurzkennung(B_FEST)}/Datei ~{d.kurzkennung(K_SPONS_B)}" in out
+    assert f"geschrieben: Ordner ~{d.kurzkennung(B_FEST)}/_overview.md" in out
+
+
+@pytest.mark.parametrize("exc, erwartet", [
+    (rk.KernAntwortFehler(500, "internal", "ENOENT '/arbeit/knowledge/Projects/VibeMind - Lesenacht'"),
+     "KernAntwortFehler 500"),
+    (rk.KernAntwortFehler(403, "forbidden", "Lesenacht"), "KernAntwortFehler 403"),
+    (rk.EtagKonflikt(500, "internal", "File was modified (ETag mismatch) Lesenacht"), "EtagKonflikt"),
+    (rk.ZielBelegt(500, "internal", "Destination already exists: Lesenacht"), "ZielBelegt"),
+    (rk.KernNichtErreichbar("Kern nicht erreichbar Lesenacht"), "KernNichtErreichbar"),
+    (rk.PfadAbgewiesen("unzulaessiges Segment: 'knowledge/Projects/Lesenacht.'"), "PfadAbgewiesen"),
+    (rk.FernDateiFehler("Fern-Datei fehlt (Lesenacht)"), "FernDateiFehler"),
+    (TimeoutError("Lesenacht"), "TimeoutError"),
+    (ValueError("alte Datei ohne Grenzlinie Lesenacht"), "ValueError"),
+])
+def test_fehler_kurz_ohne_text_der_ausnahme(exc, erwartet):
+    assert wa._fehler_kurz(exc) == erwartet
+
+
+def test_pfad_kurz_ohne_titel():
+    kb, kk = d.kurzkennung(B_FEST), d.kurzkennung(K_BUEHNE)
+    o = d.ordner_name({"id": B_FEST, "title": "Lesenacht"})
+    k = d.karten_datei({"id": K_BUEHNE, "title": "Bühnenplan"})
+    assert wa._pfad_kurz(f"{PROJ}/{o}") == f"Ordner ~{kb}"
+    assert wa._pfad_kurz(f"{PROJ}/{o}/{k}") == f"Ordner ~{kb}/Datei ~{kk}"
+    assert wa._pfad_kurz(f"{PROJ}/{o}/_overview.md") == f"Ordner ~{kb}/_overview.md"
+    assert wa._pfad_kurz(f"{PROJ}/VibeMind - Lesenacht/Bühnenplan.md") == \
+        "Ordner ohne Kennung/Datei ohne Kennung"
+
+
 def test_boeser_titel_bleibt_unter_projects(welt):
     welt.db.karten[K_BUEHNE]["title"] = "../../config/security.json"
     welt.db.bubbles[B_FEST]["title"] = "..\\..\\server-key"
@@ -382,12 +453,14 @@ def test_trockenlauf_schreibt_nichts_und_markiert_nichts(welt, monkeypatch, caps
     assert "TROCKEN" not in capsys.readouterr().out
 
 
-def test_ohne_fern_datei_nichts_erledigt(welt, monkeypatch, tmp_path):
+def test_ohne_fern_datei_nichts_erledigt(welt, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv(rk.FERN_ENV, str(tmp_path / "fehlt.json"))
     monkeypatch.setattr(wa, "_kern_bauen", rk.RowboatKern.aus_fern_datei)
     ausgefuehrt = _outbox(monkeypatch, IDEA_ROWS, CANVAS_ROWS)
     assert wa.drain_outbox("behaelter", {}) == 0
     assert ausgefuehrt == []
+    out = capsys.readouterr().out
+    assert "Outbox bleibt offen: FernDateiFehler" in out and "fehlt.json" not in out
 
 
 def test_kern_fehler_laesst_zeile_offen(welt, monkeypatch):

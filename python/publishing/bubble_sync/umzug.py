@@ -158,7 +158,7 @@ def ausfuehren(kern: rk.RowboatKern, plan: list[Schritt], container: str | None,
                 ausgabe(f"erledigt  {s.aktion} {s.ordner}: {kurz}")
             ergebnis[s.aktion] += 1
         except Exception as exc:  # noqa: BLE001
-            ausgabe(f"FEHLER    {s.ordner}: {exc}")
+            ausgabe(f"FEHLER    {s.ordner}: {wa._fehler_kurz(exc)}")      # nie der Text der Ausnahme
             ergebnis["fehler"] += 1
     return ergebnis
 
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None, *, kern: rk.RowboatKern | None = None,
     try:
         kern = kern or rk.RowboatKern.aus_fern_datei()
     except rk.KernFehler as exc:
-        ausgabe(f"Abbruch: {exc}")
+        ausgabe(f"Abbruch: Kern nicht nutzbar ({wa._fehler_kurz(exc)})")
         return 2
     if lebende is None:
         container = container or _db.find_supabase_container()

@@ -156,7 +156,7 @@ def _republish_bubbles_pc(by_bubble: dict[str, list], container: str, hash_store
                 print(f"[worker_a] bubble {bubble_id} not in DB (deleted) — skipping render", flush=True)
             applied_ids.extend(ids)
         except Exception as e:
-            print(f"[worker_a] publish bubble={bubble_id} ERROR: {e}", flush=True)
+            print(f"[worker_a] publish bubble={bubble_id} ERROR: {_fehler_kurz(e)}", flush=True)
     return applied_ids
 
 
@@ -189,6 +189,37 @@ def _trockenlauf() -> bool:
 
 def _log(text: str) -> None:
     print(f"[worker_a] {text}", flush=True)
+
+
+# Regel fuers Protokoll: keine Titel - nur Kurzkennungen, Fehlertyp, HTTP-Status und feste Woerter.
+# Ausnahmen aus rowboat_kern/darstellung koennen Pfade (mit Bubble- und Kartentiteln) oder die
+# Meldung des Kerns tragen, deshalb kommt ihr Text nie ins Protokoll.
+
+def _fehler_kurz(exc: BaseException) -> str:
+    """Titelfreie Kurzform einer Ausnahme: der Klassenname, bei ``KernAntwortFehler`` dazu der
+    HTTP-Status. ``EtagKonflikt``/``ZielBelegt`` und Netzfehler nur der Typ. Nie ``str(exc)``."""
+    name = type(exc).__name__
+    if isinstance(exc, (rk.EtagKonflikt, rk.ZielBelegt)):
+        return name
+    if isinstance(exc, rk.KernAntwortFehler) and isinstance(exc.status, int):
+        return f"{name} {exc.status}"
+    return name
+
+
+def _pfad_kurz(pfad: str) -> str:
+    """Pfad unter ``knowledge/Projects`` ohne Titel: je Teil nur die Kurzkennung aus dem Namen
+    (``Ordner ~abcd1234/Datei ~ef567890``), ``_overview.md`` bleibt, sonst ``ohne Kennung``."""
+    rest = pfad[len(PROJEKTE) + 1:] if pfad.startswith(PROJEKTE + "/") else pfad
+    teile = rest.split("/")
+    aus: list[str] = []
+    for i, teil in enumerate(teile):
+        if teil == UEBERSICHT:
+            aus.append(UEBERSICHT)
+            continue
+        art = "Datei" if i == len(teile) - 1 and teil.endswith(".md") else "Ordner"
+        marke = dar.kennung_aus_name(teil)
+        aus.append(f"{art} ~{marke}" if marke else f"{art} ohne Kennung")
+    return "/".join(aus)
 
 
 def _sicher(pfad: str) -> bool:
@@ -310,7 +341,8 @@ class _Ordnerkarte:
 
 
 def _tun(trocken: bool, zahlen: Counter, art: str, text: str, aktion: Callable[[], Any]) -> None:
-    """Eine Aenderung im Kern ausfuehren oder im Trockenlauf nur ansagen."""
+    """Eine Aenderung im Kern ausfuehren oder im Trockenlauf nur ansagen. ``text`` geht ins
+    Protokoll - also ohne Titel (Pfade nur ueber ``_pfad_kurz``)."""
     if trocken:
         _log(f"TROCKEN wuerde {art}: {text}")
     else:
@@ -329,7 +361,7 @@ def _datei_abgleichen(kern: rk.RowboatKern, pfad: str, neu: str, alt: tuple[str,
                       trocken: bool, zahlen: Counter) -> None:
     """Eine Datei schreiben, wenn sich der verwaltete Teil geaendert hat; Nutzertext bleibt."""
     if alt is None:
-        _tun(trocken, zahlen, "neu", pfad, lambda: kern.schreiben(pfad, neu))
+        _tun(trocken, zahlen, "neu", _pfad_kurz(pfad), lambda: kern.schreiben(pfad, neu))
         return
     alt_text, etag = alt
     if _stand(alt_text) is not None and _stand(alt_text) == _stand(neu):
@@ -338,16 +370,18 @@ def _datei_abgleichen(kern: rk.RowboatKern, pfad: str, neu: str, alt: tuple[str,
     try:
         text = dar.zusammenfuehren(alt_text, neu)
     except ValueError as exc:
-        _log(f"uebersprungen {pfad}: {exc}")
+        _log(f"uebersprungen {_pfad_kurz(pfad)}: ohne Grenzlinie, Nutzertext nicht abgrenzbar "
+             f"({_fehler_kurz(exc)})")
         zahlen["uebersprungen"] += 1
         return
     try:
-        _tun(trocken, zahlen, "geschrieben", pfad,
+        _tun(trocken, zahlen, "geschrieben", _pfad_kurz(pfad),
              lambda: kern.schreiben(pfad, text, erwartet_etag=etag))
     except rk.EtagKonflikt:
         zahlen["geschrieben"] -= 1
         zahlen["konflikt"] += 1
-        _log(f"Konflikt {pfad}: seit dem Lesen geaendert - uebersprungen (Konfliktregel kommt in Stufe 2)")
+        _log(f"Konflikt {_pfad_kurz(pfad)}: seit dem Lesen geaendert - uebersprungen "
+             f"(Konfliktregel kommt in Stufe 2)")
 
 
 def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, karte: _Ordnerkarte,
@@ -364,7 +398,7 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
     if daten is None:
         for name in vorhanden:
             pfad = f"{PROJEKTE}/{name}"
-            _tun(trocken, zahlen, "Papierkorb", f"{pfad} (Bubble geloescht)",
+            _tun(trocken, zahlen, "Papierkorb", f"{_pfad_kurz(pfad)} (Bubble geloescht)",
                  lambda p=pfad: kern.in_papierkorb(p))
             if not trocken:
                 karte.entfernt(name)
@@ -374,7 +408,7 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
     soll_name = dar.ordner_name(bubble)
     soll = f"{PROJEKTE}/{soll_name}"
     if not _sicher(f"{soll}/{UEBERSICHT}"):
-        _log(f"uebersprungen Bubble ~{dar.kurzkennung(bubble_id)}: Ordnername nicht sicher ({soll_name!r})")
+        _log(f"uebersprungen Bubble ~{dar.kurzkennung(bubble_id)}: Ordnername nicht sicher")
         zahlen["uebersprungen"] += 1
         return zahlen
     if soll_name in vorhanden:
@@ -382,11 +416,11 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
     elif vorhanden:
         ist_name = vorhanden[0]
         if karte.belegt(soll_name):
-            _log(f"uebersprungen Bubble ~{dar.kurzkennung(bubble_id)}: {soll} gibt es schon, "
-                 f"gehoert aber nicht zu ihr - {PROJEKTE}/{ist_name} bleibt")
+            _log(f"uebersprungen Bubble ~{dar.kurzkennung(bubble_id)}: {_pfad_kurz(soll)} gibt es "
+                 f"schon, gehoert aber nicht zu ihr - {_pfad_kurz(f'{PROJEKTE}/{ist_name}')} bleibt")
             zahlen["uebersprungen"] += 1
             return zahlen
-        _tun(trocken, zahlen, "umbenannt", f"{PROJEKTE}/{ist_name} -> {soll}",
+        _tun(trocken, zahlen, "umbenannt", f"{_pfad_kurz(f'{PROJEKTE}/{ist_name}')} -> {_pfad_kurz(soll)}",
              lambda: kern.umbenennen(f"{PROJEKTE}/{ist_name}", soll))
         if not trocken:
             karte.umbenannt(ist_name, soll_name)
@@ -403,7 +437,8 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
         ist_name = None
     for name in vorhanden:
         if name not in (ist_name, soll_name):
-            _log(f"Doppel unberuehrt: {PROJEKTE}/{name} gehoert auch zu Bubble ~{dar.kurzkennung(bubble_id)}")
+            _log(f"Doppel unberuehrt: {_pfad_kurz(f'{PROJEKTE}/{name}')} gehoert auch zu Bubble "
+                 f"~{dar.kurzkennung(bubble_id)}")
             zahlen["doppel"] += 1
     ist = f"{PROJEKTE}/{ist_name}" if ist_name else None
 
@@ -420,7 +455,7 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
             if e["kind"] != "file" or not n.endswith(".md") or n.startswith("_"):
                 continue
             if not _sicher(f"{ist}/{n}"):
-                _log(f"unberuehrt {ist}/{n}: Name nicht sicher ansprechbar")
+                _log(f"unberuehrt {_pfad_kurz(f'{ist}/{n}')}: Name nicht sicher ansprechbar")
                 continue
             namen.append(n)
         return sorted(namen)
@@ -438,16 +473,18 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
             continue
         ziel = soll_datei[kid]
         if ziel in namen or ziel in umbenannt.values():
-            _log(f"Doppel unberuehrt: {ist}/{name} (Karte ~{dar.kurzkennung(kid)} hat schon {ziel})")
+            _log(f"Doppel unberuehrt: {_pfad_kurz(f'{ist}/{name}')} (Karte ~{dar.kurzkennung(kid)} "
+                 f"hat schon {_pfad_kurz(f'{ist}/{ziel}')})")
             zahlen["doppel"] += 1
             continue
         try:
-            _tun(trocken, zahlen, "umbenannt", f"{ist}/{name} -> {ziel}",
+            _tun(trocken, zahlen, "umbenannt",
+                 f"{_pfad_kurz(f'{ist}/{name}')} -> {_pfad_kurz(f'{ist}/{ziel}')}",
                  lambda von=f"{ist}/{name}", nach=f"{ist}/{ziel}": kern.umbenennen(von, nach))
         except rk.ZielBelegt:
             zahlen["umbenannt"] -= 1
             zahlen["uebersprungen"] += 1
-            _log(f"uebersprungen {ist}/{name}: {ziel} ist belegt")
+            _log(f"uebersprungen {_pfad_kurz(f'{ist}/{name}')}: {_pfad_kurz(f'{ist}/{ziel}')} ist belegt")
             continue
         umbenannt[name] = ziel
     if umbenannt and not trocken:
@@ -486,11 +523,11 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
         pfad = f"{soll}/{name}"
         alt = alt_nach_id.get(kid)
         if alt is None and name in belegte_namen:
-            _log(f"uebersprungen {pfad}: Name belegt von einer Datei ohne diese Karte")
+            _log(f"uebersprungen {_pfad_kurz(pfad)}: Name belegt von einer Datei ohne diese Karte")
             zahlen["uebersprungen"] += 1
             continue
         if not _sicher(pfad):
-            _log(f"uebersprungen Karte ~{dar.kurzkennung(kid)}: Dateiname nicht sicher ({name!r})")
+            _log(f"uebersprungen Karte ~{dar.kurzkennung(kid)}: Dateiname nicht sicher")
             zahlen["uebersprungen"] += 1
             continue
         _datei_abgleichen(kern, pfad, dar.karte_zu_md(nach_id[kid], kanten, nach_id), alt, trocken, zahlen)
@@ -498,12 +535,13 @@ def _bubble_im_kern(kern: rk.RowboatKern, bubble_id: str, daten: tuple | None, k
     # 5) Karten, die es in der DB nicht mehr gibt -> Papierkorb.
     if weg and not karten:
         _log(f"Sicherung: die DB nennt fuer Bubble ~{dar.kurzkennung(bubble_id)} keine Karten, "
-             f"{len(weg)} Karten-Datei(en) in {ist} bleiben liegen - bitte von Hand pruefen")
+             f"{len(weg)} Karten-Datei(en) in {_pfad_kurz(ist or '')} bleiben liegen - bitte von "
+             f"Hand pruefen")
         zahlen["uebersprungen"] += len(weg)
     else:
         for name in weg:
             pfad = f"{ist}/{name}"
-            _tun(trocken, zahlen, "Papierkorb", f"{pfad} (Karte geloescht)",
+            _tun(trocken, zahlen, "Papierkorb", f"{_pfad_kurz(pfad)} (Karte geloescht)",
                  lambda p=pfad: kern.in_papierkorb(p))
     return zahlen
 
@@ -515,7 +553,7 @@ def _bubbles_in_kern(by_bubble: dict[str, list], container: str, label: str,
     try:
         kern = kern or _kern_bauen()
     except rk.KernFehler as exc:
-        _log(f"Kern nicht nutzbar - nichts geschrieben, Outbox bleibt offen: {exc}")
+        _log(f"Kern nicht nutzbar - nichts geschrieben, Outbox bleibt offen: {_fehler_kurz(exc)}")
         return []
     karte = _Ordnerkarte(kern)
     applied_ids: list = []
@@ -528,7 +566,7 @@ def _bubbles_in_kern(by_bubble: dict[str, list], container: str, label: str,
                  f"{kern.anzeige}: {kurz} [{label}]")
             applied_ids.extend(ids)
         except Exception as e:  # noqa: BLE001 - eine Bubble darf die anderen nicht aufhalten
-            _log(f"Bubble ~{dar.kurzkennung(bubble_id)} FEHLER: {e}")
+            _log(f"Bubble ~{dar.kurzkennung(bubble_id)} FEHLER: {_fehler_kurz(e)}")
     return applied_ids
 
 
@@ -628,7 +666,7 @@ def listen_forever(container: str) -> None:
         n = drain_outbox(container, hash_store)
         print(f"[worker_a] initial drain applied {n} events", flush=True)
     except Exception as e:
-        print(f"[worker_a] initial drain error: {e}", flush=True)
+        print(f"[worker_a] initial drain error: {_fehler_kurz(e)}", flush=True)
     while not _shutdown:
         time.sleep(min(POLL_FALLBACK_SEC, 5))
         if _shutdown:
@@ -636,7 +674,7 @@ def listen_forever(container: str) -> None:
         try:
             drain_outbox(container, hash_store)
         except Exception as e:
-            print(f"[worker_a] drain error: {e}", flush=True)
+            print(f"[worker_a] drain error: {_fehler_kurz(e)}", flush=True)
 
 
 def _main() -> int:
