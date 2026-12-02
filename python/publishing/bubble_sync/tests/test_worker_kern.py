@@ -54,7 +54,7 @@ def welt(monkeypatch):
     attrappe = KernAttrappe()
     kern = rk.RowboatKern("http://kern.test:48765", attrappe.token, transport=attrappe)
     db = DB()
-    db.bubbles[B_FEST] = {"id": B_FEST, "title": "Stadtfest", "status": "active", "tags": ["fest"],
+    db.bubbles[B_FEST] = {"id": B_FEST, "title": "Lesenacht", "status": "active", "tags": ["fest"],
                           "description": "Ein Fest in der Stadt.", "metadata": {}}
     db.karten[K_BUEHNE] = {"id": K_BUEHNE, "title": "Bühnenplan", "linked_idea_id": B_FEST,
                            "node_type": "note", "content": "Aufbau um acht.", "content_json": None}
@@ -90,7 +90,7 @@ def datei(welt, karten_id):
 def test_neue_bubble_landet_im_kern(welt):
     assert lauf(welt, B_FEST) == [f"zeile-{B_FEST[:4]}"]
     o = ordner(welt, B_FEST)
-    assert o == f"{PROJ}/VibeMind - Stadtfest ~{B_FEST.replace('-', '')[:8]}"
+    assert o == f"{PROJ}/VibeMind - Lesenacht ~{B_FEST.replace('-', '')[:8]}"
     assert welt.attrappe.unter(o) == sorted([f"{o}/_overview.md", datei(welt, K_BUEHNE),
                                              datei(welt, K_SPONS_A), datei(welt, K_SPONS_B)])
     # gleiche Titel -> zwei Dateien
@@ -175,7 +175,7 @@ def test_titel_geaendert_umbenennen_statt_neu(welt):
     alt_ordner = ordner(welt, B_FEST)
     alt_karte = datei(welt, K_BUEHNE)
     welt.attrappe.lege(alt_karte, welt.attrappe.text(alt_karte) + "\nNotiz bleibt\n")
-    welt.db.bubbles[B_FEST]["title"] = "Stadtfest Sommer"
+    welt.db.bubbles[B_FEST]["title"] = "Lesenacht Sommer"
     welt.db.karten[K_BUEHNE]["title"] = "Bühnenplan neu"
     welt.attrappe.aufrufe.clear()
     lauf(welt, B_FEST)
@@ -192,7 +192,7 @@ def test_titel_geaendert_umbenennen_statt_neu(welt):
 
 
 def test_zuordnung_ueber_kennung_nicht_titel(welt):
-    welt.db.bubbles[B_ZELT] = {"id": B_ZELT, "title": "Stadtfest", "status": "", "tags": [],
+    welt.db.bubbles[B_ZELT] = {"id": B_ZELT, "title": "Lesenacht", "status": "", "tags": [],
                                "description": "", "metadata": {}}
     welt.db.karten[K_ZELT] = {"id": K_ZELT, "title": "Bühnenplan", "linked_idea_id": B_ZELT,
                               "node_type": "note", "content": "Zeltlager", "content_json": None}
@@ -230,14 +230,14 @@ def test_sicherung_keine_karten_nichts_in_den_papierkorb(welt, capsys):
 
 
 def test_alter_ordner_ohne_kennung_wird_gefunden_und_umbenannt(welt):
-    alt = f"{PROJ}/VibeMind - Stadtfest"
+    alt = f"{PROJ}/VibeMind - Lesenacht"
     welt.attrappe.lege(f"{alt}/_overview.md", render_overview(bubble_id=B_FEST, overview_body="# alt\n"))
     note = {"id": K_BUEHNE, "title": "Bühnenplan", "content": "alt", "tags": [], "node_type": "note",
             "is_canvas": True, "has_content_json": False, "reformat_pending": False}
     welt.attrappe.lege(f"{alt}/Bühnenplan.md",
-                       render_canvas_note(note, bubble_id=B_FEST, folder_name="VibeMind - Stadtfest")
+                       render_canvas_note(note, bubble_id=B_FEST, folder_name="VibeMind - Lesenacht")
                        + "\nalte Nutzernotiz\n")
-    welt.attrappe.lege(f"{PROJ}/VibeMind - TODO Stadtfest/_overview.md",
+    welt.attrappe.lege(f"{PROJ}/VibeMind - TODO Lesenacht/_overview.md",
                        render_overview(bubble_id=B_FEST, overview_body="# geschuetzt\n"))
     lauf(welt, B_FEST)
     o = ordner(welt, B_FEST)
@@ -245,7 +245,7 @@ def test_alter_ordner_ohne_kennung_wird_gefunden_und_umbenannt(welt):
     assert welt.attrappe.text(datei(welt, K_BUEHNE)).endswith("alte Nutzernotiz\n")
     assert "Aufbau um acht." in welt.attrappe.text(datei(welt, K_BUEHNE))
     assert len(welt.attrappe.unter(o)) == 4
-    assert f"{PROJ}/VibeMind - TODO Stadtfest/_overview.md" in welt.attrappe.dateien   # nie angefasst
+    assert f"{PROJ}/VibeMind - TODO Lesenacht/_overview.md" in welt.attrappe.dateien   # nie angefasst
 
 
 def test_boeser_titel_bleibt_unter_projects(welt):
@@ -282,7 +282,7 @@ def test_drain_kern_markiert_erledigt(welt, monkeypatch):
 
 def test_trockenlauf_schreibt_nichts_und_markiert_nichts(welt, monkeypatch, capsys):
     lauf(welt, B_FEST)
-    welt.db.bubbles[B_FEST]["title"] = "Stadtfest Sommer"
+    welt.db.bubbles[B_FEST]["title"] = "Lesenacht Sommer"
     welt.db.karten[K_BUEHNE]["content"] = "anders"
     del welt.db.karten[K_SPONS_B]
     welt.attrappe.aufrufe.clear()
@@ -359,7 +359,7 @@ def test_ohne_variable_alter_weg_und_kein_kern(monkeypatch, trocken):
 
     class FakeRepo:
         def get(self, bubble_id):
-            return types.SimpleNamespace(title="Stadtfest")
+            return types.SimpleNamespace(title="Lesenacht")
 
     class FakePublisher:
         def publish_bubble(self, bubble_id):

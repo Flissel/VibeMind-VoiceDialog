@@ -1,6 +1,6 @@
 """Prueft die Markdown-Darstellung fuer den Rowboat-Abgleich (darstellung.py, unverdrahtet).
 
-Alle Beispiele sind erfunden (Bubble "Stadtfest"); Kennungen werden zur Laufzeit gebaut.
+Alle Beispiele sind erfunden (Bubble "Lesenacht"); Kennungen werden zur Laufzeit gebaut.
 """
 import copy
 import json
@@ -82,11 +82,11 @@ VERLUSTFREIE_BEISPIELE = {
                        {"role": "Helfer*in", "want": "Schichten tauschen", "benefit": ""},
                        {"want": "nur Wunsch"}],
                    "personas": [{"name": "Familie", "role": "Gast", "goals": ["Spaß"]}]},
-    "hierarchy": {"type": "hierarchy", "title": "Gliederung", "root_concept": "Stadtfest",
+    "hierarchy": {"type": "hierarchy", "title": "Gliederung", "root_concept": "Lesenacht",
                   "levels": [
                       {"level": 1, "name": "Bereiche", "description": "oben",
                        "items": [{"name": "Bühne", "children": ["Ton", "Licht"]},
-                                 {"name": "Zeltlager", "description": "Nacht", "parent": "Stadtfest"}]},
+                                 {"name": "Zeltlager", "description": "Nacht", "parent": "Lesenacht"}]},
                       {"level": 2, "items": [{"name": "Ton → laut", "children": []}]},
                       {"level": 3, "name": "", "description": "", "items": []}],
                   "relationships": [{"from": "Bühne", "to": "Ton", "type": "parent_child", "strength": 5},
@@ -180,7 +180,7 @@ def test_unpassendes_markdown_gibt_none():
         {"name": "Offen", "cards": [{"title": "Logo", "description": "für Banner", "priority": "high",
                                      "labels": ["Druck"]}]},
         {"name": "Fertig", "cards": []}]},
-    {"type": "mindmap", "title": "Messe", "center": {"label": "Stadtfest", "description": "Mitte"},
+    {"type": "mindmap", "title": "Messe", "center": {"label": "Lesenacht", "description": "Mitte"},
      "branches": [{"label": "Licht", "children": [{"label": "Lampen", "children": [{"label": "LED"}]}]}]},
     {"type": "flowchart", "title": "Antrag", "description": "Weg zum Platz",
      "nodes": [{"id": "s", "type": "start", "label": "Start"},
@@ -242,8 +242,8 @@ def test_unbekannte_felder_machen_die_karte_nur_hin():
 # ── Namen ────────────────────────────────────────────────────────────────────
 
 def test_namen_tragen_die_kennung():
-    bubble = {"id": BUBBLE_ID, "title": "Stadtfest"}
-    assert d.ordner_name(bubble) == f"VibeMind - Stadtfest ~{BUBBLE_ID.replace('-', '')[:8]}"
+    bubble = {"id": BUBBLE_ID, "title": "Lesenacht"}
+    assert d.ordner_name(bubble) == f"VibeMind - Lesenacht ~{BUBBLE_ID.replace('-', '')[:8]}"
     karte = {"id": K_BUEHNE, "title": "Bühnenplan"}
     name = d.karten_datei(karte)
     assert name == f"Bühnenplan ~{K_BUEHNE[:8]}.md"
@@ -294,7 +294,7 @@ def _karten():
         K_ZELT: {"id": K_ZELT, "title": "Sponsoren", "linked_idea_id": BUBBLE_ID, "node_type": "note",
                  "content": "", "content_json": json.dumps({"type": "mindmap", "center": {"label": "Zelt"},
                                                             "branches": []})},
-        K_PAPIER: {"id": K_PAPIER, "title": "White Paper 2 von 3: Stadtfest", "linked_idea_id": BUBBLE_ID,
+        K_PAPIER: {"id": K_PAPIER, "title": "White Paper 2 von 3: Lesenacht", "linked_idea_id": BUBBLE_ID,
                    "node_type": "dokument", "content": "# Einleitung\n\nText.\n\n## Quellen\neigene Liste\n",
                    "content_json": {},
                    "metadata": {"art": "white_paper", "quellen": [K_BUEHNE, K_SPONSOREN, "fehlt-1"]}},
@@ -366,9 +366,9 @@ def test_white_paper():
     md = d.karte_zu_md(karten[K_PAPIER], KANTEN, karten)
     fm = d.frontmatter_lesen(md)
     assert fm["typ"] == "white_paper" and fm["nur_lesen"] == "ja" and fm["format"] == "white_paper"
-    assert fm["title"] == "White Paper 2 von 3: Stadtfest"
+    assert fm["title"] == "White Paper 2 von 3: Lesenacht"
     assert fm["quellen"] == [K_BUEHNE, K_SPONSOREN, "fehlt-1"]
-    assert "# White Paper 2 von 3: Stadtfest\n" in md
+    assert "# White Paper 2 von 3: Lesenacht\n" in md
     quellen = md.rsplit("\n## Quellen\n", 1)[1].split("\n## Verbindungen")[0]
     assert f"- [[{d.karten_datei(karten[K_BUEHNE])[:-3]}]]" in quellen
     assert f"- [[{d.karten_datei(karten[K_SPONSOREN])[:-3]}]]" in quellen
@@ -394,18 +394,18 @@ def test_karte_ganz_hin_und_zurueck():
 
 def test_bubble_uebersicht():
     karten = _karten()
-    bubble = {"id": BUBBLE_ID, "title": "Stadtfest", "status": "active", "tags": ["fest", "sommer"],
+    bubble = {"id": BUBBLE_ID, "title": "Lesenacht", "status": "active", "tags": ["fest", "sommer"],
               "description": "Ein Fest in der Stadt.", "metadata": {"wurzeln": [K_BUEHNE, K_BUEHNE]}}
     md = d.bubble_zu_md(bubble, list(karten.values()))
     fm = d.frontmatter_lesen(md)
     assert fm["idea_id"] == BUBBLE_ID and fm["typ"] == "bubble" and fm["quelle"] == "vibemind"
-    assert fm["title"] == "Stadtfest" and fm["status"] == "active"
+    assert fm["title"] == "Lesenacht" and fm["status"] == "active"
     assert fm["tags"] == ["fest", "sommer"] and fm["wurzeln"] == [K_BUEHNE]
     assert "stand" in fm
     for k in (K_BUEHNE, K_SPONSOREN, K_ZELT):
         assert f"[[{d.karten_datei(karten[k])[:-3]}]]" in md
     assert "## White Paper\n- [[" in md
-    alt = d.bubble_zu_md({"id": BUBBLE_ID, "title": "Stadtfest", "metadata": {"wurzel": K_ZELT}}, [])
+    alt = d.bubble_zu_md({"id": BUBBLE_ID, "title": "Lesenacht", "metadata": {"wurzel": K_ZELT}}, [])
     assert d.frontmatter_lesen(alt)["wurzeln"] == [K_ZELT]
     assert "_Noch keine Karten._" in alt
 

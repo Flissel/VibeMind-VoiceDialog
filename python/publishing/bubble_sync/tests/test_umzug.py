@@ -43,7 +43,7 @@ def _alt_ordner(attrappe, name, bubble_id, karten=()):
 def welt(monkeypatch):
     attrappe = KernAttrappe()
     kern = rk.RowboatKern("http://kern.test:48765", attrappe.token, transport=attrappe)
-    bubbles = {B_FEST: {"id": B_FEST, "title": "Stadtfest", "status": "active", "tags": [],
+    bubbles = {B_FEST: {"id": B_FEST, "title": "Lesenacht", "status": "active", "tags": [],
                         "description": "", "metadata": {}},
                B_TODO: {"id": B_TODO, "title": "TODO Bühnenplan", "status": "", "tags": [],
                         "description": "", "metadata": {}}}
@@ -58,7 +58,7 @@ def welt(monkeypatch):
 
     monkeypatch.setattr(wa, "_bubble_daten", daten)
     monkeypatch.delenv(umzug.BESTAETIGUNG_ENV, raising=False)
-    _alt_ordner(attrappe, "VibeMind - Stadtfest", B_FEST, [(K_BUEHNE, "Bühnenplan")])
+    _alt_ordner(attrappe, "VibeMind - Lesenacht", B_FEST, [(K_BUEHNE, "Bühnenplan")])
     _alt_ordner(attrappe, "VibeMind - Zeltlager", B_WAISE, [(_kennung(0x52), "Sponsoren")])
     _alt_ordner(attrappe, "VibeMind - TODO Bühnenplan", B_TODO)
     attrappe.lege(f"{PROJ}/VibeMind - Ohne Kennung/_overview.md", "---\ntitle: frei\n---\nText")
@@ -80,9 +80,9 @@ def test_trockenlauf_ist_standard_und_aendert_nichts(welt):
     vorher = dict(welt.attrappe.dateien)
     assert welt.lauf() == 0
     assert welt.attrappe.dateien == vorher and welt.attrappe.schreibende() == []
-    soll = d.ordner_name({"id": B_FEST, "title": "Stadtfest"})
-    assert _zeile(welt, "VibeMind - Stadtfest").startswith("umbenennen")
-    assert soll in _zeile(welt, "VibeMind - Stadtfest")
+    soll = d.ordner_name({"id": B_FEST, "title": "Lesenacht"})
+    assert _zeile(welt, "VibeMind - Lesenacht").startswith("umbenennen")
+    assert soll in _zeile(welt, "VibeMind - Lesenacht")
     assert _zeile(welt, "VibeMind - Zeltlager").startswith("Papierkorb")
     assert "Waise" in _zeile(welt, "VibeMind - Zeltlager")
     for name, grund in (("VibeMind - TODO Bühnenplan", "TODO"), ("VibeMind - Ohne Kennung", "ohne idea_id"),
@@ -103,9 +103,9 @@ def test_ausfuehren_ohne_bestaetigung_tut_nichts(welt):
 def test_ausfuehren_mit_bestaetigung(welt, monkeypatch):
     monkeypatch.setenv(umzug.BESTAETIGUNG_ENV, "1")
     assert welt.lauf("--ausfuehren") == 0
-    soll = f"{PROJ}/{d.ordner_name({'id': B_FEST, 'title': 'Stadtfest'})}"
+    soll = f"{PROJ}/{d.ordner_name({'id': B_FEST, 'title': 'Lesenacht'})}"
     karte = f"{soll}/{d.karten_datei({'id': K_BUEHNE, 'title': 'Bühnenplan'})}"
-    assert welt.attrappe.unter(f"{PROJ}/VibeMind - Stadtfest") == []
+    assert welt.attrappe.unter(f"{PROJ}/VibeMind - Lesenacht") == []
     assert welt.attrappe.unter(soll) == sorted([f"{soll}/_overview.md", karte])
     assert "Aufbau um acht." in welt.attrappe.text(karte)
     assert welt.attrappe.text(karte).endswith("\nNotiz\n")                 # Nutzertext bleibt
@@ -121,7 +121,7 @@ def test_ausfuehren_mit_bestaetigung(welt, monkeypatch):
     welt.attrappe.aufrufe.clear()
     welt.ausgabe.clear()
     assert welt.lauf("--ausfuehren") == 0
-    assert _zeile(welt, d.ordner_name({"id": B_FEST, "title": "Stadtfest"})).startswith("neu darstellen")
+    assert _zeile(welt, d.ordner_name({"id": B_FEST, "title": "Lesenacht"})).startswith("neu darstellen")
     assert welt.attrappe.schreibende() == []
 
 
@@ -136,12 +136,12 @@ def test_hoechstgrenze_bricht_ab(welt, monkeypatch):
 
 
 def test_doppel_und_belegtes_ziel_bleiben_unberuehrt(welt, monkeypatch):
-    soll = d.ordner_name({"id": B_FEST, "title": "Stadtfest"})
+    soll = d.ordner_name({"id": B_FEST, "title": "Lesenacht"})
     _alt_ordner(welt.attrappe, soll, B_FEST)              # neuer Ordner gibt es schon
     plan = {s.ordner: s for s in umzug.planen(welt.kern, welt.lebende)}
     assert plan[soll].aktion == umzug.NEU
-    assert plan["VibeMind - Stadtfest"].aktion == umzug.UNBERUEHRT
-    assert "Doppel" in plan["VibeMind - Stadtfest"].grund
+    assert plan["VibeMind - Lesenacht"].aktion == umzug.UNBERUEHRT
+    assert "Doppel" in plan["VibeMind - Lesenacht"].grund
 
 
 def test_keine_lebenden_bubbles_bricht_ab(welt):

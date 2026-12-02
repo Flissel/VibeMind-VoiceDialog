@@ -1,7 +1,7 @@
 """Prueft den Client fuer den Kern der eingebetteten Rowboat-App (rowboat_kern.py).
 
 Nur gegen die Attrappe im Speicher (_kern_attrappe.py) - kein Netz, kein echter Kern.
-Alle Beispieldaten sind erfunden (Stadtfest, Buehnenplan, Sponsoren, Zeltlager).
+Alle Beispieldaten sind erfunden (Lesenacht, Buehnenplan, Sponsoren, Zeltlager).
 """
 import json
 import sys
@@ -16,7 +16,7 @@ from publishing.bubble_sync import rowboat_kern as rk  # noqa: E402
 from _kern_attrappe import KernAttrappe  # noqa: E402
 
 GEHEIM = "geheimer-testschluessel-0815"
-P = "knowledge/Projects/VibeMind - Stadtfest ~ab12cd34"
+P = "knowledge/Projects/VibeMind - Lesenacht ~ab12cd34"
 
 
 @pytest.fixture
@@ -104,7 +104,7 @@ def test_pfad_abgewiesen(pfad):
 
 def test_wurzel_nur_zum_auflisten(kern, attrappe):
     attrappe.lege(f"{P}/_overview.md", "x")
-    assert [e["name"] for e in kern.liste()] == ["VibeMind - Stadtfest ~ab12cd34"]
+    assert [e["name"] for e in kern.liste()] == ["VibeMind - Lesenacht ~ab12cd34"]
     with pytest.raises(rk.PfadAbgewiesen):
         kern.lesen("knowledge/Projects")
 

@@ -24,7 +24,7 @@ Grundsaetze:
 Aufbau eines Formatteils (Beispiel SWOT)::
 
     **Format:** SWOT-Analyse
-    **Titel:** Stadtfest
+    **Titel:** Lesenacht
     <!-- weitere-felder: {"metadata": {...}} -->
 
     ### Stärken
