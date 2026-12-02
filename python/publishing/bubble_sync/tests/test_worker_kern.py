@@ -1,4 +1,5 @@
-"""Worker A auf dem Kern-Weg (VIBEMIND_BUBBLE_SYNC_ZIEL=kern, Standard) - nur gegen Attrappen.
+"""Worker A auf dem Kern-Weg (nur bei ausdruecklichem VIBEMIND_BUBBLE_SYNC_ZIEL=kern; Standard
+ist der alte Weg in die PC-Kopie) - nur gegen Attrappen.
 
 Kern: _kern_attrappe.KernAttrappe (im Speicher, dieselbe Leitung wie POST /rpc/workspace:*).
 DB: ein Woerterbuch statt public.ideas/canvas_nodes/canvas_edges; die Outbox-Abfragen werden
@@ -65,7 +66,7 @@ def welt(monkeypatch):
                       "edge_type": "expanded_from"})
     monkeypatch.setattr(wa, "_bubble_daten", db.daten)
     monkeypatch.setattr(wa, "_kern_bauen", lambda: kern)
-    monkeypatch.delenv(wa.ZIEL_ENV, raising=False)
+    monkeypatch.setenv(wa.ZIEL_ENV, "kern")          # der Kern-Weg greift nur ausdruecklich
     monkeypatch.delenv(wa.DRY_RUN_ENV, raising=False)
     wa._trocken_gesehen.clear()
     return types.SimpleNamespace(attrappe=attrappe, kern=kern, db=db)
@@ -324,8 +325,57 @@ def test_schalter_pc_nimmt_den_alten_weg(welt, monkeypatch):
     monkeypatch.setenv(wa.ZIEL_ENV, "irgendwas")
     with pytest.raises(ValueError):
         wa._republish_bubbles({B_FEST: ["z"]}, "behaelter", {}, "test")
-    monkeypatch.delenv(wa.ZIEL_ENV)
+    for leer in ("", "  "):
+        monkeypatch.setenv(wa.ZIEL_ENV, leer)
+        assert wa._ziel() == "pc"
+    monkeypatch.setenv(wa.ZIEL_ENV, " KERN ")
     assert wa._ziel() == "kern"
+    monkeypatch.delenv(wa.ZIEL_ENV)
+    assert wa._ziel() == "pc"
+
+
+@pytest.mark.parametrize("trocken", [None, "1"])
+def test_ohne_variable_alter_weg_und_kein_kern(monkeypatch, trocken):
+    """Nach Merge und Neustart ohne VIBEMIND_BUBBLE_SYNC_ZIEL: alter Weg, RowboatKern wird nie
+    gebaut und keine Fern-Datei gelesen - auch nicht mit gesetztem Trockenlauf."""
+    monkeypatch.delenv(wa.ZIEL_ENV, raising=False)
+    if trocken:
+        monkeypatch.setenv(wa.DRY_RUN_ENV, trocken)
+    else:
+        monkeypatch.delenv(wa.DRY_RUN_ENV, raising=False)
+    wa._trocken_gesehen.clear()
+
+    def verboten(*a, **k):
+        raise AssertionError("RowboatKern darf ohne ZIEL=kern nicht gebaut werden")
+
+    monkeypatch.setattr(rk.RowboatKern, "__init__", verboten)
+    monkeypatch.setattr(rk, "fern_ziel_laden", verboten)
+    monkeypatch.setattr(wa, "_kern_bauen", verboten)
+    monkeypatch.setattr(wa, "_bubbles_in_kern", verboten)
+    monkeypatch.setattr(wa, "_record_folder_hashes", lambda *a, **k: 0)
+    ausgefuehrt = _outbox(monkeypatch, IDEA_ROWS, CANVAS_ROWS)
+
+    veroeffentlicht = []
+
+    class FakeRepo:
+        def get(self, bubble_id):
+            return types.SimpleNamespace(title="Stadtfest")
+
+    class FakePublisher:
+        def publish_bubble(self, bubble_id):
+            veroeffentlicht.append(bubble_id)
+
+    fake_data = types.ModuleType("data")
+    fake_data.IdeasRepository = FakeRepo
+    fake_pub = types.ModuleType("publishing.ideas_publisher")
+    fake_pub.IdeasPublisher = FakePublisher
+    monkeypatch.setitem(sys.modules, "data", fake_data)
+    monkeypatch.setitem(sys.modules, "publishing.ideas_publisher", fake_pub)
+
+    assert wa.drain_outbox("behaelter", {}) == 2               # wie bisher: beide Zeilen erledigt
+    assert veroeffentlicht == [B_FEST]
+    assert any("mark_ideas_outbox_applied" in s for s in ausgefuehrt)
+    assert any("mark_canvas_outbox_applied" in s for s in ausgefuehrt)
 
 
 def test_bubble_daten_sql_nur_lesend(monkeypatch):

@@ -17,7 +17,10 @@ whose hash matches what Worker A just stored.
 Kill-switch: VIBEMIND_BUBBLE_SYNC_ENABLED (default off).
 
 Ziel (Stufe 1b-1, Rowboat-Abgleich): VIBEMIND_BUBBLE_SYNC_ZIEL
-  - ``kern`` (Standard): direkt in den Kern der eingebetteten Rowboat-App ueber
+  - ``pc`` (Standard, auch ohne Variable): der alte Weg (publish_bubble in die PC-Kopie
+    ``~/.rowboat/knowledge``), unveraendert. Nach Merge und Neustart aendert sich also von
+    selbst nichts; der Kern wird nur bei ausdruecklichem ``ZIEL=kern`` ueberhaupt angesprochen.
+  - ``kern`` (nur ausdruecklich): direkt in den Kern der eingebetteten Rowboat-App ueber
     ``rowboat_kern.RowboatKern`` (``POST /rpc/workspace:*``, Ziel und Schluessel aus der
     Fern-Datei). Darstellung mit ``darstellung.py``: Ordner ``VibeMind - {Titel} ~{kurz}``,
     ``_overview.md`` und je Karte ``{Titel} ~{kurz}.md``. Je betroffener Bubble wird ihr Ordner
@@ -27,7 +30,6 @@ Ziel (Stufe 1b-1, Rowboat-Abgleich): VIBEMIND_BUBBLE_SYNC_ZIEL
     mit ``expectedEtag``, bei Konflikt die Datei ueberspringen (Konfliktregel erst in Stufe 2);
     Nutzertext unter der Grenzlinie bleibt; geloeschte Karte/Bubble -> Rowboat-Papierkorb.
     Die Hash-Datei wird auf diesem Weg nicht geschrieben (Echo-Erkennung ueber ``stand``).
-  - ``pc``: der alte Weg (publish_bubble in die PC-Kopie ``~/.rowboat/knowledge``), unveraendert.
 Trockenlauf: VIBEMIND_BUBBLE_SYNC_DRY_RUN=1 - auf dem Kern-Weg nur lesen und protokollieren, was
 geschrieben/umbenannt/in den Papierkorb gelegt wuerde; Outbox-Zeilen bleiben offen.
 
@@ -118,9 +120,9 @@ def _record_folder_hashes(bubble_title: str, hash_store: dict) -> int:
 
 def _republish_bubbles(by_bubble: dict[str, list], container: str, hash_store: dict,
                        label: str) -> list:
-    """Jede betroffene Bubble einmal abgleichen - je nach VIBEMIND_BUBBLE_SYNC_ZIEL in den Kern
-    (Standard) oder auf dem alten Weg in die PC-Kopie. Rueckgabe wie bisher: die Outbox-Zeilen,
-    deren Bubble wirklich fertig wurde."""
+    """Jede betroffene Bubble einmal abgleichen - je nach VIBEMIND_BUBBLE_SYNC_ZIEL auf dem alten
+    Weg in die PC-Kopie (Standard) oder, nur bei ausdruecklichem ``kern``, in den Kern. Rueckgabe
+    wie bisher: die Outbox-Zeilen, deren Bubble wirklich fertig wurde."""
     if _ziel() == "pc":
         return _republish_bubbles_pc(by_bubble, container, hash_store, label)
     return _bubbles_in_kern(by_bubble, container, label)
@@ -128,7 +130,7 @@ def _republish_bubbles(by_bubble: dict[str, list], container: str, hash_store: d
 
 def _republish_bubbles_pc(by_bubble: dict[str, list], container: str, hash_store: dict,
                           label: str) -> list:
-    """Alter Weg (Schalter VIBEMIND_BUBBLE_SYNC_ZIEL=pc). Re-publish each unique bubble once (covers ALL its ideas AND canvas nodes —
+    """Alter Weg (Standard; VIBEMIND_BUBBLE_SYNC_ZIEL leer oder pc). Re-publish each unique bubble once (covers ALL its ideas AND canvas nodes —
     publish_bubble renders both into the one folder). Returns the flat list of
     outbox row-ids whose bubble ACTUALLY published successfully — the caller
     must mark ONLY these applied in their table. A bubble whose repo.get() or
@@ -171,8 +173,11 @@ _trocken_gesehen: set = set()        # Outbox-Zeilen, die ein Trockenlauf schon 
 
 
 def _ziel() -> str:
-    """``kern`` (Standard) oder ``pc``; zur Laufzeit gelesen. Unbekannter Wert -> Fehler, nicht raten."""
-    wert = os.environ.get(ZIEL_ENV, "").strip().lower() or "kern"
+    """``pc`` (Standard, auch ohne Variable) oder ``kern`` (nur ausdruecklich); zur Laufzeit gelesen.
+
+    Am echten Kern darf ohne ausdrueckliches Ja nichts laufen - deshalb ist der Kern-Weg nie der
+    Rueckfall. Unbekannter Wert -> Fehler, nicht raten."""
+    wert = os.environ.get(ZIEL_ENV, "").strip().lower() or "pc"
     if wert not in ("kern", "pc"):
         raise ValueError(f"{ZIEL_ENV}={wert!r} unbekannt (erlaubt: kern, pc)")
     return wert

@@ -1,7 +1,8 @@
 """Kleiner Client fuer den Kern der in VibeMind eingebetteten Rowboat-App (Arbeitsordner ``~/.rowboat``).
 
-Worker A schreibt die Ideen-Bubbles nicht mehr in die PC-Kopie ``~/.rowboat/knowledge``, sondern
-direkt in den Kern, ueber dessen HTTP-Schnittstelle ``POST /rpc/<channel>`` (Kanaele ``workspace:*``).
+Bei ausdruecklichem ``VIBEMIND_BUBBLE_SYNC_ZIEL=kern`` schreibt Worker A die Ideen-Bubbles nicht in
+die PC-Kopie ``~/.rowboat/knowledge`` (das bleibt der Standard), sondern direkt in den Kern, ueber
+dessen HTTP-Schnittstelle ``POST /rpc/<channel>`` (Kanaele ``workspace:*``).
 Ziel und Schluessel stehen in der Fern-Datei (``%LOCALAPPDATA%\\VibeMind\\rowboat-fern.json``,
 Sonderpfad ``ROWBOAT_FERN_DATEI``) - derselbe Lader wie ``spaces/rowboat/scripts/start_desktop.py``
 (``fern_datei_pfad``/``fern_ziel_laden``), nur dass eine FEHLENDE Datei hier ein Fehler ist: ohne
