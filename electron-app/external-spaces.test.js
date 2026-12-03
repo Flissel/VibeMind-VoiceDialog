@@ -72,6 +72,7 @@ function fakeElectron() {
             made.push(this);
         }
         setBounds(bounds) { this.bounds = bounds; }
+        setBackgroundColor(color) { this.background = color; }
     }
     const window = {
         view: undefined,
@@ -427,6 +428,18 @@ test('a custom space gets what an external page gets: own session, no preload, n
         });
         assert.equal(electron.made[0].hooks.length, 0, 'no header is added to any request');
         assert.equal(manager._targets(manager.spaces.get('custom-eins'))[0].headers, undefined);
+    });
+});
+
+test('the view of a custom space is opaque white, so a generated page without a background never shows the scene', () => {
+    withCustomFile({ app: [customEntry()] }, (env) => {
+        const electron = fakeElectron();
+        const manager = customManager(electron, { ...env, SALES_UI_URL: 'https://sales.example.test/' });
+        manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+        manager.show('custom-eins');
+        assert.equal(electron.made[0].background, '#ffffff');
+        manager.show('sales');
+        assert.equal(electron.made[1].background, undefined, 'a listed space keeps its own look');
     });
 });
 

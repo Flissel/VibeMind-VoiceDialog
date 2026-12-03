@@ -317,6 +317,9 @@ class ExternalSpaceManager {
     // Only a page shipped with the app gets a bridge; a remote page never does.
     if (space.file && space.preload) webPreferences.preload = path.join(__dirname, space.preload);
     const view = new this.BrowserView({ webPreferences });
+    // A generated page often sets no background of its own; the view would then be see-through and the
+    // 3D scene would show behind the form. A custom space gets the white of a plain browser page.
+    if (space.custom) view.setBackgroundColor('#ffffff');
     // H3: a space with a look block gets the VibeMind look after every load, accent = its scene colour.
     // Only our own pages have one so far; a service of another session is left as it is.
     if (space.look) {
