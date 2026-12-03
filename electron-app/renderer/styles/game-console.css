@@ -44,6 +44,7 @@
 
 .gc-msg.gc-user {
     align-self: flex-end;
+    white-space: pre-wrap;   /* the lines of a sentence as written */
     background: rgba(var(--space-accent-rgb), 0.18);
     border: 1px solid rgba(var(--space-accent-rgb), 0.30);
     color: var(--vm-text-primary, #f0e8ff);
@@ -62,6 +63,24 @@
     border: 1px solid rgba(255, 90, 110, 0.35);
     color: var(--vm-status-error, #ff5a6e);
 }
+
+/* the Brain did not understand or asks back: a calm question, not an error */
+.gc-msg.gc-rueckfrage {
+    align-self: flex-start;
+    background: var(--vm-bg-elevated, rgba(30, 27, 48, 0.88));
+    border: 1px dashed rgba(var(--space-accent-rgb), 0.45);
+    color: var(--vm-text-primary, #f0e8ff);
+}
+
+/* a hint of the Brain ("keine Spalten"): information, not an error */
+.gc-msg.gc-hinweis {
+    align-self: flex-start;
+    background: var(--vm-bg-elevated, rgba(30, 27, 48, 0.88));
+    border: 1px solid rgba(150, 170, 230, 0.35);
+    color: var(--vm-text-primary, #f0e8ff);
+}
+.gc-msg.gc-hinweis::before { content: 'ℹ '; }
+.gc-msg.gc-rueckfrage::before { content: '? '; }
 
 .gc-msg.gc-fading {
     opacity: 0;
@@ -112,6 +131,11 @@
 /* Text input */
 .gc-input {
     flex: 1;
+    resize: none;
+    overflow-y: auto;
+    line-height: 1.4;
+    max-height: 120px;
+    padding: 0;
     background: transparent;
     border: none;
     outline: none;
@@ -157,4 +181,76 @@
 
 .gc-spinner.hidden {
     display: none;
+}
+
+/* a sentence and its answers, kept together: a late answer stands under its own sentence */
+.gc-pair {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(var(--space-accent-rgb), 0.10);
+}
+
+.gc-pair:last-child {
+    border-bottom: 0;
+}
+
+.gc-msg.gc-answer {
+    margin-left: 14px;
+    border-left: 2px solid rgba(var(--space-accent-rgb), 0.45);
+}
+
+/* --- Start view: example sentences until the first sentence stands in the list (start-examples.js) --- */
+.gc-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 4px 2px;
+    font-size: 12px;
+    color: var(--vm-text-secondary, rgba(240, 232, 255, 0.7));
+}
+
+.gc-messages:has(.gc-msg) > .gc-start {
+    display: none;
+}
+
+/* asked for again with "?" at the input: shown also below a list */
+.gc-messages:has(.gc-msg) > .gc-start.gc-start-shown {
+    display: flex;
+    border-top: 1px solid rgba(var(--space-accent-rgb), 0.15);
+    padding-top: 6px;
+}
+
+.gc-help-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.35);
+    background: transparent;
+    color: rgba(var(--space-accent-rgb), 1);
+    font-size: 12px;
+    font-weight: bold;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.gc-help-btn:hover,
+.gc-help-btn[aria-expanded="true"] {
+    background: rgba(var(--space-accent-rgb), 0.22);
+}
+
+.gc-start-example {
+    font: inherit;
+    padding: 4px 10px;
+    border-radius: 12px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.30);
+    background: rgba(var(--space-accent-rgb), 0.10);
+    color: var(--vm-text-primary, #f0e8ff);
+    cursor: pointer;
+}
+
+.gc-start-example:hover {
+    background: rgba(var(--space-accent-rgb), 0.22);
 }

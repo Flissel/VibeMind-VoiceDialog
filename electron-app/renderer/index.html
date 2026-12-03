@@ -38,26 +38,62 @@
     <script defer src="mermaid-layout.js"></script>
     <script defer src="format-renderer.js"></script>
     <script defer src="shuttle_manager.js"></script>
+    <script defer src="space-pick.js"></script>
+    <script defer src="sun.js"></script>
+    <script defer src="scene-kit.js"></script>
+    <script defer src="scene-refine.js"></script>
+    <script defer src="navigation-guard.js"></script>
+    <script defer src="enter-target.js"></script>
+    <script defer src="sentence-answer.js"></script>
+    <!-- the place of a sentence, typed or spoken (answers ort_frage of the voice part) -->
+    <script defer src="satz-ort.js"></script>
     <script defer src="multiverse.js"></script>
+    <script defer src="bubble-labels.js"></script>
+    <script defer src="datenbank-hinweis.js"></script>
+    <script defer src="result-target.js"></script>
+    <script defer src="task-navigate.js"></script>
+    <!-- before ideas-chat.js: the chat of a bubble asks it for its "?" when it builds its row -->
+    <script defer src="start-examples.js"></script>
+    <script defer src="ideas-chat.js"></script>
+    <script defer src="space-figures/disco.js"></script>
+    <script defer src="space-figures/leuchtturm.js"></script>
+    <script defer src="space-figures/buch.js"></script>
+    <script defer src="space-figures/buehne.js"></script>
+    <script defer src="space-figures/klemmbrett.js"></script>
+    <script defer src="space-models.js"></script>
+    <script defer src="external-spaces.js"></script>
+    <script defer src="space-bar.js"></script>
+    <script defer src="space-switches.js"></script>
     <script defer src="rich_content_renderer.js"></script>
+    <script defer src="lib/research-markdown.js"></script>
+    <script defer src="card-view.js"></script>
     <script defer src="universe_canvas.js"></script>
     <script defer src="glass_bubbles.js"></script>
     <!-- AI-Scientist Exploration Dialogs -->
     <script defer src="exploration_dialog.js"></script>
     <!-- Extracted modules (Tier 1 — self-contained) -->
     <script defer src="stage-renderers.js"></script>
-    <script defer src="summaries-panel.js"></script>
-    <script defer src="whitepaper-panel.js"></script>
     <!-- Extracted modules (Tier 2 — few dependencies) -->
     <script defer src="flowzen-panel.js"></script>
+    <script defer src="preview-message.js"></script>
     <script defer src="vnc-preview.js"></script>
     <script defer src="claude-runner.js"></script>
     <!-- Extracted modules (Tier 3 — moderate dependencies) -->
     <script defer src="shuttle-interior.js"></script>
     <script defer src="shuttle-wizard.js"></script>
+    <script defer src="klick-marken.js"></script>
+    <script defer src="kalibrier-ansicht.js"></script>
+    <script defer src="swe-wizard-tab.js"></script>
     <script defer src="space-navigator.js"></script>
+    <script defer src="jump-back.js"></script>
+    <script defer src="tour.js"></script>
+    <script defer src="glocke.js"></script>
     <!-- Extracted modules (Tier 4 — heavy coupling) -->
     <script defer src="bubble-navigation.js"></script>
+    <!-- the evaluation panel of a bubble (one source: metadata.bewertung_lauf) -->
+    <script defer src="bewertung-panel.js"></script>
+    <script defer src="bubble-bar.js"></script>
+    <script defer src="tab-scroll.js"></script>
 </head>
 <body>
     <!-- Custom Titlebar -->
@@ -135,54 +171,11 @@
         <!-- Space View (inside bubble) - hidden by default -->
         <div id="space-view" class="hidden">
             <div id="space-header">
-                <button id="back-btn">← Back</button>
+                <button id="back-btn">← Zurück</button>
                 <span id="space-title">Space</span>
             </div>
             <div id="space-canvas"></div>
-            
-            <!-- Summaries Toggle Button -->
-            <button id="summaries-toggle" class="summaries-toggle">📋 Summaries</button>
-            
-            <!-- Summaries Panel -->
-            <div id="summaries-panel" class="hidden">
-                <div class="summaries-header">
-                    <h3>📋 Summaries</h3>
-                    <button class="summaries-close" id="summaries-close">×</button>
-                </div>
-                <div class="summaries-content" id="summaries-content">
-                    <div class="no-summaries">
-                        <div class="no-summaries-icon">📝</div>
-                        <div>No summaries yet</div>
-                        <div style="font-size: 11px; margin-top: 4px;">Say "summarize this idea" to create one</div>
-                    </div>
-                </div>
-            </div>
-            
-            <!-- White Paper Toggle Button -->
-            <button id="whitepaper-toggle" class="whitepaper-toggle">📄 White Paper</button>
-            
-            <!-- White Paper Panel (A4 Document) -->
-            <div id="whitepaper-panel" class="hidden">
-                <div class="whitepaper-header">
-                    <h3>📄 <span id="whitepaper-title">White Paper</span></h3>
-                    <button class="whitepaper-close" id="whitepaper-close">×</button>
-                </div>
-                <div class="whitepaper-content" id="whitepaper-content">
-                    <div class="whitepaper-a4">
-                        <div class="whitepaper-placeholder">
-                            <div class="whitepaper-placeholder-icon">📄</div>
-                            <div>No White Paper generated yet</div>
-                            <div style="font-size: 11px; margin-top: 4px;">Say "generate white paper from [idea name]"</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="whitepaper-footer">
-                    <button id="whitepaper-print" title="Print as PDF">🖨️ Print</button>
-                    <button id="whitepaper-copy" title="Copy Markdown">📋 Copy</button>
-                    <button id="whitepaper-export" title="Download as Markdown">💾 Export</button>
-                    <span class="whitepaper-meta" id="whitepaper-meta"></span>
-                </div>
-            </div>
+            <!-- Zusammenfassung und White Paper: Knoepfe der Bubble-Leiste (bubble-bar.js) -->
         </div>
 
         <!-- Voice Status Panel -->
@@ -230,8 +223,9 @@
                     <span class="gc-agent-icon" id="gc-agent-icon">💭</span>
                     <span class="gc-agent-name" id="gc-agent-name">Rachel</span>
                 </span>
-                <input type="text" id="gc-input" class="gc-input"
-                       placeholder="Type a command..." autocomplete="off" spellcheck="false" />
+                <!-- several lines: Enter sends, Shift+Enter starts a new line, pasted lines stay -->
+                <textarea id="gc-input" class="gc-input" rows="1"
+                       placeholder="Type a command..." autocomplete="off" spellcheck="false"></textarea>
                 <button id="gc-send-btn" class="gc-send-btn" title="Send (Enter)">▶</button>
                 <div id="gc-spinner" class="gc-spinner hidden"></div>
             </div>
@@ -291,30 +285,31 @@
         <div id="flowzen-panel" class="flowzen-panel hidden">
             <div class="flowzen-header">
                 <span class="flowzen-icon">🌹</span>
-                <span class="flowzen-title">Blue Rose — Journal</span>
-                <span class="flowzen-state" id="flowzen-state-badge">idle</span>
+                <span class="flowzen-title">Blue Rose — Tagebuch</span>
+                <span class="flowzen-state" id="flowzen-state-badge">ruhig</span>
             </div>
             <div class="flowzen-status" id="flowzen-status">
                 <div class="flowzen-stat">
-                    <span class="flowzen-stat-label">Time</span>
+                    <span class="flowzen-stat-label">Zeit</span>
                     <span class="flowzen-stat-value" id="fz-time-window">—</span>
                 </div>
                 <div class="flowzen-stat">
-                    <span class="flowzen-stat-label">Mood</span>
+                    <span class="flowzen-stat-label">Stimmung</span>
                     <span class="flowzen-stat-value" id="fz-mood">—</span>
                 </div>
                 <div class="flowzen-stat">
-                    <span class="flowzen-stat-label">Category</span>
+                    <span class="flowzen-stat-label">Kategorie</span>
                     <span class="flowzen-stat-value" id="fz-category">—</span>
                 </div>
             </div>
             <button class="flowzen-recommend-btn" id="fz-recommend-btn">
-                What should I do next?
+                Was soll ich als Nächstes tun?
             </button>
+            <div id="fz-recommend-answer" role="status" aria-live="polite" style="min-height:18px;margin:6px 0 10px;font-size:13px;text-align:center"></div>
             <div class="flowzen-diary-journal" id="fz-diary-journal">
                 <div class="flowzen-diary-empty" id="fz-diary-empty">
                     <span class="diary-empty-icon">📖</span>
-                    <span>No entries yet...</span>
+                    <span>Noch keine Tagebucheinträge …</span>
                 </div>
             </div>
         </div>
@@ -769,7 +764,17 @@
             }
 
             switch (message.type) {
+                case 'database_status':
+                    // Datenbank weg/wieder da: Hinweis statt leerer Liste (renderer/datenbank-hinweis.js).
+                    if (window.DatenbankHinweis) window.DatenbankHinweis.zeige(document, message);
+                    break;
+
                 case 'bubbles_sync':
+                    // Liste fehlt, weil die Datenbank nicht antwortet: Szene behalten, Hinweis zeigen.
+                    if (window.DatenbankHinweis && !window.DatenbankHinweis.syncErlaubt(message)) {
+                        window.DatenbankHinweis.zeige(document, message);
+                        break;
+                    }
                     // Update bubbles from Python
                     if (window.multiverseApp && message.bubbles) {
                         window.multiverseApp.syncBubbles(message.bubbles);
@@ -868,31 +873,35 @@
                     break;
 
                 // ============================================
-                // PROJECT LIVE PREVIEW MESSAGES (NEW)
+                // PROJECT LIVE PREVIEW MESSAGES
+                // One name per state and the field vnc_url, as Python and main send them
+                // (preview-message.js). Before, these cases waited for "project-preview-ready".
                 // ============================================
-                
-                case 'project-preview_starting':
+
+                case 'project_preview_starting':
                     // Show loading state
                     console.log('[UI] Project preview starting:', message.project_id);
                     window.vncPreview.showVncLoading(true, message.project_title || 'Project');
                     window.vncPreview.updateVncLoadingDetails('Starting sandbox container...');
                     break;
                     
-                case 'project-preview-ready':
-                    // VNC stream is ready - load in iframe
-                    console.log('[UI] Project preview ready:', message.vnc_url);
-                    window.vncPreview.showVncPreview(message.vnc_url, message.project_title, message.project_id);
+                case 'project_preview_ready': {
+                    // VNC stream is ready - load in iframe (without an address: the sandbox screen on 6090)
+                    const preview = window.VibePreviewMessage.previewOf(message);
+                    console.log('[UI] Project preview ready:', preview.url);
+                    window.vncPreview.showVncPreview(preview.url, preview.title, preview.projectId);
                     showTranscript('System', `Live Preview ready for ${message.project_title || 'project'}`);
                     break;
-                    
-                case 'project-preview-error':
+                }
+
+                case 'project_preview_error':
                     // Preview failed
                     console.error('[UI] Project preview error:', message.error);
                     window.vncPreview.hideVncPreview();
                     showTranscript('System', `Preview failed: ${message.error}`);
                     break;
                     
-                case 'project-preview-stopped':
+                case 'project_preview_stopped':
                     // Preview was stopped
                     console.log('[UI] Project preview stopped:', message.project_id);
                     window.vncPreview.hideVncPreview();
@@ -928,6 +937,7 @@
                             radius: 0.6 + Math.random() * 0.3
                         };
                         window.multiverseApp.addBubble(bubbleData);
+                        if (window.bubbleLabelLayer) window.bubbleLabelLayer.markNew(b.id);
                         console.log('[UI] Added new bubble:', b.title, 'id:', b.id);
                     }
                     break;
@@ -948,92 +958,12 @@
                     }
                     break;
 
-                // Phase 11.U.L — bubble eval result from Mirofish panel.
-                // Updates the 3D bubble fill + opens the right side-panel
-                // with score breakdown + TODO bubble-cards.
+                // Old evaluation messages (MiroFish readiness, evolution eval). Their numbers are no
+                // source any more: the panel reads ideas.metadata.bewertung_lauf (bewertung-panel.js),
+                // so they only make it read the database again.
                 case 'mirofish_result':
-                    if (message.action === 'evaluate_readiness') {
-                        const score = message.total_score;
-                        const bubbleName = message.bubble_name;
-                        console.log(`[UI] Eval result: ${bubbleName} = ${score}/100`);
-
-                        // 1) Update 3D bubble fill
-                        if (window.multiverseApp && typeof window.multiverseApp.updateBubbleScore === 'function') {
-                            const objects = window.multiverseApp.spaces?.ideas?.objects || [];
-                            const found = objects.find(b =>
-                                b.userData?.title === bubbleName ||
-                                String(b.userData?.title).toLowerCase() === String(bubbleName).toLowerCase()
-                            );
-                            if (found) {
-                                const dbId = found.userData.db_id || found.userData.id;
-                                window.multiverseApp.updateBubbleScore(dbId, score);
-                            }
-                        }
-
-                        // 2) Open eval side-panel
-                        if (typeof window.showEvalPanel === 'function') {
-                            window.showEvalPanel(message);
-                        }
-
-                        // 3) Transcript pulse
-                        const pred = message.prediction || '';
-                        const icon = score >= 66 ? '🟢' : score >= 33 ? '🟡' : '🔴';
-                        showTranscript('Eval', `${icon} ${bubbleName}: ${score}/100 — ${pred}`);
-                    }
-                    break;
-
-                // Phase 11.U.M — spaces-ideas evaluate_bubble_evolution path.
-                // This is the eval path that actually WORKS (no KG-recall
-                // hallucination). It broadcasts `bubble_evolution_scored`
-                // with {score, details:{completeness,structure,actionability,
-                // depth,summary,recommendations}}. The mirofish path
-                // hallucinates, so we feed THIS into the eval side-panel by
-                // adapting its shape to what showEvalPanel expects.
                 case 'bubble_evolution_scored':
-                    if (message && message.details) {
-                        const d = message.details;
-                        const sc = Math.round(Number(message.score) || 0);
-                        // Resolve bubble title from the 3D scene by id
-                        let bName = 'Bubble';
-                        try {
-                            const objs = window.multiverseApp?.spaces?.ideas?.objects || [];
-                            const m = objs.find(b =>
-                                String(b.userData?.db_id) === String(message.bubble_id) ||
-                                String(b.userData?.id) === String(message.bubble_id));
-                            if (m) bName = m.userData.title;
-                        } catch (e) { /* ignore */ }
-
-                        // Adapt evolution-eval → showEvalPanel's expected shape.
-                        // recommendations become the actionable TODO list.
-                        const adapted = {
-                            action: 'evaluate_readiness',
-                            bubble_id: message.bubble_id,
-                            bubble_name: bName,
-                            total_score: sc,
-                            prediction: sc >= 66 ? 'GO' : sc >= 40 ? 'NEEDS_WORK' : 'NOT_READY',
-                            // 4-dim breakdown rendered as per-agent bars (×2.5 → /25 scale)
-                            per_agent: {
-                                vibemind_coding:    { score: Math.round((d.actionability||0) * 2.5), assessment: 'Actionability — kann in konkrete Tasks/Deliverables übersetzt werden' },
-                                vibemind_swe_design:{ score: Math.round((d.structure||0)     * 2.5), assessment: 'Structure — logisch organisiert, gut vernetzt' },
-                                vibemind_research:  { score: Math.round((d.depth||0)         * 2.5), assessment: 'Depth — detaillierte, gründlich explorierte Beschreibungen' },
-                                vibemind_ideas:     { score: Math.round((d.completeness||0)  * 2.5), assessment: 'Completeness — klare Ziele, Requirements, Scope' },
-                                vibemind_rowboat:   { score: 0, assessment: d.summary || '' },
-                            },
-                            // The actionable TODOs the user must do next:
-                            missing_items: Array.isArray(d.recommendations) ? d.recommendations : [],
-                            eval_history: [],
-                            _summary: d.summary || '',
-                        };
-                        if (typeof window.showEvalPanel === 'function') {
-                            window.showEvalPanel(adapted);
-                        }
-                        // Update 3D fill
-                        if (window.multiverseApp?.updateBubbleScore) {
-                            try { window.multiverseApp.updateBubbleScore(message.bubble_id, sc); } catch (e) {}
-                        }
-                        const ic = sc >= 66 ? '🟢' : sc >= 33 ? '🟡' : '🔴';
-                        showTranscript('Eval', `${ic} ${bName}: ${sc}/100 — ${(d.recommendations||[]).length} TODOs`);
-                    }
+                    if (typeof window.showEvalPanel === 'function') window.showEvalPanel();
                     break;
 
                 case 'bubbles_listed':
@@ -1091,7 +1021,7 @@
 
                 case 'exit_bubble':
                     console.log('[Python] Received exit_bubble message');
-                    window.bubbleNavigation.exitSpace();
+                    window.bubbleNavigation.exitSpace(false, 'python');
                     break;
 
                 case 'voice_status':
@@ -1213,6 +1143,7 @@
                                     window.spaceCanvas = new UniverseCanvas('space-canvas');
                                 }
                                 if (message.content) {
+                                    window.spaceCanvas.fromPython(message);
                                     window.spaceCanvas.loadNodes(message.content, message.edges || []);
                                 }
 
@@ -1230,13 +1161,15 @@
                                 window.spaceCanvas = new UniverseCanvas('space-canvas');
                             }
                             if (message.content) {
-                                window.spaceCanvas.loadNodes(message.content, message.edges || []);
+                                window.spaceCanvas.fromPython(message);
+                                    window.spaceCanvas.loadNodes(message.content, message.edges || []);
                             }
                         }
                     } else {
                         // Already in space view, just load nodes
                         if (window.spaceCanvas && message.content) {
-                            window.spaceCanvas.loadNodes(message.content, message.edges || []);
+                            window.spaceCanvas.fromPython(message);
+                                    window.spaceCanvas.loadNodes(message.content, message.edges || []);
                         }
                     }
                     break;
@@ -1246,12 +1179,43 @@
                     if (message.node && message.node.node_type === 'bubble' && window.multiverseApp) {
                         window.multiverseApp.addBubbleTo3D(message.node);
                     }
+                    // Live row from the ideas table (Supabase Realtime): a new top-level idea is a
+                    // new bubble of the overview. It is marked for 30 s so it can be found.
+                    if (window.multiverseApp && window.BubbleLabels && window.BubbleLabels.isLiveTopLevelIdea(message)) {
+                        window.multiverseApp.addBubble(window.BubbleLabels.bubbleDataFromIdea(message.node));
+                        if (window.bubbleLabelLayer) window.bubbleLabelLayer.markNew(message.node.id);
+                        break;
+                    }
                     if (window.spaceCanvas) {
                         window.spaceCanvas.onNodeAdded(message.node);
                     }
                     break;
 
+                case 'task_navigate':
+                case 'task_status':
+                    // The Brain works on a task (task-navigation.js): follow it into its space and show where it stands.
+                    if (window.VibeTaskNav) window.VibeTaskNav.handle(message);
+                    break;
+
+                case 'node_removed':
+                    // Sent by Supabase Realtime for deleted rows. An ideas row is a bubble of the
+                    // overview; anything else is a node inside a bubble.
+                    if (message.table === 'ideas') {
+                        // The open bubble itself is gone: leave it for the overview (Lauf 24). First,
+                        // while the app still knows which bubble is open; removeBubble clears that.
+                        if (window.VibeIdeasChat && window.VibeIdeasChat.bubbleRemoved) window.VibeIdeasChat.bubbleRemoved(message.node_id);
+                        if (window.multiverseApp) window.multiverseApp.removeBubble(message.node_id);
+                    } else if (window.spaceCanvas) {
+                        window.spaceCanvas.onNodeDeleted(message.node_id);
+                    }
+                    break;
+
                 case 'node_updated':
+                    // A changed bubble row (ideas table) carries the reasons given for its ratings.
+                    if (message.table === 'ideas') {
+                        if (window.VibeIdeasChat && window.VibeIdeasChat.bubbleRow) window.VibeIdeasChat.bubbleRow(message.node);
+                        break;
+                    }
                     if (window.spaceCanvas) {
                         window.spaceCanvas.onNodeUpdated(message.node_id, message.updates);
                     }
@@ -1440,33 +1404,6 @@
                     }, 350);
                     break;
 
-                case 'idea_summarized':
-                    // Handle idea summarization result
-                    console.log('[Tool] Idea summarized:', message);
-                    if (typeof addSummary === 'function') {
-                        window.summariesPanel.addSummary(
-                            message.idea_title || 'Untitled',
-                            message.summary || '',
-                            message.style || 'concise',
-                            message.node_count || 0
-                        );
-                    }
-                    break;
-
-                case 'white_paper_generated':
-                    // Handle White Paper generation result
-                    console.log('[Tool] White Paper generated:', message);
-                    if (window.whitepaperPanel) {
-                        window.whitepaperPanel.displayWhitePaper(
-                            message.title || 'White Paper',
-                            message.content || '',
-                            message.node_count || 0,
-                            message.max_depth_reached || 0
-                        );
-                    }
-                    showTranscript('System', `White Paper "${message.title}" generated with ${message.node_count} ideas`);
-                    break;
-
                 // ============================================
                 // SPACE NAVIGATION & AGENT SWITCH MESSAGES
                 // ============================================
@@ -1484,38 +1421,24 @@
                     }
                     break;
                     
-                case 'calibration_target': {
-                    const calOverlay = document.getElementById('calibration-overlay');
-                    if (calOverlay) {
-                        calOverlay.classList.add('active');
-                        while (calOverlay.firstChild) calOverlay.removeChild(calOverlay.firstChild);
-                        const dot = document.createElement('div');
-                        dot.className = 'calibration-dot';
-                        dot.style.left = message.x + 'px';
-                        dot.style.top = message.y + 'px';
-                        calOverlay.appendChild(dot);
-                        const info = document.createElement('div');
-                        info.className = 'calibration-info';
-                        info.textContent = 'Kalibrierung: Punkt ' + (message.index + 1) + '/' + message.total;
-                        calOverlay.appendChild(info);
-                    }
+                // EyeTerm-Kalibrierung (renderer/kalibrier-ansicht.js): Esc und ein Status
+                // "laeuft nicht / kalibriert nicht" nehmen die Ansicht auch weg (Lauf 44).
+                case 'calibration_target':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.zeige(document, message);
                     break;
-                }
-                case 'calibration_done': {
-                    const calOverlay2 = document.getElementById('calibration-overlay');
-                    if (calOverlay2) {
-                        calOverlay2.classList.remove('active');
-                        while (calOverlay2.firstChild) calOverlay2.removeChild(calOverlay2.firstChild);
-                    }
+                case 'calibration_done':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.schliesse(document);
                     break;
-                }
+                case 'eyeterm_status':
+                    if (window.KalibrierAnsicht) window.KalibrierAnsicht.status(document, message);
+                    break;
 
                 case 'space_changed':
-                    // Space was changed (from backend, keyboard shortcut, or agent transfer)
-                    console.log('[Space] Changed to:', message.space);
-                    
-                    // Only animate if space is actually different
+                    // Space was changed (from backend, keyboard shortcut, or agent transfer).
+                    // Only a real change is logged: the echo of the app's own switch (main and Python
+                    // each send one back) said "Changed to / Already in space" again and again (Lauf 35).
                     if (message.space !== window.currentSpace) {
+                        console.log('[Space] Changed to:', message.space);
                         window.currentSpace = message.space;
                         
                         // Update UI tabs
@@ -1540,7 +1463,7 @@
                         // TRIGGER ANIMATED NAVIGATION in MultiverseApp
                         if (window.multiverseApp) {
                             console.log('[Space] Triggering animated navigation to:', message.space);
-                            window.multiverseApp.navigateToSpace(message.space);
+                            window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
                         }
 
                         // Show/hide Brain Dashboard BrowserView
@@ -1554,8 +1477,6 @@
                             showTranscript('System', message.reason);
                         }
                     } else {
-                        console.log('[Space] Already in space:', message.space);
-
                         // Ensure Brain Dashboard is shown even if already in space
                         if (message.space === 'thebrain' && window.vibemind && window.vibemind.showBrain) {
                             window.vibemind.showBrain();
@@ -1580,7 +1501,7 @@
                     // Voice command: navigate to space
                     console.log('[Voice Nav] Navigate to space:', message.space);
                     if (message.space && window.multiverseApp) {
-                        window.multiverseApp.navigateToSpace(message.space);
+                        window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
                         window.currentSpace = message.space;
                         // Update UI tabs
                         document.querySelectorAll('.space-tab').forEach(tab => {
@@ -1925,7 +1846,7 @@
 
                 case 'roarboot_open_webview':
                     if (window.multiverseApp) {
-                        window.multiverseApp.navigateToSpace('roarboot');
+                        window.multiverseApp.navigateToSpace('roarboot', { quelle: 'python' });
                     }
                     break;
 
@@ -1987,9 +1908,12 @@
                     if (message.diary_entry) {
                         window.flowzenPanel.addSingleDiaryEntry(message.diary_entry);
                     }
-                    // Reset button
+                    // Reset button; a failed answer says why instead of nothing
                     var fzBtn = document.getElementById('fz-recommend-btn');
-                    if (fzBtn) { fzBtn.classList.remove('loading'); fzBtn.textContent = 'Was soll ich machen?'; }
+                    if (fzBtn) { fzBtn.classList.remove('loading'); fzBtn.textContent = 'Was soll ich als Nächstes tun?'; }
+                    if (message.success === false && window.flowzenPanel.showRecommendAnswer) {
+                        window.flowzenPanel.showRecommendAnswer((message.recommendation && message.recommendation.reasoning) || 'Das hat nicht geklappt.');
+                    }
                     break;
 
                 case 'flowzen_diary_entries_result':
@@ -2038,7 +1962,7 @@
                 panel.classList.add('hidden');
             }, 5000);
         }
-        // Expose showTranscript for extracted modules (whitepaper-panel.js, etc.)
+        // Expose showTranscript for extracted modules
         window.showTranscript = showTranscript;
 
         // Request initial bubbles from Python
@@ -2058,8 +1982,6 @@
         // Space Navigation — now in space-navigator.js
         
         // Flowzen Panel — now in flowzen-panel.js
-        // Summaries Panel — now in summaries-panel.js
-        // White Paper Panel — now in whitepaper-panel.js
     </script>
 
     <!-- Phase 11.U.L — Eval Side-Panel (right, persistent toggle) ── -->
@@ -2169,6 +2091,7 @@
             font-size: 42px; font-weight: 700; line-height: 1;
         }
         #eval-panel .score-max { font-size: 16px; color: #8a94a6; }
+        #eval-panel .score-punkte { font-size: 11px; color: #8a94a6; margin: -2px 0 6px 0; }
         #eval-panel .score-prediction {
             display: inline-block; padding: 3px 10px; border-radius: 12px;
             font-size: 11px; font-weight: 600; margin-bottom: 14px;
@@ -2241,214 +2164,322 @@
         #eval-panel .history-bar-fill {
             height: 100%; background: rgba(107, 176, 255, 0.5);
         }
+        /* the evaluation panel of bewertung-panel.js */
+        #eval-panel .score-bar { position: relative; }
+        #eval-panel .score-bar-schwelle {
+            position: absolute; top: -2px; bottom: -2px; width: 2px;
+            background: #fff; opacity: 0.7;
+        }
+        #eval-panel .zustand-befoerderbar { background: rgba(68,255,102,0.18); color: #44ff66; }
+        #eval-panel .zustand-unter_schwelle { background: rgba(255,204,51,0.18); color: #ffcc33; }
+        #eval-panel .zustand-veraltet { background: rgba(255,140,60,0.2); color: #ffa060; }
+        #eval-panel .bewertung-schwelle { font-size: 12px; color: #8a94a6; margin: -6px 0 8px 0; }
+        #eval-panel .bewertung-veraltet,
+        #eval-panel .bewertung-laeuft {
+            font-size: 12px; border-radius: 6px; padding: 6px 9px; margin: 6px 0;
+            background: rgba(255,140,60,0.12); color: #ffc49a;
+        }
+        #eval-panel .bewertung-laeuft { background: rgba(107,176,255,0.12); color: #b8d6ff; }
+        #eval-panel .bewertung-run,
+        #eval-panel .bewertung-todo-btn,
+        #eval-panel .bewertung-karte {
+            background: rgba(107,176,255,0.12); color: #d8e6ff;
+            border: 1px solid rgba(107,176,255,0.3); border-radius: 6px;
+            font-size: 12px; padding: 4px 10px; cursor: pointer; margin: 4px 6px 0 0;
+        }
+        #eval-panel .bewertung-run:disabled { opacity: 0.5; cursor: default; }
+        #eval-panel .bewertung-karte { font-size: 11px; padding: 2px 8px; }
+        #eval-panel .bewertung-todo {
+            background: rgba(255, 200, 100, 0.08); border: 1px solid rgba(255, 200, 100, 0.18);
+            border-radius: 8px; padding: 8px 11px; font-size: 12px; line-height: 1.4; color: #d8d2c4;
+        }
+        #eval-panel .bewertung-todo.erledigt { opacity: 0.55; }
+        #eval-panel .bewertung-todo-kopf { display: flex; gap: 6px; font-weight: 600; color: #f0e8d8; }
+        #eval-panel .bewertung-todo-titel { flex: 1; }
+        #eval-panel .bewertung-todo-punkte { color: #44ff66; font-variant-numeric: tabular-nums; }
+        #eval-panel .bewertung-todo-art,
+        #eval-panel .bewertung-todo-erledigt,
+        #eval-panel .bewertung-karte-weg { font-size: 11px; color: #8a94a6; margin-top: 2px; }
+        #eval-panel .bewertung-handwert { font-size: 12px; color: #c0c8d8; }
+        #eval-panel .bewertung-hinweis { font-size: 11px; color: #8a94a6; margin: 4px 0; }
+        #eval-panel .bewertung-quelle { font-size: 11px; color: #c9a227; margin: 4px 0; }
+        /* Lauf 39: the fills are spans; without a block box their width counts for nothing (grey bars) */
+        #eval-panel .agent-bar-fill,
+        #eval-panel .history-bar-fill { display: block; }
+        #eval-panel .bewertung-von { font-size: 12px; color: #c0c8d8; margin: -10px 0 14px 0; }
+        #eval-panel details.sicht { margin: 2px 0; }
+        #eval-panel details.sicht > summary.agent-row { cursor: pointer; list-style: none; }
+        #eval-panel details.sicht > summary.agent-row::-webkit-details-marker { display: none; }
+        #eval-panel details.sicht > summary.agent-row::before {
+            content: '\25B8'; color: #8a94a6; font-size: 10px; flex: 0 0 10px; transition: transform 0.15s;
+        }
+        #eval-panel details.sicht[open] > summary.agent-row::before { transform: rotate(90deg); }
+        #eval-panel .sicht-inhalt { margin: 2px 0 10px 18px; font-size: 12px; line-height: 1.45; color: #c0c8d8; }
+        #eval-panel .sicht-urteil { margin-bottom: 6px; }
+        #eval-panel .kriterium { margin: 6px 0; }
+        #eval-panel .kriterium-kopf { display: flex; gap: 6px; font-weight: 600; color: #e0e6ed; }
+        #eval-panel .kriterium-name { flex: 1; }
+        #eval-panel .kriterium-punkte { color: #8a94a6; font-variant-numeric: tabular-nums; }
+        #eval-panel .kriterium-begruendung { color: #a8b2c4; }
+        /* Stufe 1 (29.11.2026): progress of a run, a run that stored nothing, merged to-dos, the course as a line */
+        #eval-panel .bewertung-fortschritt {
+            height: 4px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: rgba(255,255,255,0.08);
+        }
+        #eval-panel .bewertung-fortschritt-fill { height: 100%; background: #6bb0ff; transition: width 0.4s; }
+        #eval-panel .bewertung-abgelehnt {
+            font-size: 12px; border-radius: 6px; padding: 6px 9px; margin: 6px 0;
+            background: rgba(255,80,80,0.12); color: #ffc0c0;
+        }
+        #eval-panel .bewertung-abgelehnt-grund { font-size: 11px; color: #c99; margin-top: 3px; }
+        #eval-panel .bewertung-todo-sichten { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+        #eval-panel .bewertung-todo-sicht {
+            font-size: 10px; padding: 1px 6px; border-radius: 9px; border: 1px solid currentColor;
+        }
+        #eval-panel .sicht-coding { color: #6bb0ff; }
+        #eval-panel .sicht-swe_design { color: #c48bff; }
+        #eval-panel .sicht-research { color: #44d6b0; }
+        #eval-panel .sicht-rowboat { color: #ffcc33; }
+        #eval-panel .sicht-ideas { color: #ff8fb0; }
+        #eval-panel .sicht-ohne { color: #8a94a6; }
+        #eval-panel .verlauf-linie {
+            position: relative; height: 54px; margin: 6px 6px 10px 6px;
+            border-bottom: 1px solid rgba(255,255,255,0.12);
+        }
+        #eval-panel .verlauf-schwelle {
+            position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed rgba(255,255,255,0.35);
+        }
+        #eval-panel .verlauf-punkt {
+            position: absolute; width: 7px; height: 7px; margin: 0 0 -3px -3px; border-radius: 50%;
+            background: #6bb0ff;
+        }
+        #eval-panel .verlauf-mirofish { background: #44ff66; }
+        #eval-panel .verlauf-agent { background: #8a94a6; }
+        #eval-panel .verlauf-hand { background: #ffcc33; }
+        /* Lauf 39: the strip of the test mode (fernsteuerung.js) lies over the window; the panel starts below it */
+        #eval-panel { top: var(--vm-pruefstreifen, 0px); height: calc(100vh - var(--vm-pruefstreifen, 0px)); }
     </style>
     <!-- Persistent toggle tab — always visible, shows current score -->
-    <button id="eval-toggle" onclick="window.toggleEvalPanel()" title="Toggle Eval Panel">
+    <button id="eval-toggle" onclick="window.toggleEvalPanel()" title="Bewertung dieser Bubble">
         <span class="toggle-dot" id="eval-toggle-dot"></span>
         <span class="toggle-score" id="eval-toggle-score">—</span>
-        Eval
+        Bewertung
     </button>
 
     <div id="eval-panel" aria-hidden="true">
-        <button class="eval-close" onclick="window.closeEvalPanel()" title="Close (Esc)">×</button>
+        <button class="eval-close" onclick="window.closeEvalPanel()" title="Schließen (Esc)">×</button>
         <div id="eval-panel-content">
-            <div class="eval-empty">
-                No evaluation yet for the current bubble.
-                <div class="eval-empty-hint">
-                    Trigger via voice or chat:<br>
-                    "Evaluate bubble &lt;name&gt;"
-                </div>
-            </div>
+            <div class="eval-empty">Noch keine Bewertung für diese Bubble.</div>
         </div>
-        <div id="eval-panel-data" style="display:none">
-            <div class="eval-title" id="eval-bubble-title">Eval</div>
-            <div class="eval-subtitle" id="eval-timestamp"></div>
-
-            <div class="score-display">
-                <span class="score-number" id="eval-score">—</span>
-                <span class="score-max">/100</span>
-            </div>
-            <div class="score-bar"><div class="score-bar-fill" id="eval-score-bar" style="width:0%"></div></div>
-            <span class="score-prediction" id="eval-prediction"></span>
-
-            <div class="section-title">Per-Agent</div>
-            <div id="eval-agents"></div>
-
-            <div class="section-title">Top Missing<span class="todo-count" id="eval-todo-count"></span></div>
-            <div class="todo-list" id="eval-todos"></div>
-
-            <div class="section-title" id="eval-history-title" style="display:none">History</div>
-            <div id="eval-history"></div>
-        </div>
+        <!-- filled by bewertung-panel.js -->
+        <div id="eval-panel-data" style="display:none"></div>
     </div>
     <script>
-        // Bubble-specific side-panel controller.
+        // The evaluation panel of the bubble we are inside (renderer/bewertung-panel.js draws it).
+        // One source: ideas.metadata.bewertung_lauf in the database, read fresh on every look.
         // - Toggle tab + panel ONLY visible while inside a bubble (space-view open)
-        // - Cache per bubble-id in localStorage (so each bubble has its own eval)
-        // - Auto-opens panel when a new mirofish_result arrives for the CURRENT bubble
-        // - Empty state when current bubble has no eval yet
+        // - "Bewerten" (bubble bar) and "Neu bewerten" send the fixed sentence through the chat of the
+        //   bubble and show the run until a new run is in the database
+        // - To-dos: "Agent soll das erledigen" / "erledigt" send their fixed sentences the same way
 
-        const EVAL_STORAGE_PREFIX = 'vibemind.evalPanel.';
-        const _evalKeyFor = id => id ? EVAL_STORAGE_PREFIX + String(id) : null;
+        const BEWERTUNG_POLL_MS = 5000;
+        const BEWERTUNG_POLL_MAX_MS = 5 * 60 * 1000;
+        let _bewertungStand = null;          // what the panel shows for the current bubble
+        let _bewertungLauf = null;           // { seit, zeitVorher, bubble, timer, trace, orders, fortschritt } while a run is going
+        let _bewertungAbgelehnt = null;      // { meldung, grund } of the last run of this bubble that stored nothing
 
-        function _getCachedEval(bubbleId) {
-            const key = _evalKeyFor(bubbleId);
-            if (!key) return null;
-            try {
-                const raw = localStorage.getItem(key);
-                return raw ? JSON.parse(raw) : null;
-            } catch (e) { return null; }
-        }
-
-        function _saveCachedEval(bubbleId, msg) {
-            const key = _evalKeyFor(bubbleId);
-            if (!key) return;
-            try {
-                localStorage.setItem(key, JSON.stringify(msg));
-            } catch (e) { /* quota — skip */ }
-        }
-
-        function _updateToggleBadge(score) {
+        function _updateToggleBadge(stand) {
             const dot = document.getElementById('eval-toggle-dot');
             const scoreEl = document.getElementById('eval-toggle-score');
             if (!dot || !scoreEl) return;
-            if (score === null || score === undefined || isNaN(score)) {
+            if (!stand || stand.leer) {
                 scoreEl.textContent = '—';
                 dot.className = 'toggle-dot';
                 return;
             }
-            const s = Number(score);
-            scoreEl.textContent = Math.round(s);
-            dot.className = 'toggle-dot ' + (s >= 66 ? 'green' : s >= 33 ? 'yellow' : 'red');
+            scoreEl.textContent = String(stand.score);
+            dot.className = 'toggle-dot ' + window.VibeBewertung.farbe(stand);
         }
 
-        function _renderEvalContent(msg) {
-            // Hide empty-state, show data
-            document.getElementById('eval-panel-content').style.display = 'none';
-            document.getElementById('eval-panel-data').style.display = '';
-
-            const score = Number(msg.total_score) || 0;
-            const pred = msg.prediction || '?';
-
-            document.getElementById('eval-bubble-title').textContent = msg.bubble_name || 'Bubble';
-            document.getElementById('eval-timestamp').textContent = new Date(msg._renderedAt || Date.now()).toLocaleString();
-            document.getElementById('eval-score').textContent = score;
-            document.getElementById('eval-score-bar').style.width = Math.min(100, Math.max(0, score)) + '%';
-
-            const predEl = document.getElementById('eval-prediction');
-            predEl.textContent = pred;
-            predEl.style.background = score >= 66 ? 'rgba(68,255,102,0.18)'
-                                    : score >= 33 ? 'rgba(255,204,51,0.18)'
-                                                  : 'rgba(255,68,68,0.18)';
-            predEl.style.color = score >= 66 ? '#44ff66'
-                              : score >= 33 ? '#ffcc33'
-                                            : '#ff7070';
-
-            // Per-agent bars
-            const agentsEl = document.getElementById('eval-agents');
-            agentsEl.innerHTML = '';
-            const per = msg.per_agent || {};
-            const order = ['vibemind_coding','vibemind_swe_design','vibemind_research','vibemind_rowboat','vibemind_ideas'];
-            const labels = {
-                vibemind_coding:'Coding',
-                vibemind_swe_design:'SWE Design',
-                vibemind_research:'Research',
-                vibemind_rowboat:'Rowboat',
-                vibemind_ideas:'Ideas',
-            };
-            order.forEach(k => {
-                const data = per[k] || {};
-                const s = Number(data.score) || 0;
-                const row = document.createElement('div');
-                row.className = 'agent-row';
-                row.title = (data.assessment || '').slice(0, 400);
-                row.innerHTML = `
-                    <span class="agent-name">${labels[k] || k}</span>
-                    <span class="agent-bar"><span class="agent-bar-fill" style="width:${(s/25)*100}%"></span></span>
-                    <span class="agent-score">${s}/25</span>
-                `;
-                agentsEl.appendChild(row);
-            });
-
-            // TODO bubbles (top 15)
-            const todosEl = document.getElementById('eval-todos');
-            todosEl.innerHTML = '';
-            const missing = msg.missing_items || [];
-            document.getElementById('eval-todo-count').textContent = missing.length ? ` (${missing.length} total)` : '';
-            missing.slice(0, 15).forEach((item, idx) => {
-                const div = document.createElement('div');
-                div.className = 'todo-bubble' + (idx < 5 ? ' high-prio' : '');
-                div.textContent = item;
-                todosEl.appendChild(div);
-            });
-
-            // History bars (last 5 from eval_history if available)
-            const hist = msg.eval_history || [];
-            const histEl = document.getElementById('eval-history');
-            const histTitle = document.getElementById('eval-history-title');
-            histEl.innerHTML = '';
-            if (hist.length > 1) {
-                histTitle.style.display = '';
-                hist.slice(-5).forEach(h => {
-                    const s = Number(h.total_score) || 0;
-                    const row = document.createElement('div');
-                    row.className = 'history-row';
-                    const ts = h.ts ? new Date(h.ts * 1000).toLocaleDateString() : '?';
-                    row.innerHTML = `
-                        <span>${ts}</span>
-                        <span class="history-bar"><span class="history-bar-fill" style="width:${s}%"></span></span>
-                        <span class="agent-score">${s}</span>
-                    `;
-                    histEl.appendChild(row);
-                });
-            } else {
-                histTitle.style.display = 'none';
-            }
-
-            _updateToggleBadge(score);
+        /** Sends a fixed sentence through the chat of the bubble; the answer and any question come there. */
+        function _bewertungSatz(satz, event) {
+            const chat = window.VibeIdeasChat;
+            if (!satz || !chat || typeof chat.submit !== 'function') return false;
+            if (typeof chat.folded === 'function' && chat.folded() && typeof chat.fold === 'function') chat.fold(false);
+            // typed: only a click of the person; the preload checks it against the button it saw
+            chat.submit(satz, { typed: !!(event && event.isTrusted === true) });
+            return true;
         }
 
-        // Track the DB-UUID of the bubble we're inside (set by enterSpace).
-        // window.__currentBubbleId is the LOCAL int id (Python's Bubble.id),
-        // which is NOT what mirofish_result emits (UUID). We need both.
-        window.__currentEvalBubble = { dbId: null, localId: null, title: null };
-
-        // Called by the IPC handler when mirofish_result arrives.
-        // Saves to per-bubble cache (keyed by DB-UUID, the field that mirofish
-        // populates). Only auto-opens the panel if the result is for the
-        // bubble the user is currently inside.
-        window.showEvalPanel = function(msg) {
-            if (!msg) return;
-            const evalId = msg.bubble_id || msg.bubble_name;   // UUID first, name as fallback
-            if (!evalId) return;
-            msg._renderedAt = Date.now();
-            _saveCachedEval(evalId, msg);
-            // Also cache by name so we can recover when enter-hook only has title
-            if (msg.bubble_name && msg.bubble_name !== evalId) {
-                _saveCachedEval(msg.bubble_name, msg);
+        function _bewertungKarte(id) {
+            const canvas = window.spaceCanvas;
+            if (!canvas || typeof canvas.showCard !== 'function') return;
+            if (canvas.showCard(id)) return;
+            if (typeof canvas.showView === 'function') {
+                canvas.showView('karten');
+                canvas.showCard(id);
             }
+        }
 
+        // Stufe 2 (29.11.2026): the open to-dos as drawn cards next to the cards they name (card-view.js
+        // setTodos). Only drawn, never stored: a stored card would change the kartenstand. "erledigt" on
+        // such a card sends the same sentence as the panel and obeys the same lock.
+        function _flaecheTodos(stand) {
+            const canvas = window.spaceCanvas;
+            if (!canvas || typeof canvas.setTodos !== 'function') return;
+            const sp = _todoSperre ? _todoSperre.current() : null;
+            const list = stand && window.VibeBewertung ? window.VibeBewertung.flaechenTodos(stand) : [];
+            canvas.setTodos(list, {
+                gesperrt: _bewertungLauf ? 'Während die Bewertung läuft' : (sp ? sp.text : ''),
+                onTodo: (nr, event) => _bewertungTodo(nr, 'hand', event),
+                onPanel: () => { if (!_panelOpen()) window.toggleEvalPanel(); },
+            });
+        }
+
+        function _renderBewertung() {
+            const empty = document.getElementById('eval-panel-content');
+            const box = document.getElementById('eval-panel-data');
+            if (!box || !window.VibeBewertung) return;
+            const stand = _bewertungStand || window.VibeBewertung.standOf({ row: { title: (window.__currentEvalBubble || {}).title } });
+            if (empty) empty.style.display = 'none';
+            box.style.display = '';
+            window.VibeBewertung.render(document, box, stand, {
+                laeuft: !!_bewertungLauf,
+                fortschritt: _bewertungLauf ? _bewertungLauf.fortschritt : null,
+                abgelehnt: _bewertungAbgelehnt,
+                sperre: _todoSperre ? _todoSperre.current() : null,
+                bestaetigen: _runConfirm,
+                onRun: _bewertungRun,
+                onConfirm: _bewertungRun,
+                onCancel: () => { _runConfirm = false; _renderBewertung(); },
+                onTodo: _bewertungTodo,
+                onCard: _bewertungKarte,
+            });
+        }
+
+        // While a to-do sent from the panel is answered, asked back or worked on, the other to-dos
+        // are locked (bewertung-panel.js createTodoSperre). The chat says what happens to a sentence.
+        let _todoSperre = null;
+        let _sperreTimer = null;
+        function _sperre() {
+            if (!_todoSperre && window.VibeBewertung) _todoSperre = window.VibeBewertung.createTodoSperre();
+            return _todoSperre;
+        }
+
+        function _bewertungTodo(nr, wie, event) {
+            const sp = _sperre();
+            if (!sp || sp.current() || _bewertungLauf) return;
+            sp.start(nr, wie);
+            // the chat sends at once and names the sentence (vibemind:sentence-sent) before it waits for
+            // the answer; when it sent nothing (the same question still open), there is nothing to wait for
+            const sent = _bewertungSatz(window.VibeBewertung.todoSatz(nr, wie), event);
+            const now = sp.current();
+            if (!sent || !now || !now.trace) sp.clear();
+            _watchSperre();
+            _flaecheTodos(_bewertungStand);
+            if (_panelOpen()) _renderBewertung();
+        }
+
+        function _watchSperre() {
+            if (_sperreTimer) return;
+            _sperreTimer = setInterval(() => {
+                const sp = _todoSperre;
+                const now = sp && sp.current();
+                if (!now) {
+                    clearInterval(_sperreTimer);
+                    _sperreTimer = null;
+                    _flaecheTodos(_bewertungStand);
+                    if (_panelOpen()) _renderBewertung();
+                    return;
+                }
+                const cur = window.__currentEvalBubble || {};
+                window._fetchEvalFromDB(cur.dbId, cur.title);
+                if (now.phase === 'auftrag' && window.vibemind && typeof window.vibemind.orderStand === 'function') {
+                    for (const id of now.orders) {
+                        window.vibemind.orderStand(id).then((stand) => {
+                            sp.order(id, stand);
+                            if (!sp.current() && _panelOpen()) _renderBewertung();
+                        }).catch(() => {});
+                    }
+                }
+            }, BEWERTUNG_POLL_MS);
+        }
+
+        window.addEventListener('vibemind:sentence-sent', (e) => {
+            if (_todoSperre) _todoSperre.sent(e.detail && e.detail.trace_id);
+            // the first sentence after "Bewerten" is the run itself (startBewertung sets the run first)
+            if (_bewertungLauf && !_bewertungLauf.trace && e.detail && e.detail.trace_id) _bewertungLauf.trace = String(e.detail.trace_id);
+        });
+        window.addEventListener('vibemind:sentence-answered', (e) => {
+            // Stufe 1 (29.11.2026): the answer to the run names its order; its stand says how far
+            // MiroFish is. A plain failure ends the run at once and says why.
+            const d = (e && e.detail) || {};
+            const lauf = _bewertungLauf;
+            if (lauf && !lauf.beantwortet && (!lauf.trace || d.trace_id === lauf.trace)) {
+                lauf.beantwortet = true;
+                if (d.accepted && Array.isArray(d.orders)) lauf.orders = d.orders.map(String).filter(Boolean).slice(0, 4);
+                else if (d.success === false) {
+                    _bewertungAbgelehnt = { meldung: String(d.text || 'Die Bewertung ist nicht gestartet.').slice(0, 400), grund: '' };
+                    _stopLauf();
+                    if (_panelOpen()) _renderBewertung();
+                }
+            }
+            if (_todoSperre && _todoSperre.current()) {
+                _todoSperre.answered((e && e.detail) || {});
+                if (_panelOpen()) _renderBewertung();
+            }
+            _refreshIfOpen();
+        });
+
+        // Lauf 34: the open panel kept the old values after a new run until it was closed and opened.
+        // It read only on opening and while a run of its own button went; a run asked in the chat, an
+        // order that ended or a card that changed did not reach it. Now each of these makes it read
+        // again, and while it is open it reads every BEWERTUNG_OFFEN_MS as well.
+        const BEWERTUNG_OFFEN_MS = 20000;
+        let _offenTimer = null;
+        function _refreshIfOpen() {
+            if (!_panelOpen()) return;
             const cur = window.__currentEvalBubble || {};
-            const isCurrent = (
-                (cur.dbId && (String(cur.dbId) === String(msg.bubble_id) ||
-                              String(cur.dbId).slice(0, 8) === String(msg.bubble_id || '').slice(0, 8))) ||
-                (cur.title && msg.bubble_name && cur.title === msg.bubble_name)
-            );
-            if (!isCurrent) {
-                // Not the current bubble — silent save (visible next time user
-                // enters that bubble).
+            window._fetchEvalFromDB(cur.dbId, cur.title);
+        }
+        for (const name of ['vibemind:order-ended', 'vibemind:canvas-node-added', 'vibemind:canvas-node-updated', 'vibemind:canvas-node-removed']) {
+            window.addEventListener(name, _refreshIfOpen);
+        }
+
+        // "Neu bewerten" asks once more when the last run is young and no card changed (bewertung-panel.js)
+        let _runConfirm = false;
+        function _bewertungRun(event) {
+            if (!_runConfirm && window.VibeBewertung.brauchtBestaetigung(_bewertungStand)) {
+                _runConfirm = true;
+                _renderBewertung();
                 return;
             }
+            _runConfirm = false;
+            window.startBewertung(event);
+        }
 
-            _renderEvalContent(msg);
+        function _panelOpen() {
             const panel = document.getElementById('eval-panel');
-            if (panel) {
-                panel.classList.add('open');
-                panel.setAttribute('aria-hidden', 'false');
-            }
-            document.getElementById('eval-toggle').classList.add('panel-open');
-            // Reflect new score on the always-visible badge
-            _updateToggleBadge(msg.total_score);
+            return !!(panel && panel.classList.contains('open'));
+        }
+
+        function _openPanel() {
+            const panel = document.getElementById('eval-panel');
+            if (!panel) return;
+            _renderBewertung();
+            panel.classList.add('open');
+            panel.setAttribute('aria-hidden', 'false');
+            const toggle = document.getElementById('eval-toggle');
+            if (toggle) toggle.classList.add('panel-open');
+            if (!_offenTimer) _offenTimer = setInterval(_refreshIfOpen, BEWERTUNG_OFFEN_MS);
+        }
+
+        window.__currentEvalBubble = { dbId: null, localId: null, title: null };
+
+        // Old messages (mirofish_result, bubble_evolution_scored) bring no data any more: they only
+        // make the panel read the database again, the one source.
+        window.showEvalPanel = function() {
+            const cur = window.__currentEvalBubble || {};
+            if (cur.dbId || cur.title) window._fetchEvalFromDB(cur.dbId, cur.title);
         };
 
         window.closeEvalPanel = function() {
@@ -2459,38 +2490,74 @@
             }
             const toggle = document.getElementById('eval-toggle');
             if (toggle) toggle.classList.remove('panel-open');
+            if (_offenTimer) { clearInterval(_offenTimer); _offenTimer = null; }
+            _runConfirm = false;
         };
 
         window.toggleEvalPanel = function() {
-            const panel = document.getElementById('eval-panel');
-            if (!panel) return;
-            if (panel.classList.contains('open')) {
+            if (_panelOpen()) {
                 window.closeEvalPanel();
                 return;
             }
-            // Opening — re-render from cache of CURRENT bubble, trying multiple keys
+            _openPanel();
             const cur = window.__currentEvalBubble || {};
-            const keys = [cur.dbId, cur.title, window.__currentBubbleId, cur.localId].filter(Boolean);
-            let cached = null;
-            for (const k of keys) {
-                cached = _getCachedEval(k);
-                if (cached) break;
+            window._fetchEvalFromDB(cur.dbId, cur.title);
+        };
+
+        function _stopLauf() {
+            const war = !!_bewertungLauf;
+            if (_bewertungLauf && _bewertungLauf.timer) clearInterval(_bewertungLauf.timer);
+            _bewertungLauf = null;
+            if (war) _flaecheTodos(_bewertungStand);
+        }
+
+        /** "Bewerten" / "Neu bewerten": send the sentence, open the panel, show the run until a new one is stored. */
+        window.startBewertung = function(event) {
+            if (_bewertungLauf) return false;
+            if (_todoSperre && _todoSperre.current()) return false;   // a to-do of the panel is still open
+            const cur = window.__currentEvalBubble || {};
+            // set before sending: the chat names the sentence (vibemind:sentence-sent) as it sends
+            _bewertungLauf = { seit: Date.now(), zeitVorher: _bewertungStand && _bewertungStand.zeit, bubble: cur.dbId, timer: null,
+                trace: null, beantwortet: false, orders: [], fortschritt: null };
+            const vorher = _bewertungAbgelehnt;
+            _bewertungAbgelehnt = null;
+            if (!_bewertungSatz(window.VibeBewertung && window.VibeBewertung.LAUF_SATZ, event)) {
+                _bewertungLauf = null;
+                _bewertungAbgelehnt = vorher;
+                return false;
             }
-            if (cached) {
-                _renderEvalContent(cached);
-            } else {
-                document.getElementById('eval-panel-content').style.display = '';
-                document.getElementById('eval-panel-data').style.display = 'none';
-            }
-            panel.classList.add('open');
-            panel.setAttribute('aria-hidden', 'false');
-            document.getElementById('eval-toggle').classList.add('panel-open');
+            if (!_bewertungLauf) { _openPanel(); return true; }   // the answer came at once and ended it
+            _bewertungLauf.timer = setInterval(() => {
+                const lauf = _bewertungLauf;
+                const now = window.__currentEvalBubble || {};
+                if (!lauf || now.dbId !== lauf.bubble || Date.now() - lauf.seit > BEWERTUNG_POLL_MAX_MS) {
+                    _stopLauf();
+                    if (_panelOpen()) _renderBewertung();
+                    return;
+                }
+                window._fetchEvalFromDB(now.dbId, now.title);
+                const api = window.vibemind;
+                if (lauf.orders.length && api && typeof api.orderStand === 'function' && window.VibeBewertung) {
+                    api.orderStand(lauf.orders[0]).then((st) => {
+                        if (_bewertungLauf !== lauf || !st) return;
+                        const abgelehnt = window.VibeBewertung.abgelehntOf(st);
+                        if (abgelehnt) {
+                            _bewertungAbgelehnt = abgelehnt;
+                            _stopLauf();
+                        } else {
+                            lauf.fortschritt = window.VibeBewertung.laufAnzeige(st) || lauf.fortschritt;
+                        }
+                        if (_panelOpen()) _renderBewertung();
+                    }).catch(() => {});
+                }
+            }, BEWERTUNG_POLL_MS);
+            _flaecheTodos(_bewertungStand);
+            _openPanel();
+            return true;
         };
 
         // Called from bubble-navigation.js enterSpace() so the toggle tab +
-        // panel reflect the bubble the user is currently in. Multi-key
-        // lookup: try DB-UUID first, then title (since mirofish caches by
-        // both), then fall back to local int-id.
+        // panel reflect the bubble the user is currently in.
         window.onEvalBubbleEnter = function(primaryId, opts) {
             opts = opts || {};
             const toggle = document.getElementById('eval-toggle');
@@ -2513,107 +2580,65 @@
                 localId: opts.localId || null,
                 title: title,
             };
-
-            // Try cache keys in order — used ONLY as an instant optimistic
-            // badge while the authoritative DB value is fetched.
-            const keys = [opts.dbId, title, primaryId, opts.localId].filter(Boolean);
-            let cached = null;
-            for (const k of keys) {
-                cached = _getCachedEval(k);
-                if (cached) break;
-            }
-            // Optimistic: show the cached score immediately if we have one,
-            // so the badge isn't blank for the ~100ms REST round-trip.
-            _updateToggleBadge(cached ? cached.total_score : null);
-
-            // Phase 11.U.H — ALWAYS re-fetch from Supabase. The DB is the
-            // source of truth; localStorage cache goes stale the moment a
-            // re-eval runs (bug: cached 46 was shown forever even after the
-            // DB rose to 80, because the old code only hit the DB when
-            // there was NO cache). _fetchEvalFromDB overwrites the cache +
-            // badge + panel with the fresh value.
+            _stopLauf();
+            if (_todoSperre) _todoSperre.clear();   // a lock belongs to the bubble it was set in
+            _runConfirm = false;
+            _bewertungStand = null;
+            _bewertungAbgelehnt = null;
+            _flaecheTodos(null);
+            _updateToggleBadge(null);
             window._fetchEvalFromDB(opts.dbId || primaryId, title);
-            // Don't auto-open here — wait for user click or new eval
         };
 
-        // Pull persisted ai_eval from Supabase REST and feed it to the
-        // panel via the same adapter shape showEvalPanel expects.
+        // Reads the bubble row and its cards from Supabase REST and feeds the panel.
         window._fetchEvalFromDB = async function(bubbleDbId, title) {
             if (!bubbleDbId && !title) return;
             try {
-                const base = (window.__SUPABASE_URL || 'http://127.0.0.1:54321');
-                const key = window.__SUPABASE_ANON_KEY || '';
-                const hdrs = key ? { apikey: key, Authorization: 'Bearer ' + key } : {};
-                // Phase 11.U.H — DB-UUIDs here are 8+ hex chars (e.g.
-                // ff16dc78). On an auto-enter (force_resync race) the 3D
-                // object isn't loaded yet so enterSpace passes the LOCAL
-                // int id, not the UUID — `id=eq.3` matches nothing and the
-                // eval silently never appears ("da fehlt eval"). Detect a
-                // non-UUID id and resolve by title instead.
+                // the same config the canvas uses (preload bridge): one place decides
+                const { base, headers: hdrs } = _supabaseRestConfig();
+                // On an auto-enter the 3D object may not be loaded yet and enterSpace passes the LOCAL
+                // int id, not the UUID: then the bubble is found by its title.
                 const looksUuid = /^[0-9a-f]{6,}$/i.test(String(bubbleDbId || ''));
                 let url;
                 if (bubbleDbId && looksUuid) {
-                    url = `${base}/rest/v1/ideas?id=eq.${encodeURIComponent(bubbleDbId)}&select=title,score,metadata`;
+                    url = `${base}/ideas?id=eq.${encodeURIComponent(bubbleDbId)}&select=id,title,metadata`;
                 } else if (title) {
-                    url = `${base}/rest/v1/ideas?title=eq.${encodeURIComponent(title)}&parent_id=is.null&select=id,title,score,metadata&limit=1`;
+                    url = `${base}/ideas?title=eq.${encodeURIComponent(title)}&parent_id=is.null&select=id,title,metadata&limit=1`;
                 } else {
-                    return;  // no UUID and no title — can't resolve
+                    return;
                 }
                 const r = await fetch(url, { headers: hdrs });
                 if (!r.ok) return;
                 const rows = await r.json();
                 const row = Array.isArray(rows) ? rows[0] : rows;
-                const ae = row && row.metadata && row.metadata.ai_eval;
-                if (!ae) return;
-                const sc = Math.round(Number(row.score) || 0);
-                // Use the row's real UUID (when resolved by title, the
-                // passed bubbleDbId was a local int — row.id is the truth).
-                const realId = (row && row.id) || bubbleDbId;
-                const adapted = {
-                    action: 'evaluate_readiness',
-                    bubble_id: realId,
-                    bubble_name: row.title || title || 'Bubble',
-                    total_score: sc,
-                    prediction: sc >= 66 ? 'GO' : sc >= 40 ? 'NEEDS_WORK' : 'NOT_READY',
-                    per_agent: {
-                        vibemind_coding:    { score: Math.round((ae.actionability||0)*2.5), assessment: 'Actionability' },
-                        vibemind_swe_design:{ score: Math.round((ae.structure||0)*2.5),     assessment: 'Structure' },
-                        vibemind_research:  { score: Math.round((ae.depth||0)*2.5),         assessment: 'Depth' },
-                        vibemind_ideas:     { score: Math.round((ae.completeness||0)*2.5),  assessment: 'Completeness' },
-                        vibemind_rowboat:   { score: 0, assessment: ae.summary || '' },
-                    },
-                    missing_items: Array.isArray(ae.recommendations) ? ae.recommendations : [],
-                    eval_history: [],
-                    _summary: ae.summary || '',
-                    _fromDB: true,
-                };
-                // Cache it so toggle/badge work, update badge; don't force-open
-                try {
-                    if (typeof _saveCachedEval === 'function') {
-                        _saveCachedEval(realId, adapted);
-                        if (bubbleDbId && bubbleDbId !== realId) _saveCachedEval(bubbleDbId, adapted);
-                        if (title) _saveCachedEval(title, adapted);
-                    }
-                } catch (e) { /* ignore */ }
-                _updateToggleBadge(sc);
-                // Phase 11.U.H — if the panel is already OPEN, re-render its
-                // body with the fresh DB eval. Without this, a user with the
-                // panel open kept seeing the stale 46 even after the DB rose
-                // to 80 (badge updated, body didn't).
-                try {
-                    const panel = document.getElementById('eval-panel');
-                    if (panel && panel.classList.contains('open')
-                        && typeof window.showEvalPanel === 'function') {
-                        window.showEvalPanel(adapted);
-                    }
-                } catch (e) { /* non-fatal */ }
+                if (!row || !row.id) return;
+                // an answer for a bubble we have left since is dropped
+                const cur = window.__currentEvalBubble || {};
+                if (cur.dbId !== (bubbleDbId || cur.dbId)) return;
+                const c = await fetch(`${base}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(row.id)}&select=id,title,updated_at`, { headers: hdrs });
+                const cards = c.ok ? await c.json() : [];
+                const stand = window.VibeBewertung.standOf({ row, cards });
+                _bewertungStand = stand;
+                if (_todoSperre) _todoSperre.stand(stand);   // a to-do marked done ends its lock
+                if (_bewertungLauf && !stand.leer && stand.zeit && stand.zeit !== _bewertungLauf.zeitVorher) {
+                    _stopLauf();
+                    _bewertungAbgelehnt = null;   // a new run is stored
+                }
+                _updateToggleBadge(stand);
+                _flaecheTodos(stand);
+                if (!stand.leer && window.multiverseApp?.updateBubbleScore) {
+                    try { window.multiverseApp.updateBubbleScore(row.id, stand.score); } catch (e) { /* non-fatal */ }
+                }
+                if (_panelOpen()) _renderBewertung();
             } catch (e) {
-                console.warn('[eval-panel] DB fallback fetch failed:', e);
+                console.warn('[eval-panel] reading the evaluation failed:', e);
             }
         };
 
         window.onEvalBubbleExit = function() {
             window.__currentEvalBubble = { dbId: null, localId: null, title: null };
+            _bewertungAbgelehnt = null;
+            _flaecheTodos(null);
             const toggle = document.getElementById('eval-toggle');
             if (toggle) {
                 toggle.classList.remove('visible', 'panel-open');
@@ -2621,13 +2646,25 @@
             window.closeEvalPanel();
         };
 
-        // Esc closes panel
+        // Esc closes the panel and only the panel: the scene (multiverse.onKeyDown on window) would
+        // leave the bubble on the same key (H4c). In the capture phase: the chat field stops every key
+        // it gets (ideas-chat.js), and after typing the cursor stands there (Lauf 35). The field and its
+        // text stay as they are. A card open above the panel (card-view.js) takes Esc first.
         document.addEventListener('keydown', e => {
-            if (e.key === 'Escape') {
-                const panel = document.getElementById('eval-panel');
-                if (panel && panel.classList.contains('open')) window.closeEvalPanel();
-            }
-        });
+            if (e.key !== 'Escape') return;
+            const panel = document.getElementById('eval-panel');
+            if (!panel || !panel.classList.contains('open')) return;
+            if (document.querySelector('.kv-reader:not([hidden])')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            window.closeEvalPanel();
+        }, true);
+
+        // Esc beendet eine sichtbare EyeTerm-Kalibrierung (vor der Szene, die sonst die Blase verliesse).
+        document.addEventListener('keydown', e => {
+            if (!window.KalibrierAnsicht) return;
+            window.KalibrierAnsicht.escape(document, e, (m) => window.vibemind?.sendToPython?.(m));
+        }, true);
     </script>
 </body>
 </html>

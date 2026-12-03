@@ -5,6 +5,42 @@
  * Nodes are HTML divs, edges are SVG lines.
  */
 
+// Phase 11.U.K — Supabase base URL + anon key come from the preload bridge
+// (window.vibemind.supabase, wired in preload.js from supabase-config.js),
+// never as a literal in this file. That keeps exactly one place deciding
+// which Supabase instance the app talks to. If the bridge value is missing
+// at runtime, fail loudly (console.warn) rather than silently falling back
+// to a hardcoded default — a silent stale default is how the old bug (a
+// dead VM address baked into two places here) went unnoticed.
+function _supabaseRestConfig() {
+    const cfg = (window.vibemind && window.vibemind.supabase) || {};
+    if (!cfg.url) {
+        console.warn('[UniverseCanvas] vibemind.supabase.url missing from preload bridge — Supabase REST calls will fail');
+    }
+    if (!cfg.anonKey) {
+        console.warn('[UniverseCanvas] vibemind.supabase.anonKey missing from preload bridge — Supabase REST calls will fail');
+    }
+    const key = cfg.anonKey || '';
+    // NUR apikey, bewusst KEIN `Authorization: Bearer`. Der anon-Schluessel ist
+    // ein API-Schluessel fuer das Gateway, kein Nutzer-Token.
+    //
+    // Gemessen 2026-09-22 gegen beide Instanzen: mit beiden Headern antwortet
+    // die VM mit 401 und `PGRST301 None of the keys was able to decode the JWT`.
+    // Deren PostgREST prueft gegen ein asymmetrisches EC-JWKS (GoTrue 2.188
+    // signiert dort so, 3 Nutzer / 27 aktive Sitzungen), unser anon-Schluessel
+    // ist aber HS256 — als Bearer vorgelegt ist er nicht verifizierbar. Mit
+    // `apikey` allein laesst Kong die Anfrage durch und PostgREST arbeitet als
+    // Rolle `anon`; genau das braucht der Canvas.
+    //
+    // Die lokale Instanz akzeptiert beide Varianten (sie prueft symmetrisch mit
+    // demselben Geheimnis), `apikey` allein funktioniert also ueberall. Das
+    // Bearer-Feld wieder einzusetzen bricht die App gegen die VM.
+    return {
+        base: `${cfg.url || ''}/rest/v1`,
+        headers: { apikey: key },
+    };
+}
+
 class UniverseCanvas {
     constructor(containerId) {
         this.container = document.getElementById(containerId);
@@ -14,6 +50,8 @@ class UniverseCanvas {
         this.svgOverlay = null;
         this.nodesContainer = null;
         this.selectedNode = null;
+        // The card the person marked with a click; null when the mark came from the app (a jump, a result).
+        this.userSelectedNode = null;
         this.dragState = null;
         this.nextLocalId = 1000;     // For optimistic local IDs
 
@@ -208,8 +246,77 @@ class UniverseCanvas {
         this.container.appendChild(toolbar);
     }
 
+    /**
+     * The bubble whose cards this canvas shows: its database id, or null when it is not known.
+     * refresh() and the 5-s poll load exactly this bubble, so it must be set on every entry and
+     * cleared on every exit. A left-over id kept loading the cards of an old bubble into the one
+     * opened later (bubble "Bubble A", measured 2026-11-23: 1 node every 5 s while in roarboot).
+     */
+    setBubble(bubbleId) {
+        const before = this.bubbleId;
+        this.bubbleId = UniverseCanvas.dbIdOf(bubbleId);
+        // another bubble: an open card and a search of the last one do not carry over
+        if (this._board && before !== this.bubbleId) { this._board.close(); this._board.setQuery(''); this._board.setRoot(null); }
+        if (before !== this.bubbleId) this._wurzel = null;   // the root of the last bubble is not this one's
+        if (!this.bubbleId) this._stopMermaidPoll();
+        else if (before !== this.bubbleId) this._loadBubbleRow();   // its reasons, at once (the poll repeats it)
+        // a bubble was named but its database id is not known: say so, never a silent null
+        this._bubbleUnknown(!this.bubbleId && bubbleId !== null && bubbleId !== undefined && bubbleId !== '');
+    }
+
+    /**
+     * The bubble named by an entered_bubble of Python. Python names it by its local number
+     * (bubble_id, e.g. 15) and, since this change, by its database id (db_bubble_id). The local
+     * number alone is no database id: when it cannot be resolved, the bubble the entry opened
+     * (enterSpace set it) stays. Measured: content after the animation set bubbleId to null,
+     * the chat then sent no cards and the 5-s poll stopped loading.
+     */
+    fromPython(message) {
+        const named = UniverseCanvas.dbIdOf(message && message.db_bubble_id) || UniverseCanvas.dbIdOf(message && message.bubble_id);
+        if (named) { this.setBubble(named); return named; }
+        if (this.bubbleId) return this.bubbleId;
+        this.setBubble(message && message.bubble_id);
+        return null;
+    }
+
+    /** A visible note while the open bubble has no known database id (no cards for the chat, no reload). */
+    _bubbleUnknown(on) {
+        this.bubbleUnknown = !!on;
+        const host = this.container && this.container.parentNode;
+        if (!host || typeof document === 'undefined' || !document.createElement) return;
+        let note = host.querySelector ? host.querySelector('.canvas-bubble-unknown') : null;
+        if (on && !note) {
+            note = document.createElement('div');
+            note.className = 'canvas-bubble-unknown';
+            note.setAttribute('role', 'alert');
+            note.textContent = 'Diese Bubble ist nicht erkannt: neue Karten erscheinen erst nach erneutem Öffnen, der Chat kennt ihre Karten nicht.';
+            host.appendChild(note);
+            console.error('[UniverseCanvas] open bubble has no database id');
+        } else if (!on && note && note.remove) {
+            note.remove();
+        }
+    }
+
+    /** Leaving the bubble: nothing may be loaded for it any more. */
+    leaveBubble() {
+        this.bubbleId = null;
+        this._bubbleUnknown(false);
+        this._stopMermaidPoll();
+        if (this._mermaidRefreshTimer) { clearTimeout(this._mermaidRefreshTimer); this._mermaidRefreshTimer = null; }
+    }
+
+    /** The database id of a bubble given by any of its ids (local number, db id), or null. */
+    static dbIdOf(bubbleId) {
+        if (bubbleId === null || bubbleId === undefined || bubbleId === '') return null;
+        const found = window.multiverseApp && window.multiverseApp.getBubbleById ? window.multiverseApp.getBubbleById(bubbleId) : null;
+        const dbId = found && found.userData ? found.userData.db_id : null;
+        if (dbId) return String(dbId);
+        const text = String(bubbleId);
+        return /^[0-9a-f]{8}$|^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ? text : null;
+    }
+
     loadBubble(bubbleId) {
-        this.bubbleId = bubbleId;
+        this.setBubble(bubbleId);
         this.clear();
         console.log('[UniverseCanvas] Loading bubble:', bubbleId);
         // Backend will send nodes via entered_bubble message
@@ -217,10 +324,39 @@ class UniverseCanvas {
 
     loadNodes(nodes, edges = []) {
         console.log('[UniverseCanvas] Loading nodes:', nodes?.length || 0, 'edges:', edges?.length || 0);
-        this._showBanner(`loadNodes: ${nodes?.length || 0} nodes, ${edges?.length || 0} edges`, '#666');
+        // The rows as loaded, whatever draws them: the chat next to the canvas names them (ideas-chat.js).
+        this.lastNodes = Array.isArray(nodes) ? nodes : [];
+        // bubbleId: whose cards these are, so the chat never names cards of another bubble.
+        window.dispatchEvent(new CustomEvent('vibemind:canvas-loaded', { detail: { nodes: this.lastNodes, bubbleId: this.bubbleId || null } }));
+        this.lastEdges = Array.isArray(edges) ? edges : [];
+
+        // Karten: every card readable in a grid (card-view.js), an empty bubble too ("Noch keine
+        // Notizen"); the old toolbar of the DOM canvas no longer shows. The diagram stays one click away.
+        if (this._view() === 'karten' && window.CardView && typeof window.CardView.board === 'function') {
+            this._loadGen = (this._loadGen || 0) + 1;   // a diagram still rendering must not replace the cards
+            if (!this._board) {
+                this._board = window.CardView.board(document, { onGraph: () => this.showView('graph') });
+                this._board.setRoot(this._wurzel || null);
+                if (this._todos) this._board.setTodos(this._todos.list, this._todos.opts);
+            }
+            this._board.mount(this.container);
+            this._board.update(this.lastNodes, this.lastEdges);
+            this._mermaidMode = true;   // same refresh path as the diagram: updates reload, the 5-s poll runs
+            this.nodes.clear();
+            this.edges = [];
+            this._startMermaidPoll();   // cards written by agents into an empty bubble show up too
+            return;
+        }
 
         if (!nodes || !Array.isArray(nodes) || nodes.length === 0) {
             this._stopMermaidPoll();
+            if (this._board && this._board.element.parentNode === this.container) {
+                // the cards of the last bubble must not stay up in an empty one
+                this._board.close();
+                this.container.innerHTML = '';
+                this.init();
+                this._mermaidMode = false;
+            }
             this.clear();
             return;
         }
@@ -238,6 +374,16 @@ class UniverseCanvas {
                 if (gen !== this._loadGen) return;
                 if (ok) {
                     this._showBanner(`Mermaid rendered ${nodes.length} nodes`, '#3a7');
+                    if (window.CardView) {
+                        const back = document.createElement('button');
+                        back.type = 'button';
+                        back.className = 'kv-btn kv-back';
+                        back.textContent = 'Karten';
+                        back.title = 'Alle Karten lesbar als Raster zeigen';
+                        back.addEventListener('mousedown', (e) => e.stopPropagation());
+                        back.addEventListener('click', () => this.showView('karten'));
+                        this.container.appendChild(back);
+                    }
                     // Phase 11.U.N rev5 — refresh any open format-card with fresh content_json
                     if (typeof window.refreshOpenFormatPanel === 'function') {
                         try { window.refreshOpenFormatPanel(); } catch (_) {}
@@ -267,6 +413,108 @@ class UniverseCanvas {
 
         // Fallback path (mermaid not loaded) — old fCoSE pipeline.
         this._loadNodesFallback(nodes, edges);
+    }
+
+    /** 'karten' (grid of readable cards, the default) or 'graph' (the diagram of connections). */
+    _view() {
+        if (!this._viewName) {
+            let saved = null;
+            try { saved = window.localStorage && window.localStorage.getItem('vibemind.canvas.ansicht'); } catch (_) { /* none */ }
+            this._viewName = saved === 'graph' ? 'graph' : 'karten';
+        }
+        return this._viewName;
+    }
+
+    /** The person switches between cards and diagram; the cards already loaded are drawn again. */
+    showView(name) {
+        this._viewName = name === 'graph' ? 'graph' : 'karten';
+        try { window.localStorage && window.localStorage.setItem('vibemind.canvas.ansicht', this._viewName); } catch (_) { /* none */ }
+        if (this._board) this._board.close();
+        if (this.lastNodes && this.lastNodes.length) this.loadNodes(this.lastNodes, this.lastEdges || []);
+    }
+
+    /**
+     * Stufe 2 (29.11.2026): the open to-dos of the evaluation, drawn next to their cards in the cards
+     * view (card-view.js setTodos; index.html feeds it from bewertung-panel.js flaechenTodos). Only
+     * drawn, never stored as cards. Kept for a board made later; the diagram shows none.
+     */
+    setTodos(list, opts = {}) {
+        this._todos = { list: Array.isArray(list) ? list : [], opts };
+        return this._board ? this._board.setTodos(this._todos.list, opts) : false;
+    }
+
+    /** Opens one card of the open bubble big (cards view); false when it is not shown here. */
+    showCard(id) {
+        if (!this._board || this._view() !== 'karten' || this._board.element.parentNode !== this.container) return false;
+        return this._board.open(String(id));
+    }
+
+    // ---- for the fixed bar of the open bubble (bubble-bar.js) ----
+
+    /** 'karten' or 'graph', whatever is drawn now. */
+    currentView() { return this._view(); }
+
+    /** The cards board, when it is what the canvas shows. */
+    _shownBoard() {
+        return this._board && this._view() === 'karten' && this._board.element.parentNode === this.container ? this._board : null;
+    }
+
+    /** Count, search and zoom limits of the cards; null when the diagram is shown. */
+    cardsState() {
+        const board = this._shownBoard();
+        return board ? board.state : null;
+    }
+
+    /** Filter the cards by title; false when no cards are shown (diagram). */
+    searchCards(text) {
+        const board = this._shownBoard();
+        if (!board) return false;
+        board.setQuery(String(text || ''));
+        return true;
+    }
+
+    /** step -1 smaller, +1 bigger: the cards, or the diagram (its own zoom buttons, hidden under the bar). */
+    zoomBy(step) {
+        const board = this._shownBoard();
+        if (board) return board.zoom(step);
+        const host = this.container;
+        const mermaid = host && host.querySelector ? host.querySelector('.mermaid-zoom-controls') : null;
+        if (mermaid) {
+            const buttons = mermaid.querySelectorAll('button');
+            const button = buttons[step < 0 ? 1 : 0];   // '+', '−', '⟲'
+            if (button) { button.click(); return true; }
+            return false;
+        }
+        if (typeof this.zoom === 'function' && this.nodesContainer) { this.zoom(step < 0 ? 0.8 : 1.2); return true; }
+        return false;
+    }
+
+    /**
+     * The row of the open bubble (ideas.id, metadata) from the database. The bubbles of the
+     * overview carry no metadata, so the reasons of a bubble (metadata.bewertungen) never showed:
+     * measured 2026-11-23, two reasons in the database, "0" in the app. Announced as
+     * vibemind:bubble-row for the chat (ideas-chat.js).
+     */
+    async _loadBubbleRow() {
+        const asked = this.bubbleId;
+        if (!asked || typeof fetch !== 'function') return null;
+        const { base: SUPA, headers: HDR } = _supabaseRestConfig();
+        try {
+            const res = await fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=id,metadata`, { headers: HDR });
+            if (!res.ok) { console.warn('[UniverseCanvas] bubble row fetch', res.status); return null; }
+            const rows = await res.json();
+            const row = Array.isArray(rows) ? rows[0] : null;
+            if (!row || this.bubbleId !== asked) return null;   // another bubble opened meanwhile
+            // the root set for the bubble (bubble_wurzel writes metadata.wurzel): a small mark on its card
+            const wurzel = row.metadata && typeof row.metadata === 'object' ? row.metadata.wurzel : null;
+            this._wurzel = typeof wurzel === 'string' && wurzel ? wurzel : null;
+            if (this._board) this._board.setRoot(this._wurzel);
+            window.dispatchEvent(new CustomEvent('vibemind:bubble-row', { detail: { row, bubbleId: asked } }));
+            return row;
+        } catch (err) {
+            console.warn('[UniverseCanvas] bubble row fetch failed (non-fatal):', err);
+            return null;
+        }
     }
 
     _loadNodesFallback(nodes, edges) {
@@ -325,26 +573,10 @@ class UniverseCanvas {
     }
 
     _showBanner(msg, color = '#3a7') {
-        // Phase 11.U.G — Visible status banner because DevTools sometimes
-        // refuses to open. Shows the cytoscape-layout pipeline state right
-        // at the top of the screen for 5 seconds.
-        try {
-            let b = document.getElementById('cy-debug-banner');
-            if (!b) {
-                b = document.createElement('div');
-                b.id = 'cy-debug-banner';
-                b.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);' +
-                    'z-index:99999;padding:6px 14px;font:12px monospace;color:#fff;' +
-                    'border-radius:4px;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.5)';
-                document.body.appendChild(b);
-            }
-            b.style.background = color;
-            b.textContent = msg;
-            clearTimeout(this.__bannerTimer);
-            this.__bannerTimer = setTimeout(() => {
-                if (b && b.parentNode) b.parentNode.removeChild(b);
-            }, 5000);
-        } catch (_) { /* ignore */ }
+        // Technical state of the layout pipeline ("loadNodes: 98 nodes, 82 edges", Mermaid/fCoSE):
+        // only in the log, never on the screen. Red means an error, so it goes out as a warning.
+        const log = color === '#c33' || color === '#c80' ? console.warn : console.log;
+        log('[UniverseCanvas]', msg);
     }
 
     async _runAutoLayout(nodes, edges) {
@@ -410,14 +642,16 @@ class UniverseCanvas {
     _applyPositionsAndRender(nodes, edges, positions) {
         // Overwrite positions with computed ones (when available)
         if (positions) {
+            const before = new Map();   // where each card stood, so only moved ones are written
             for (const n of nodes) {
+                before.set(String(n.id), { x: n.position?.x ?? n.x, y: n.position?.y ?? n.y });
                 const p = positions.get(String(n.id));
                 if (p) {
                     n.position = { x: p.x, y: p.y };
                 }
             }
             // Persist computed positions back via IPC so they survive reload
-            this._persistPositions(positions);
+            this._persistPositions(positions, before);
         }
 
         // Phase 11.U.H — render nodes first, edges second, then a final
@@ -464,15 +698,22 @@ class UniverseCanvas {
         }
     }
 
-    async _persistPositions(positions) {
+    /**
+     * Write the x/y of the cards a layout moved. `before` (id -> {x, y}) holds where
+     * they stood; a card that stays where it was (within half a pixel) is not written.
+     */
+    async _persistPositions(positions, before) {
         // Phase 11.U.H — IDs are DB-UUIDs directly (post-H.1). Use map-keys
         // straight as PATCH targets. Throttle to 6 in-flight at once to
         // avoid ERR_INSUFFICIENT_RESOURCES.
-        const SUPA = 'http://localhost:54321/rest/v1';
+        const { base: SUPA, headers: AUTH_HDR } = _supabaseRestConfig();
         const tasks = [];
         positions.forEach((pos, nodeId) => {
             // nodeId is already a Supabase UUID string after H.1
             if (!nodeId || typeof nodeId !== 'string' || nodeId.length < 4) return;
+            const was = before ? before.get(nodeId) : null;
+            if (was && Number.isFinite(was.x) && Number.isFinite(was.y)
+                && Math.abs(was.x - pos.x) < 0.5 && Math.abs(was.y - pos.y) < 0.5) return;
             tasks.push({ dbId: nodeId, pos });
         });
         const BATCH = 6;
@@ -481,7 +722,7 @@ class UniverseCanvas {
             await Promise.allSettled(slice.map(t => {
                 return fetch(`${SUPA}/canvas_nodes?id=eq.${encodeURIComponent(t.dbId)}`, {
                     method: 'PATCH',
-                    headers: { 'apikey': 'anon', 'Content-Type': 'application/json' },
+                    headers: { ...AUTH_HDR, 'Content-Type': 'application/json' },
                     body: JSON.stringify({ x: t.pos.x, y: t.pos.y }),
                 });
             }));
@@ -495,6 +736,7 @@ class UniverseCanvas {
         this.edges.forEach(edge => edge.element.remove());
         this.edges = [];
         this.selectedNode = null;
+        this.userSelectedNode = null;
     }
 
     createZoomControls() {
@@ -527,6 +769,8 @@ class UniverseCanvas {
         el.className = 'canvas-node';
         el.dataset.nodeId = data.id;
         el.dataset.nodeType = data.type || 'note';
+        // A heading card of grouping by theme (metadata.gruppen_kopf): drawn as the head of its column.
+        if (data.metadata && data.metadata.gruppen_kopf === true) el.classList.add('canvas-node--kopf');
         
         // Position nodes relative to canvas center
         const x = (data.position?.x || 100) + this.canvasCenter;
@@ -560,7 +804,13 @@ class UniverseCanvas {
         // Content area (type-specific)
         const content = document.createElement('div');
         content.className = 'node-content';
-        content.innerHTML = this.getNodeContent(data);
+        if (data.type === 'research') {
+            // Reporttext stammt aus fremden Webseiten: DOM bauen, nie
+            // innerHTML. Siehe lib/research-markdown.js.
+            this.renderResearchNode(content, data, document);
+        } else {
+            content.innerHTML = this.getNodeContent(data);
+        }
         el.appendChild(content);
 
         // Event handlers
@@ -577,7 +827,7 @@ class UniverseCanvas {
 
         el.addEventListener('click', (e) => {
             if (!e.target.classList.contains('node-delete')) {
-                this.selectNode(data.id);
+                this.selectNode(data.id, { byUser: true });
             }
         });
 
@@ -650,6 +900,7 @@ class UniverseCanvas {
             case 'feature': return '⚙️';
             case 'feature_doc': return '📋';
             case 'feature_index': return '📑';
+            case 'research': return '🔬';
             default: return '📄';
         }
     }
@@ -694,6 +945,56 @@ class UniverseCanvas {
             default:
                 return `<div class="node-text">${data.content?.text || ''}</div>`;
         }
+    }
+
+    renderResearchNode(contentEl, data, doc) {
+        const text = data.content?.text || '';
+        const citations = data.metadata?.citation_count;
+
+        const meta = doc.createElement('div');
+        meta.className = 'research-meta';
+        meta.textContent = (citations === undefined)
+            ? 'Research-Report'
+            : `Research-Report · ${citations} Quellen`;
+        contentEl.appendChild(meta);
+
+        const body = doc.createElement('div');
+        body.className = 'research-body collapsed';
+        buildInto(body, parseMarkdown(text), doc);
+        contentEl.appendChild(body);
+
+        // Der Container faengt `wheel` global ab (siehe onWheel) und ruft
+        // e.preventDefault() bedingungslos auf, um zu zoomen - ein Wheel
+        // ueber dem Report-Body wuerde also nie zum Scrollen fuehren.
+        // stopPropagation (nicht preventDefault!) verhindert nur, dass das
+        // Event den Container ueberhaupt erreicht.
+        //
+        // scrollHeight ist von `overflow` UNABHAENGIG - es liefert immer die
+        // volle Inhaltshoehe, auch waehrend .collapsed (max-height: 90px,
+        // overflow: hidden) sie klemmt. scrollHeight > clientHeight ist bei
+        // einem echten Report also praktisch IMMER wahr, auch eingeklappt -
+        // dort blockiert overflow:hidden aber gleichzeitig das native
+        // Scrollen, sodass ohne die collapsed-Pruefung das Wheel weder
+        // scrollt noch zoomt (schlechter als vor der Aenderung). Erst das
+        // Fehlen von .collapsed macht den Overflow fuer den Nutzer
+        // tatsaechlich erreichbar - deshalb beide Bedingungen.
+        body.addEventListener('wheel', (e) => {
+            const scrollable = !body.classList.contains('collapsed')
+                && body.scrollHeight > body.clientHeight;
+            if (scrollable) {
+                e.stopPropagation();
+            }
+        }, { passive: true });
+
+        const toggle = doc.createElement('button');
+        toggle.className = 'research-toggle';
+        toggle.textContent = 'Aufklappen';
+        toggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const zu = body.classList.toggle('collapsed');
+            toggle.textContent = zu ? 'Aufklappen' : 'Zuklappen';
+        });
+        contentEl.appendChild(toggle);
     }
 
     escapeHtml(text) {
@@ -1071,10 +1372,12 @@ class UniverseCanvas {
         }
 
         // Apply final positions with animation
+        const before = new Map();   // where each card stood, so only moved ones are written
         nodeIds.forEach(id => {
             const node = this.nodes.get(id);
             const p = positions.get(String(id));
             if (!p) return;
+            if (node.data && node.data.position) before.set(String(id), { x: node.data.position.x, y: node.data.position.y });
             const el = node.element;
             el.style.transition = 'left 0.5s ease, top 0.5s ease';
             // canvasCenter is added because renderNode does `+ this.canvasCenter`
@@ -1088,7 +1391,7 @@ class UniverseCanvas {
         });
 
         // Persist to Supabase so the layout survives reload
-        this._persistPositions(positions);
+        this._persistPositions(positions, before);
 
         // Phase 11.U.H — redraw edges throughout the 500ms transition so
         // they animate along with the nodes. Final pass at 600ms locks in
@@ -1267,7 +1570,14 @@ class UniverseCanvas {
         }
     }
 
-    selectNode(nodeId) {
+    /**
+     * Mark a card. Only a click of the person passes byUser; the app marks a card on its own after
+     * a jump or a result (ideas-chat showCard, result-target mark). Such a mark is shown but is no
+     * selection of the person, so it replaces theirs with none (run 37: a new card went to the Brain
+     * as selection after a note, though nobody had marked anything).
+     */
+    selectNode(nodeId, { byUser = false } = {}) {
+        this.userSelectedNode = byUser ? nodeId : null;
         // Deselect previous
         if (this.selectedNode) {
             const prev = this.nodes.get(this.selectedNode);
@@ -1329,6 +1639,7 @@ class UniverseCanvas {
     }
 
     onNodeAdded(node) {
+        window.dispatchEvent(new CustomEvent('vibemind:canvas-node-added', { detail: { node } }));
         // In Mermaid mode, re-render the whole diagram (cheap for small graphs)
         if (this._mermaidMode) { this._scheduleMermaidRefresh(); return; }
         // If we already have a temp node, replace it
@@ -1372,6 +1683,7 @@ class UniverseCanvas {
     }
 
     onNodeUpdated(nodeId, updates) {
+        window.dispatchEvent(new CustomEvent('vibemind:canvas-node-updated', { detail: { id: nodeId } }));
         if (this._mermaidMode) { this._scheduleMermaidRefresh(); return; }
         // Use findNodeById for cross-system ID compatibility
         const node = this.findNodeById(nodeId);
@@ -1464,6 +1776,7 @@ class UniverseCanvas {
     }
 
     onNodeDeleted(nodeId) {
+        window.dispatchEvent(new CustomEvent('vibemind:canvas-node-removed', { detail: { id: nodeId } }));
         if (this._mermaidMode) { this._scheduleMermaidRefresh(); return; }
         const node = this.nodes.get(nodeId);
         if (node) {
@@ -1670,11 +1983,14 @@ class UniverseCanvas {
         // arrive via Realtime; this is the explicit-refresh fallback for
         // voice tools / manual triggers.)
         if (!this.bubbleId) return;
-        const SUPA = 'http://localhost:54321/rest/v1';
-        const HDR = { 'apikey': 'anon' };
+        // No bubble open: nothing to load (a timer left over must not fill the canvas in the background).
+        const view = document.getElementById('space-view');
+        if (view && view.classList.contains('hidden')) { this._stopMermaidPoll(); return; }
+        const asked = this.bubbleId;
+        const { base: SUPA, headers: HDR } = _supabaseRestConfig();
         try {
             const [nRes, eRes] = await Promise.all([
-                fetch(`${SUPA}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(this.bubbleId)}&select=*`, { headers: HDR }),
+                fetch(`${SUPA}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(asked)}&select=*`, { headers: HDR }),
                 fetch(`${SUPA}/canvas_edges?select=*`, { headers: HDR }),
             ]);
             if (!nRes.ok) {
@@ -1682,6 +1998,8 @@ class UniverseCanvas {
                 return;
             }
             const rows = await nRes.json();
+            // Another bubble was opened (or none) while the answer was on its way: it is not for this view.
+            if (this.bubbleId !== asked) return;
             const allEdges = eRes.ok ? await eRes.json() : [];
             const nodeIds = new Set(rows.map(r => r.id));
             const nodes = rows.map(r => ({
@@ -1692,12 +2010,14 @@ class UniverseCanvas {
                 content_json: r.content_json || null,
                 format_schema: r.format_schema || null,
                 format_type: (r.content_json && r.content_json.type) || null,
+                metadata: r.metadata || null,
             }));
             const edges = allEdges
                 .filter(e => nodeIds.has(e.from_node_id) && nodeIds.has(e.to_node_id))
                 .map(e => ({ id: e.id, from_node_id: e.from_node_id, to_node_id: e.to_node_id, type: e.edge_type }));
             console.log(`[UniverseCanvas] refresh in-place: ${nodes.length} nodes, ${edges.length} edges (no re-enter)`);
             this.loadNodes(nodes, edges);
+            this._loadBubbleRow();   // a new reason is a change of the bubble row, not of a card
         } catch (err) {
             console.warn('[UniverseCanvas] refresh failed (non-fatal):', err);
         }

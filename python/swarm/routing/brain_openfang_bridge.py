@@ -34,9 +34,8 @@ from swarm.routing.space_agent_registry import RoutingRecipe, SpaceAgentRegistry
 
 logger = logging.getLogger(__name__)
 
-# Legacy fallback map — used when registry YAML absent or VIBEMIND_ROUTING_REGISTRY=off.
-# New routing is driven by config/space_agent_registry.yml.
-LEGACY_SPACE_AGENT_MAP: Dict[str, str] = {
+# Emergency-only literal — used ONLY when the registry YAML is absent/empty.
+_LEGACY_STATIC_FALLBACK: Dict[str, str] = {
     "ideas": "vibemind",
     "bubbles": "vibemind",
     "coding": "brain-coder",
@@ -51,6 +50,50 @@ LEGACY_SPACE_AGENT_MAP: Dict[str, str] = {
     "mirofish": "vibemind",
     "minibook": "vibemind",
 }
+
+
+def _derive_space_agent_map() -> Dict[str, str]:
+    """ABSORB-7 (Phase 0): space -> OpenFang-agent derived from the versioned
+    registry (config/space_agent_registry.yml) so this map can never drift
+    from the SoT again (the REG-3 agentfarm drift was exactly that). A YAML
+    agent that is not yet deployed is safe: _ensure_agent spawns missing
+    agents on demand. Falls back to the static literal only when the YAML
+    is absent/empty."""
+    try:
+        from .space_agent_registry import SpaceAgentRegistry
+        spaces = SpaceAgentRegistry.load().all_spaces()
+        if spaces:
+            return {
+                space: (meta.get("agent") or _LEGACY_STATIC_FALLBACK.get(space, "vibemind"))
+                for space, meta in spaces.items()
+            }
+    except Exception as e:  # noqa: BLE001 — bridge must boot registry-less
+        logger.debug(f"[BrainBridge] registry-derived map unavailable: {e}")
+    return dict(_LEGACY_STATIC_FALLBACK)
+
+
+def _openfang_auth_headers() -> Dict[str, str]:
+    """Bearer-Header fuer :4200 (D1 Stufe 2; seit OpenFang 0.6.9 auch fuer
+    Loopback Pflicht). Key aus der Umgebung, sonst aus der .env im Repo-Root
+    — gleiches Muster wie vibemind-os/scripts/verify_openfang_mcp_registration.py."""
+    key = os.environ.get("OPENFANG_API_KEY", "").strip()
+    if not key:
+        from pathlib import Path
+
+        here = Path(__file__).resolve()
+        root = next((p for p in here.parents if (p / "vibemind-os").is_dir()), None)
+        env_file = root / ".env" if root else None
+        if env_file is not None and env_file.is_file():
+            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if line.startswith("OPENFANG_API_KEY="):
+                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+# Name kept for backwards-compat — content is now registry-derived.
+LEGACY_SPACE_AGENT_MAP: Dict[str, str] = _derive_space_agent_map()
 
 # Kept as alias for backwards-compat with any external import.
 SPACE_AGENT_MAP = LEGACY_SPACE_AGENT_MAP
@@ -69,11 +112,47 @@ class BrainOpenFangBridge:
     ):
         self._brain_url = brain_url.rstrip("/")
         self._openfang_url = openfang_url.rstrip("/")
+        self._openfang_headers = _openfang_auth_headers()
         self._space_map = space_agent_map or LEGACY_SPACE_AGENT_MAP
         self._voice_timeout = voice_timeout_s
         self._min_confidence = min_confidence
         self._assembler = ContextAssembler()
         self._agent_cache: Dict[str, str] = {}  # agent_name → agent_id
+        # ASSERT-10 (Phase 0): boot-time consistency — every space the
+        # binding layer can emit must be a canonical registry key, else
+        # dispatch dies silently later. Warn-only unless
+        # VIBEMIND_REGISTRY_STRICT=1; RegistryConsistencyError propagates
+        # in strict mode, everything else is best-effort.
+        try:
+            from .bindings_registry import (
+                build_keyword_bindings,
+                build_prefix_bindings,
+            )
+            from .space_agent_registry import (
+                RegistryConsistencyError,
+                SpaceAgentRegistry,
+            )
+            _reg = SpaceAgentRegistry.load()
+            _binding_spaces = {
+                b.space for b in build_prefix_bindings().values() if b.agent
+            }
+            _binding_spaces |= {
+                b.space for b in build_keyword_bindings().values()
+            }
+            _reg.assert_consistent(_binding_spaces)
+            logger.info(
+                f"[BrainBridge] boot consistency ok "
+                f"(registry_version={_reg.version}, "
+                f"{len(_binding_spaces)} binding spaces)"
+            )
+        except Exception as e:  # noqa: BLE001
+            try:
+                from .space_agent_registry import RegistryConsistencyError as _RCE
+                if isinstance(e, _RCE):
+                    raise
+            except ImportError:
+                pass
+            logger.debug(f"[BrainBridge] boot consistency check skipped: {e}")
         self._available = True
         self._registry = SpaceAgentRegistry.load_or_legacy(legacy=self._space_map)
         self._registry_mode = os.getenv("VIBEMIND_ROUTING_REGISTRY", "shadow").lower()
@@ -184,8 +263,11 @@ class BrainOpenFangBridge:
             latency_ms = (time.perf_counter() - start) * 1000
             logger.info(f"[BrainBridge] {agent_name} responded in {latency_ms:.0f}ms")
 
-            # 6. Reward Brain (fire-and-forget)
-            asyncio.create_task(self._reward_brain(routing_id, success=True))
+            # 6. Reward Brain (fire-and-forget). OF-3 (Phase 0): the response
+            # is FREE TEXT — no ground-truth verdict exists here, so this is
+            # UNVERIFIED (None = no-op), NOT success. "Didn't crash" must
+            # never train the SpaceRoutingHead (outcome_gate semantics).
+            asyncio.create_task(self._reward_brain(routing_id, success=None))
 
             return OrchestrationResult(
                 job_id=routing_id or f"brain-{space}",
@@ -260,9 +342,15 @@ class BrainOpenFangBridge:
             logger.debug(f"[BrainBridge] Brain route failed: {e}")
             return None
 
-    async def _reward_brain(self, routing_id: str, success: bool) -> None:
-        """POST /api/cortex/route/reward (fire-and-forget)."""
+    async def _reward_brain(self, routing_id: str, success: Optional[bool]) -> None:
+        """POST /api/cortex/route/reward (fire-and-forget).
+
+        OF-3 (Phase 0): `success=None` means UNVERIFIED (no independent
+        ground truth) — no POST at all, mirroring REWARD-2 in both shadow
+        loops. Only real True/False outcomes train."""
         if not routing_id:
+            return
+        if success is None:
             return
         try:
             timeout = aiohttp.ClientTimeout(total=1.0)
@@ -307,7 +395,9 @@ class BrainOpenFangBridge:
 
         try:
             timeout = aiohttp.ClientTimeout(total=0.3)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(
+                timeout=timeout, headers=self._openfang_headers
+            ) as session:
                 # List agents to find by name
                 async with session.get(f"{self._openfang_url}/api/agents") as resp:
                     if resp.status != 200:
@@ -343,7 +433,9 @@ class BrainOpenFangBridge:
     async def _send_to_openfang(self, agent_id: str, message: str) -> str:
         """POST /api/agents/{id}/message → response text."""
         timeout = aiohttp.ClientTimeout(total=10.0)  # Outer timeout managed by caller
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession(
+            timeout=timeout, headers=self._openfang_headers
+        ) as session:
             async with session.post(
                 f"{self._openfang_url}/api/agents/{agent_id}/message",
                 json={"message": message},
@@ -377,7 +469,8 @@ class BrainOpenFangBridge:
         try:
             response_text = await self._send_to_openfang(agent_id, message)
             logger.info(f"[BrainBridge] Background: {space} completed")
-            await self._reward_brain(routing_id, success=True)
+            # OF-3: free-text response, no verdict -> UNVERIFIED (no-op)
+            await self._reward_brain(routing_id, success=None)
 
             # Notify voice pipeline of background completion
             try:

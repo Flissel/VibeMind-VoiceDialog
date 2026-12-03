@@ -12,6 +12,85 @@ try {
 } catch (e) { /* Sentry is optional */ }
 
 const { contextBridge, ipcRenderer } = require('electron');
+// Sandboxed preloads cannot require() local files: the Supabase config comes
+// from the main process (supabase-config-ipc.js) via synchronous IPC.
+const supabaseConfig = ipcRenderer.sendSync('vibemind:supabase-config') || {};
+const SUPABASE_URL = supabaseConfig.url;
+const SUPABASE_ANON_KEY = supabaseConfig.anonKey;
+
+/**
+ * A sentence counts as typed by the person only when, in the isolated world of this preload, a
+ * trusted Enter or click on one of the two chat fields was seen just before, and the sentence is
+ * the text that stood in that field then. A script of the page can neither raise a trusted event
+ * nor reach this record. See chat-input.js for what the main process does with it.
+ */
+const CHAT_FIELDS = { 'gc-input': 'gc-input', 'ideas-chat-input': 'ideas-chat-input' };
+const SEND_BUTTONS = { 'gc-send-btn': 'gc-input' };
+const SEND_WINDOW_MS = 2000;
+let lastSend = null; // { at, text }
+
+/**
+ * Buttons of the fixed bar of a bubble (renderer/bubble-bar.js) that send one fixed sentence to
+ * the Brain, as if typed. The sentence is fixed here, in the isolated world: a script of the page
+ * could change a button's text or data, but not what a trusted click on it counts as.
+ * The exact wording is agreed with the Ideas side of the Brain.
+ */
+const SENTENCE_BUTTONS = Object.freeze({
+    'bubble-summary-btn': 'Fasse diese Bubble zusammen',
+    'bubble-whitepaper-btn': 'Erstelle ein White Paper aus dieser Bubble',
+    // Neu bewerten (evaluation panel) and its confirmation: one run of the Brain (1 call of the subscription).
+    // The button Bewerten of the bubble bar only opens the panel and sends nothing.
+    'eval-rerun-btn': 'Bewerte diese Bubble',
+    'eval-rerun-confirm-btn': 'Bewerte diese Bubble',
+});
+
+/**
+ * The to-do buttons of the evaluation panel (renderer/bewertung-panel.js): the sentence is built
+ * here from the number on the button, never taken from the page; only these two forms exist.
+ */
+function todoSentence(button) {
+    if (!button.classList || !button.classList.contains('bewertung-todo-btn') || button.disabled) return '';
+    const nr = Number(button.dataset && button.dataset.todoNr);
+    if (!Number.isInteger(nr) || nr < 1 || nr > 25) return '';   // the Brain numbers 1 to 25
+    const how = button.dataset.todoWie;
+    if (how === 'agent') return `Erledige To-do ${nr}`;
+    if (how === 'hand') return `To-do ${nr} erledigt`;
+    return '';
+}
+
+function noteSend(field) {
+    const input = field && typeof document !== 'undefined' ? document.getElementById(field) : null;
+    lastSend = input ? { at: Date.now(), text: String(input.value || '').trim() } : null;
+}
+
+try {
+    window.addEventListener('keydown', (event) => {
+        const target = event.target;
+        if (!event.isTrusted || event.key !== 'Enter' || event.shiftKey || !target || !CHAT_FIELDS[target.id]) return;
+        noteSend(CHAT_FIELDS[target.id]);
+    }, true);
+    window.addEventListener('click', (event) => {
+        if (!event.isTrusted || !event.target || !event.target.closest) return;
+        const button = event.target.closest('button');
+        if (!button) return;
+        if (SEND_BUTTONS[button.id]) { noteSend(SEND_BUTTONS[button.id]); return; }
+        if (SENTENCE_BUTTONS[button.id] && !button.disabled) { lastSend = { at: Date.now(), text: SENTENCE_BUTTONS[button.id] }; return; }
+        const todo = todoSentence(button);
+        if (todo) { lastSend = { at: Date.now(), text: todo }; return; }
+        const form = button.closest('form.ideas-chat-row');
+        if (form && button.type === 'submit') noteSend('ideas-chat-input');
+    }, true);
+} catch (e) { /* no window: nothing counts as typed */ }
+
+/** Whether the person sent exactly this sentence from a chat field just now; a record is used once. */
+function sentByPerson(text) {
+    const seen = lastSend;
+    lastSend = null;
+    let active = false;
+    try { active = Boolean(navigator.userActivation && navigator.userActivation.isActive); } catch (e) { active = false; }
+    return Boolean(seen) && active && Date.now() - seen.at <= SEND_WINDOW_MS
+        && seen.text !== '' && seen.text === String(text || '').trim();
+}
 
 // Expose protected methods to the renderer
 contextBridge.exposeInMainWorld('vibemind', {
@@ -19,6 +98,18 @@ contextBridge.exposeInMainWorld('vibemind', {
     minimize: () => ipcRenderer.send('window-minimize'),
     maximize: () => ipcRenderer.send('window-maximize'),
     close: () => ipcRenderer.send('window-close'),
+
+    // ===== SUPABASE CONFIG =====
+    // Single source of truth is supabase-config.js (also used by the main
+    // process's supabase-client.js). The renderer runs with
+    // contextIsolation: true / nodeIntegration: false and cannot read
+    // process.env itself, so this is the only sanctioned way for renderer
+    // code to learn which Supabase instance to talk to — do not hardcode
+    // a URL or key in renderer/ again.
+    supabase: {
+        url: SUPABASE_URL,
+        anonKey: SUPABASE_ANON_KEY,
+    },
 
     // Bubble interactions
     selectBubble: (bubbleId) => ipcRenderer.send('bubble-selected', bubbleId),
@@ -31,13 +122,24 @@ contextBridge.exposeInMainWorld('vibemind', {
 
     // Send generic message to Python
     sendToPython: (message) => ipcRenderer.send('to-python', message),
+    // Desktop space: marks of the clicks and a click on the picture (desktop-klicks.js in main)
+    desktopKlicks: (seit) => ipcRenderer.invoke('desktop:klicks', seit),
+    handKlick: (x, y, clientX, clientY) => ipcRenderer.invoke('desktop:hand-klick', { x, y, clientX, clientY }),
 
     // Write renderer log to file (for autonomous debugging)
     writeLog: (level, ...args) => ipcRenderer.send('renderer-log', { level, args }),
 
     // Inline game console chat (renderer → main → Python → process_intent)
-    sendChatMessage: (text) =>
-        ipcRenderer.invoke('renderer:chat-text-input', { text }),
+    // context (optional): what is on screen, so names in the sentence can be resolved (renderer/ideas-chat.js)
+    // typed: true only when the person sent the sentence from a chat field (trusted key or click);
+    // the main process then marks it, see chat-input.js. A script of the page could pass true as
+    // well, so the preload (isolated world, contextIsolation) checks it against the trusted Enter
+    // or click it saw on the chat field and the text that stood there (sentByPerson).
+    sendChatMessage: (text, context, typed) =>
+        ipcRenderer.invoke('renderer:chat-text-input', { text, context, typed: typed === true && sentByPerson(text) }),
+    // The sentences of the buttons Zusammenfassung, White Paper and Bewerten of a bubble (see SENTENCE_BUTTONS).
+    bubbleSentences: { summary: SENTENCE_BUTTONS['bubble-summary-btn'], whitepaper: SENTENCE_BUTTONS['bubble-whitepaper-btn'],
+        evaluate: SENTENCE_BUTTONS['eval-rerun-btn'] },
 
     // Send tool action from UI toolbar (triggers intent orchestrator directly)
     sendToolAction: (eventType, payload = {}) => ipcRenderer.send('to-python', {
@@ -53,6 +155,10 @@ contextBridge.exposeInMainWorld('vibemind', {
     
     // Get current space info
     getCurrentSpace: () => ipcRenderer.invoke('get-current-space'),
+    // The stand of an accepted order from the Brain (only reading; main validates the id).
+    orderStand: (id) => ipcRenderer.invoke('task:order-stand', String(id)),
+    // The example sentences of the Brain for a space (only reading; [] when it has none or is away).
+    examples: (space) => ipcRenderer.invoke('task:examples', String(space)),
     
     // Listen for space changes
     onSpaceChanged: (callback) => {
@@ -325,6 +431,26 @@ contextBridge.exposeInMainWorld('vibemind', {
     hideMiroFish: () => ipcRenderer.send('hide-mirofish'),
     isMiroFishVisible: () => ipcRenderer.invoke('is-mirofish-visible'),
 
+    // External spaces (Sales, Marketing, Lernen, Events): one overlay manager for all
+    getExternalSpaces: () => ipcRenderer.invoke('get-external-spaces'),
+    getSpaceSwitches: () => ipcRenderer.invoke('get-space-switches'),
+    // Blue Rose panel: "Was soll ich als Nächstes tun?" -> { ok, text } (blue-rose-data.js)
+    blueRoseRecommend: (place) => ipcRenderer.invoke('blue-rose:recommend', place),
+    showExternalSpace: (id) => ipcRenderer.send('show-external-space', id),
+    hideExternalSpaces: () => ipcRenderer.send('hide-external-spaces'),
+    externalSpacePath: (id, path) => ipcRenderer.send('external-space-path', id, path),
+    // Open items for the user: the current list (later changes come as `anliegen_stand` via onPythonMessage)
+    anliegenStand: () => ipcRenderer.invoke('anliegen:stand'),
+    anliegenGesehen: (id) => ipcRenderer.send('anliegen:gesehen', String(id)),
+    externalSpaceBack: (id) => ipcRenderer.send('external-space-back', id),
+    externalSpaceHome: (id) => ipcRenderer.send('external-space-home', id),
+    // { space, verlassen, zurueck } of the embedded page on screen (space null: none on screen)
+    onExternalSpaceNav: (callback) => {
+        ipcRenderer.on('python-message', (_event, message) => {
+            if (message && message.type === 'external_space_nav') callback(message);
+        });
+    },
+
     // Flowzen Diary (Blue Rose Journal) BrowserView Control
     showFlowzen: () => ipcRenderer.send('show-flowzen'),
     hideFlowzen: () => ipcRenderer.send('hide-flowzen'),
@@ -371,6 +497,9 @@ contextBridge.exposeInMainWorld('vibemind', {
                 ipcRenderer.invoke('engine:get-claude-runner-status'),
         },
     },
+
+    // A link from a card in the system's browser (only http/https, checked in main.js)
+    openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
 
     // File System Operations
     fs: {

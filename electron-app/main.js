@@ -8,18 +8,54 @@
 // Sentry error tracking (lazy-init after app.whenReady)
 const sentry = require('./sentry');
 
-const { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, globalShortcut, shell, protocol, net, session } = require('electron');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('node:url');
 
 const path = require('path');
 const fs = require('fs');
+const { createLauraEmbedHost } = require('./laura-embed-host');
+const {
+    LAURA_SESSION_PARTITION,
+    isAllowedLauraIpcEvent,
+    resolveLauraRendererPath,
+} = require('./laura-embed-config');
+const { APP_PARTITION: ROWBOAT_PARTITION, APP_SCHEME_PRIVILEGES: ROWBOAT_APP_SCHEME, registerAppProtocol: registerRowboatAppProtocol, focusWindow: focusRowboatWindow } = require('./rowboat-embed-view');
+const { RowboatEmbedClient } = require('./rowboat-embed-client');
 
-// Load .env files with priority: Vibemind_V1/.env (master) > vibemind-os/voice/.env (overrides)
-// First-win strategy: master keys are not overridden by voice-specific config
-const _rootEnv = path.join(__dirname, '..', '..', '..', '.env');  // Vibemind_V1/.env
-const _voiceEnv = path.join(__dirname, '..', '.env');              // vibemind-os/voice/.env
-require('dotenv').config({ path: _rootEnv });                      // master first
-require('dotenv').config({ path: _voiceEnv, override: false });    // voice-only keys added
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: 'laura-media',
+        privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
+    },
+    ROWBOAT_APP_SCHEME,
+]);
+
+// .env: VIBEMIND_ENV_FILE (Launcher: <Vibemind_V1>\.env) oder Vibemind_V1/.env relativ,
+// danach vibemind-os/voice/.env (nur fehlende Schluessel). Startprofil nur aus dem Prozess.
+const { loadEnvFiles } = require('./env-files');
+const _envFiles = loadEnvFiles({
+    dirname: __dirname,
+    env: process.env,
+    dotenv: require('dotenv'),
+    existsSync: fs.existsSync,
+});
+console.log('[Main] .env-Dateien:', _envFiles.rootEnv, '+', _envFiles.voiceEnv);
+const {
+    ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER,
+    buildPythonBackendEnv,
+    createStartupAudit,
+    createStartupPolicy,
+} = require('./startup-policy');
+const {
+    killZombiePythonProcesses,
+    provisionN8nOwner,
+    startMediaCompose,
+    startMiroFishLocal,
+    startN8nLocal,
+} = require('./local-startup');
+const startupPolicy = createStartupPolicy(process.env);
+const startupAudit = createStartupAudit();
 
 // Coding Engine Dashboard Integration
 const DockerManager = require('./docker-manager');
@@ -28,6 +64,8 @@ const DashboardManager = require('./dashboard-manager');
 
 // Rowboat (Roarboot Space) Integration
 const RowboatManager = require('./rowboat-manager');
+// Gezeichnete Konzepte ueber dem Rowboat-Reiter: abgeschottete Ansicht (kein Preload, eigene Sitzung, toter Proxy)
+const { KonzeptAnsicht } = require('./konzept-ansicht');
 
 // SWE Design (Factory Space) Integration
 const SweDesignManager = require('./swe-design-manager');
@@ -44,12 +82,24 @@ const OpenFangManager = require('./openfang-manager');
 // Supabase Realtime Subscriptions (live DB -> UI updates)
 const { initRealtimeSubscriptions, destroyRealtimeSubscriptions } = require('./supabase-realtime');
 const { initBrainEventBridge } = require('./brain-event-bridge');
+const { initTaskNavigation, closeTaskNavigation } = require('./task-navigation');
+const { initAnliegen, closeAnliegen } = require('./anliegen');
+const { chatMessage, nativeConfirmation, withoutTypedMark, withProof, withSession, withChatOrigin, logPreview, incomingPreview } = require('./chat-input');
+const { remoteControlOpen, showBanner, nativeQuestion, askNatively, TEXT: REMOTE_TEXT } = require('./fernsteuerung');
+// How long a chat field waits for its answer. Longer than the limit of the Brain bridge in Python
+// (VOICE_BRAIN_MULTIHOP_TIMEOUT_S, 45 s in operation): with 30 s an answer after 33 s (first call
+// after an OpenFang restart, measured) was lost, and the bridge's own sentence came too late as well.
+const CHAT_ANSWER_MS = 60000;
+// What a chat field shows when Python gives no answer in time; the technical reason goes to the log.
+const NO_ANSWER_IN_TIME = 'Keine Antwort in 60 Sekunden. Bitte noch einmal versuchen.';
 
 // Agent Farm Integration
 const AgentFarmManager = require('./agentfarm-manager');
 
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
+const { ExternalSpaceManager, describeForRenderer } = require('./external-spaces');
+const { registerDesktopKlicks } = require('./desktop-klicks');
 
 // Flowzen Diary (Blue Rose Journal) Integration
 const FlowzenManager = require('./flowzen-manager');
@@ -60,22 +110,47 @@ const VideoManager = require('./video-manager');
 // eyeTerm Camera Preview Integration
 const EyeTermManager = require('./eyeterm-manager');
 
-// Enable remote debugging port for CDP (Chrome DevTools Protocol)
-// This allows external tools to connect and manipulate the renderer.
-// remote-allow-origins is REQUIRED since Chromium 111: without it the
-// WebSocket handshake responds 403 "Rejected an incoming WebSocket
-// connection from the http://127.0.0.1:9223 origin". Localhost-only port
-// so the wildcard is acceptable; this is the same value chromedriver uses.
-// Safety check: only set if app is available (not running as Node)
-if (app && app.commandLine) {
-    app.commandLine.appendSwitch('remote-debugging-port', '9223');
-    app.commandLine.appendSwitch('remote-allow-origins', '*');
+// Enable remote debugging port for CDP (Chrome DevTools Protocol).
+// This lets local tools (vibemind-notify, rowboat-ui MCP, cdp_eval) drive the
+// renderer over ws://127.0.0.1:9223.
+//
+// SECURITY: remote-allow-origins must NOT be '*'. With a wildcard, ANY web page
+// the user opens can WebSocket to localhost:9223 and fully control the app (CDP
+// = RCE). Chromium 111+ requires the switch when a client sends an Origin header,
+// so we allow exactly the loopback CDP origins our own clients use:
+//   - mcp_server_rowboat_ui.py uses websocket.create_connection(ws_url) WITHOUT
+//     suppress_origin -> sends Origin http://127.0.0.1:9223 (derived from ws_url).
+//   - cdp_eval.py uses suppress_origin=True -> sends no Origin (no allowlist hit).
+//   - devtools://devtools for the DevTools frontend.
+// A browser-based attacker always sends its own (http(s)://...) origin -> blocked.
+//
+// Gated behind VIBEMIND_ENABLE_CDP=1 (the test-run start; K9): the normal start leaves the port out.
+// Whoever opened it (this switch or a --remote-debugging-port in a start line), REMOTE_CONTROL_OPEN
+// below sees it: then the window shows a strip, nothing counts as typed, no desktop click is signed
+// and Sales approvals are refused (fernsteuerung.js).
+if (app && app.commandLine && process.env.VIBEMIND_ENABLE_CDP === '1') {
+    const CDP_PORT = process.env.VIBEMIND_CDP_PORT || '9223';
+    app.commandLine.appendSwitch('remote-debugging-port', CDP_PORT);
+    app.commandLine.appendSwitch(
+        'remote-allow-origins',
+        `http://127.0.0.1:${CDP_PORT},http://localhost:${CDP_PORT},devtools://devtools`
+    );
 }
+
+const REMOTE_CONTROL_OPEN = remoteControlOpen(app && app.commandLine);
+if (REMOTE_CONTROL_OPEN) console.log('[Main] Pruefmodus: Fernsteuerung offen (getippt, Hand-Klick und Sales-Freigaben gesperrt)');
 
 // Note: GPU flags are now passed via command line when starting electron:
 // electron . --disable-gpu --enable-unsafe-swiftshader --enable-webgl --ignore-gpu-blocklist
 
 let mainWindow = null;
+let desktopKlicks = null;   // desktop-klicks.js: watches the real mouse input of the window
+// K8: "Ja, bauen" of the coding way, signed here after a real input in the visible window (coding-bauen.js)
+const codingConfirm = require('./coding-bauen').createCodingConfirm({
+    env: process.env,
+    isVisible: () => Boolean(mainWindow) && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused(),
+    remoteOpen: () => REMOTE_CONTROL_OPEN,
+});
 let pythonProcess = null;
 let tray = null;
 
@@ -86,6 +161,7 @@ let dashboardManager = null;
 
 // Rowboat (Roarboot Space) manager
 let rowboatManager = null;
+let rowboatEmbedClient = null;
 
 // SWE Design (Factory Space) manager
 let sweDesignManager = null;
@@ -103,125 +179,21 @@ let agentfarmManager = null;
 
 // MiroFish manager
 let mirofishManager = null;
+// Spaces that are simply another web UI (Sales, Marketing, Lernen, Events)
+let externalSpaces = null;
 
 // Flowzen Diary (Blue Rose Journal) manager
 let flowzenManager = null;
 
 // Video Space manager
 let videoManager = null;
+let lauraEmbedHost = null;
 
 // eyeTerm camera preview manager
 let eyetermManager = null;
 
 // Pending Python response handlers (for request-response IPC pattern)
 const pendingPythonResponses = new Map();
-
-// Rowboat @x/core services — now handled by child-process bridge
-// (see rowboat-core-bridge.mjs, managed by RowboatManager)
-
-/**
- * Auto-configure Rowboat's ~/.rowboat/config/models.json from VibeMind .env
- * Priority: ANTHROPIC_API_KEY > OPENROUTER > OPENAI
- * Note: Claude Code OAuth tokens are NOT valid Anthropic API keys and cannot
- * be used for direct API calls to api.anthropic.com.
- */
-async function autoConfigureRowboatModels() {
-    const os = require('os');
-    const modelsPath = path.join(os.homedir(), '.rowboat', 'config', 'models.json');
-    try {
-        let currentConfig = null;
-        try {
-            const raw = await fs.promises.readFile(modelsPath, 'utf8');
-            currentConfig = JSON.parse(raw);
-        } catch { /* file doesn't exist yet — will create */ }
-
-        // Default priority: ANTHROPIC > OPENROUTER > OPENAI.
-        // Override via ROWBOAT_PROVIDER (openai|anthropic|openrouter) to pin a
-        // specific provider regardless of which keys are present.
-        let desiredConfig = null;
-        let source = '';
-
-        // Check for global model override (takes precedence over provider-specific defaults)
-        const rowboatModelOverride = process.env.LLM_MODEL_ROWBOAT || process.env.ROWBOAT_MODEL;
-        const providerOverride = (process.env.ROWBOAT_PROVIDER || '').trim().toLowerCase();
-
-        // Rowboat-specific OpenAI config — falls back to the shared key/defaults
-        // so Rowboat can use its own key/model without affecting the rest.
-        const rowboatOpenAIKey = process.env.ROWBOAT_OPENAI_API_KEY || process.env.OPENAI_API_KEY;
-        const rowboatOpenAIModel = rowboatModelOverride || process.env.ROWBOAT_OPENAI_MODEL || 'gpt-4.1';
-
-        // 0. Explicit provider pin (ROWBOAT_PROVIDER). Wins over the priority chain.
-        if (providerOverride === 'openai' && rowboatOpenAIKey) {
-            desiredConfig = {
-                provider: { flavor: 'openai', apiKey: rowboatOpenAIKey },
-                model: rowboatOpenAIModel,
-            };
-            source = 'OpenAI (pinned via ROWBOAT_PROVIDER)';
-        } else if (providerOverride === 'anthropic' && process.env.ANTHROPIC_API_KEY) {
-            desiredConfig = {
-                provider: { flavor: 'anthropic', apiKey: process.env.ANTHROPIC_API_KEY },
-                model: rowboatModelOverride || 'claude-sonnet-4-20250514',
-            };
-            source = 'Anthropic (pinned via ROWBOAT_PROVIDER)';
-        } else if (providerOverride === 'openrouter' && process.env.OPENROUTER_API_KEY) {
-            desiredConfig = {
-                provider: { flavor: 'openrouter', apiKey: process.env.OPENROUTER_API_KEY },
-                model: rowboatModelOverride || 'anthropic/claude-sonnet-4',
-            };
-            source = 'OpenRouter (pinned via ROWBOAT_PROVIDER)';
-        }
-
-        // 1. Explicit Anthropic API key from .env
-        if (!desiredConfig) {
-            const anthropicKey = process.env.ANTHROPIC_API_KEY;
-            if (anthropicKey && !anthropicKey.includes('DEIN_KEY') && !anthropicKey.includes('your_')) {
-                desiredConfig = {
-                    provider: { flavor: 'anthropic', apiKey: anthropicKey },
-                    model: rowboatModelOverride || 'claude-sonnet-4-20250514',
-                };
-                source = 'Anthropic';
-            }
-        }
-
-        // 2. OpenRouter
-        if (!desiredConfig && process.env.OPENROUTER_API_KEY) {
-            desiredConfig = {
-                provider: { flavor: 'openrouter', apiKey: process.env.OPENROUTER_API_KEY },
-                model: rowboatModelOverride || 'anthropic/claude-sonnet-4',
-            };
-            source = 'OpenRouter';
-        }
-
-        // 3. OpenAI (fallback) — uses the rowboat-specific key/model if set
-        if (!desiredConfig && rowboatOpenAIKey) {
-            desiredConfig = {
-                provider: { flavor: 'openai', apiKey: rowboatOpenAIKey },
-                model: rowboatOpenAIModel,
-            };
-            source = 'OpenAI';
-        }
-
-        if (!desiredConfig) {
-            console.log('[Main] No LLM API key found in .env — configure in Roarboot Settings');
-            return;
-        }
-
-        // Always write if: no config yet, different provider flavor, or different apiKey
-        const needsUpdate = !currentConfig
-            || !currentConfig.provider
-            || currentConfig.provider.flavor !== desiredConfig.provider.flavor
-            || currentConfig.provider.apiKey !== desiredConfig.provider.apiKey;
-
-        if (needsUpdate) {
-            await fs.promises.writeFile(modelsPath, JSON.stringify(desiredConfig, null, 2));
-            console.log(`[Main] Rowboat auto-configured with ${source}`);
-        } else {
-            console.log(`[Main] Rowboat models already match (${source}), skipping`);
-        }
-    } catch (e) {
-        console.warn('[Main] Could not auto-configure Rowboat models:', e.message);
-    }
-}
 
 // =============================================================================
 // COLORED CONSOLE.LOG — colorize [Tag] prefixed messages globally
@@ -341,9 +313,19 @@ function createWindow() {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             nodeIntegration: false,
+            // Agents work while this window is covered by something else. Chromium slows the
+            // timers of a page in the background (to one a second, later one a minute); the app
+            // would then follow a task late or not at all. The page is not slowed down here.
+            backgroundThrottling: false,
         },
         icon: path.join(__dirname, 'build', 'icon.png'),
     });
+    // a click on the desktop picture is signed only after a real press there (desktop-klicks.js)
+    if (desktopKlicks) desktopKlicks.watch(mainWindow.webContents);
+    codingConfirm.watch(mainWindow.webContents);
+    // test mode: a strip says that the window can be remote-controlled (fernsteuerung.js)
+    if (REMOTE_CONTROL_OPEN) showBanner(mainWindow.webContents);
+
 
     // Grant microphone permission for Vapi voice dashboard (iframe at localhost:8007)
     mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
@@ -386,6 +368,9 @@ function createWindow() {
         mainWindow = null;
     });
 
+    // Supabase config for the sandboxed preload (cannot require local files)
+    require('./supabase-config-ipc').registerSupabaseConfigHandler(ipcMain, require('./supabase-config'));
+
     // Handle window controls from renderer
     ipcMain.on('window-minimize', () => mainWindow && mainWindow.minimize());
     ipcMain.on('window-maximize', () => {
@@ -402,31 +387,12 @@ function createWindow() {
 
 // ============================================================================
 
-function killZombiePythonProcesses() {
-    // Kill stale Python processes on ports we need (8099=eyeTerm, 8009=AutomationUI)
-    if (process.platform !== 'win32') return;
-    const { execFileSync } = require('child_process');
-    for (const port of [8099, 8009]) {
-        try {
-            const out = execFileSync('netstat', ['-ano'], { timeout: 3000, encoding: 'utf8' });
-            const lines = out.split('\n').filter(l => l.includes(`:${port}`) && l.includes('LISTEN'));
-            for (const line of lines) {
-                const parts = line.trim().split(/\s+/);
-                const pid = parseInt(parts[parts.length - 1], 10);
-                if (pid > 0 && pid !== process.pid) {
-                    console.log(`[Main] Killing zombie process on port ${port} (PID ${pid})`);
-                    try {
-                        execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 3000 });
-                    } catch (_) { /* may already be dead */ }
-                }
-            }
-        } catch (_) { /* netstat may fail — ignore */ }
-    }
-}
-
 function startPythonBackend() {
-    // Kill leftover Python processes from previous sessions
-    killZombiePythonProcesses();
+    // Reste frueherer Sitzungen auf :8099/:8009 – beendet nur mit Startprofil "zombie-kill"
+    killZombiePythonProcesses({
+        policy: startupPolicy,
+        execFileSync: require('child_process').execFileSync,
+    });
 
     // Use venv Python 3.12 to ensure MediaPipe and all dependencies are available
     const pythonPath = process.platform === 'win32'
@@ -454,19 +420,30 @@ function startPythonBackend() {
         return;
     }
 
-    // PYTHONPATH: add vibemind-os root so 'brain' and 'spaces' packages are importable
+    // PYTHONPATH: vibemind-os root, damit 'brain' und 'spaces' importierbar sind;
+    // Python-Schalter (Autoclean, Bubble-Sync, Reformat) kommen aus dem Startprofil.
     const vibemindRoot = path.join(__dirname, '..', '..');
-    const existingPythonPath = process.env.PYTHONPATH || '';
-    const newPythonPath = existingPythonPath
-        ? `${vibemindRoot}${path.delimiter}${existingPythonPath}`
-        : vibemindRoot;
+    const pythonEnv = buildPythonBackendEnv({
+        baseEnv: process.env,
+        policy: startupPolicy,
+        vibemindRoot,
+        delimiter: path.delimiter,
+    });
+    console.log('[Main] Python-Schalter aus Startprofil:',
+        `VIBEMIND_ROWBOAT_AUTOCLEAN=${pythonEnv.VIBEMIND_ROWBOAT_AUTOCLEAN}`,
+        `VIBEMIND_BUBBLE_SYNC_ENABLED=${pythonEnv.VIBEMIND_BUBBLE_SYNC_ENABLED}`,
+        `VIBEMIND_CANVAS_REFORMAT_ENABLED=${pythonEnv.VIBEMIND_CANVAS_REFORMAT_ENABLED}`);
+
+    // the session of this start, so spoken sentences carry the same one as typed ones (chat-input.js)
+    Object.assign(pythonEnv, withSession({}));
 
     pythonProcess = spawn(pythonPath, [backendPath], {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: path.join(__dirname, '..', 'python'),
-        env: { ...process.env, PYTHONPATH: newPythonPath },
+        // the proof for typed sentences of this start (chat-input.js); not logged
+        env: withProof(pythonEnv),
     });
-    
+
     console.log('[Main] Python process started with PID:', pythonProcess.pid);
     sentry.setContext('python_backend', { status: 'running', pid: pythonProcess.pid });
 
@@ -482,11 +459,11 @@ function startPythonBackend() {
                 // Skip high-frequency eyeterm messages to avoid log spam
                 const _skipIpcLog = new Set([
                     'eyeterm_gaze_cursor', 'eyeterm_click_dots',
-                    'eyeterm_fatigue', 'eyeterm_status',
+                    'eyeterm_fatigue', 'eyeterm_status', 'eyeterm_blick',
                     'desktop_screenshot', 'video_frame', 'frame_update',
                 ]);
                 if (mainWindow?.webContents && !_skipIpcLog.has(message.type)) {
-                    const j = JSON.stringify({__ipc_log: true, dir: '\u2192', type: message.type, preview: JSON.stringify(message).substring(0, 150)});
+                    const j = JSON.stringify({__ipc_log: true, dir: '\u2192', type: message.type, preview: incomingPreview(message, line.length)});
                     mainWindow.webContents.executeJavaScript(`console.log(${JSON.stringify(j)})`).catch(() => {});
                 }
                 
@@ -505,24 +482,18 @@ function startPythonBackend() {
                     handleSpaceNavigation(message);
                 }
 
-                // Handle Rowboat update available — relay to BrowserView
-                if (message.type === 'rowboat_update_available') {
-                    rowboatManager?.relayEvent('rowboat:updateAvailable', message);
-                }
-
-                // Handle Rowboat update auto-applied
-                if (message.type === 'rowboat_update_applied') {
-                    rowboatManager?.relayEvent('rowboat:updateApplied', message);
-                }
-
                 // Handle structured content updates
                 if (message.type === 'node_structured_update') {
                     debugLog('Structured content update:', message.node_id);
                 }
                 
                 // Check for pending ClawPort response handlers
-                if (message.type && pendingPythonResponses.has(message.type)) {
-                    const handler = pendingPythonResponses.get(message.type);
+                // An answer that names its request goes to that request only (two sentences at once
+                // got each other's answers: one waiter per type, the later replaced the earlier).
+                const waiterKey = message.type && message.request_id != null
+                    ? responseKey(message.type, message.request_id) : message.type;
+                if (waiterKey && pendingPythonResponses.has(waiterKey)) {
+                    const handler = pendingPythonResponses.get(waiterKey);
                     handler(message);
                 }
 
@@ -737,12 +708,18 @@ function startPythonBackend() {
 }
 
 function sendToPython(message) {
+    // Every sentence of a chat field names the session of this start and how it came in, for the
+    // Brain's event of the sentence. Here, at the one way to Python, so no chat field is left out.
+    message = withChatOrigin(message);
     if (pythonProcess && pythonProcess.stdin) {
         const json = JSON.stringify(message);
         sentry.addBreadcrumb({ category: 'ipc.python', message: `-> ${message.type}`, level: 'info' });
         // Emit in renderer context so CDP Debug Agent sees it
         if (mainWindow?.webContents) {
-            const j = JSON.stringify({__ipc_log: true, dir: '\u2190', type: message.type, preview: json.substring(0, 150)});
+            // The proof of a typed sentence (chat-input.js) never goes into a log or a renderer.
+            const shown = message && message.eingabe_beleg ? JSON.stringify({ ...message, eingabe_beleg: '***' }) : json;
+            // Nor does the place of the person (ort_stand): logPreview shows only kind and length.
+            const j = JSON.stringify({__ipc_log: true, dir: '\u2190', type: message.type, preview: logPreview(message, shown)});
             mainWindow.webContents.executeJavaScript(`console.log(${JSON.stringify(j)})`).catch(() => {});
         }
         pythonProcess.stdin.write(json + '\n');
@@ -755,16 +732,30 @@ function sendToPython(message) {
  * Send message to Python and wait for a response with matching type.
  * Used by ClawPort dashboard IPC handlers that need return values.
  */
-function sendToPythonAndWait(message, responseType, timeoutMs = 10000) {
+/** The waiter of one request: its answer type and the id Python echoes (request_id). */
+function responseKey(responseType, requestId) {
+    return `${responseType}#${requestId}`;
+}
+
+let nextRequestId = 0;
+
+function sendToPythonAndWait(message, responseType, timeoutMs = 10000, { perRequest = false } = {}) {
     return new Promise((resolve, reject) => {
+        // perRequest: every call waits for its own answer, also when several run at once.
+        let key = responseType;
+        if (perRequest) {
+            nextRequestId += 1;
+            message = { ...message, request_id: `r${Date.now().toString(36)}-${nextRequestId}` };
+            key = responseKey(responseType, message.request_id);
+        }
         const timeout = setTimeout(() => {
-            pendingPythonResponses.delete(responseType);
+            pendingPythonResponses.delete(key);
             reject(new Error(`Timeout waiting for ${responseType}`));
         }, timeoutMs);
 
-        pendingPythonResponses.set(responseType, (response) => {
+        pendingPythonResponses.set(key, (response) => {
             clearTimeout(timeout);
-            pendingPythonResponses.delete(responseType);
+            pendingPythonResponses.delete(key);
             resolve(response);
         });
 
@@ -831,6 +822,36 @@ function handleAgentTransfer(message) {
         // Also notify Python backend
         sendToPython({ type: 'navigate_to_space', space: targetSpace });
     }
+}
+
+function showRowboatExclusive() {
+    if (!rowboatManager) return;
+    // Mutual exclusion: hide all other BrowserViews when showing rowboat
+    if (dashboardManager && dashboardManager.getIsVisible()) dashboardManager.hide();
+    if (sweDesignManager && sweDesignManager.getIsVisible()) sweDesignManager.hide();
+    if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
+    if (brainManager && brainManager.getIsVisible()) brainManager.hide();
+    if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
+    if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
+    if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
+    rowboatManager.show();
+    console.log('[Main] Rowboat shown');
+}
+
+/**
+ * Rowboat-Navigation (app:openUrl): Roarboot-Space nach vorn. Wechselt der Space, loest space_changed im
+ * Renderer navigateToSpace aus, dessen Ankunft show-rowboat sendet. Ist voice schon im Roarboot-Space
+ * (kein space_changed), zeigen wir die Ansicht direkt. Danach das Fenster selbst nach vorn
+ * (minimiert -> restore, show, focus).
+ */
+function bringRowboatToFront() {
+    if (currentSpace === 'roarboot') {
+        if (rowboatManager && !rowboatManager.getIsVisible()) showRowboatExclusive();
+    } else {
+        handleSpaceNavigation({ target_space: 'roarboot' });
+    }
+    focusRowboatWindow(mainWindow);
 }
 
 function handleSpaceNavigation(message) {
@@ -1132,10 +1153,33 @@ function readREProjectDetail(projectDir) {
     };
 }
 
+/**
+ * The desktop picture can be clicked only while the Desktop space is in front: the space this
+ * process holds, the window shown and not minimized, no other view (BrowserView) over the scene.
+ * A hand click is signed only then (desktop-klicks.js).
+ */
+function desktopPictureInFront() {
+    if (currentSpace !== 'desktop') return false;
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return false;
+    const views = [dashboardManager, rowboatManager, sweDesignManager, clawportManager, brainManager, openfangManager,
+        agentfarmManager, mirofishManager, externalSpaces, flowzenManager, videoManager];
+    return !views.some((view) => view && typeof view.getIsVisible === 'function' && view.getIsVisible());
+}
+
 function setupIpcHandlers() {
     // Forward messages from renderer to Python
+    const desktopService = require('./desktop-service').createDesktopService();
     ipcMain.on('to-python', (event, message) => {
-        sendToPython(message);
+        // The Desktop space asks for its service when it is opened; the backend has no
+        // receiver for this, so the main process starts the service itself.
+        if (message && message.type === 'start_automation_ui') {
+            desktopService.ensureRunning().then((answer) => {
+                if (!event.sender.isDestroyed()) event.sender.send('python-message', { type: 'automation_ui_status', ...answer });
+            });
+            return;
+        }
+        // Nothing from this channel may claim a typed sentence (chat-input.js).
+        sendToPython(withoutTypedMark(message));
     });
 
     // Renderer log → file (for autonomous debugging)
@@ -1196,6 +1240,11 @@ function setupIpcHandlers() {
         });
     });
     
+    // Desktop space: the clicks of the task book and a click on the picture, through the Brain
+    // (desktop-klicks.js; the key of the sign stays in this process). Only the app window asks.
+    desktopKlicks = registerDesktopKlicks(ipcMain, (event) => Boolean(mainWindow) && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
+        { isShown: desktopPictureInFront, blocked: () => REMOTE_CONTROL_OPEN });
+
     // ========================================
     // MULTIVERSE NAVIGATION
     // ========================================
@@ -1299,7 +1348,7 @@ function setupIpcHandlers() {
         if (mainWindow && mainWindow.webContents) {
             mainWindow.webContents.send('python-message', {
                 type: 'project_preview_starting',
-                projectId: projectId,
+                project_id: projectId,
             });
         }
         
@@ -1333,7 +1382,7 @@ function setupIpcHandlers() {
         if (mainWindow && mainWindow.webContents) {
             mainWindow.webContents.send('python-message', {
                 type: 'project_preview_stopped',
-                projectId: projectId,
+                project_id: projectId,
             });
         }
         
@@ -1369,8 +1418,8 @@ function setupIpcHandlers() {
             if (mainWindow && mainWindow.webContents) {
                 mainWindow.webContents.send('python-message', {
                     type: 'project_preview_ready',
-                    projectId: projectId,
-                    vncUrl: vncUrl,
+                    project_id: projectId,
+                    vnc_url: vncUrl,
                 });
             }
         } else if (status === 'error') {
@@ -1382,7 +1431,7 @@ function setupIpcHandlers() {
             if (mainWindow && mainWindow.webContents) {
                 mainWindow.webContents.send('python-message', {
                     type: 'project_preview_error',
-                    projectId: projectId,
+                    project_id: projectId,
                     error: error,
                 });
             }
@@ -1700,6 +1749,9 @@ function setupIpcHandlers() {
         }
     });
 
+    // Links in cards: system browser, never inside the app, only http/https (external-link.js)
+    ipcMain.handle('app:open-external', (_event, url) => require('./external-link').openExternal(shell, url));
+
     // File System
     ipcMain.handle('fs:open-folder', async (event, folderPath) => {
         try {
@@ -1866,6 +1918,7 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
             dashboardManager.show();
             console.log('[Main] Dashboard shown');
@@ -1887,20 +1940,7 @@ function setupIpcHandlers() {
     // ROWBOAT (ROARBOOT SPACE) VIEW CONTROL
     // ========================================
 
-    ipcMain.on('show-rowboat', () => {
-        if (rowboatManager) {
-            // Mutual exclusion: hide all other BrowserViews when showing rowboat
-            if (dashboardManager && dashboardManager.getIsVisible()) dashboardManager.hide();
-            if (sweDesignManager && sweDesignManager.getIsVisible()) sweDesignManager.hide();
-            if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
-            if (brainManager && brainManager.getIsVisible()) brainManager.hide();
-            if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
-            if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
-            if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
-            rowboatManager.show();
-            console.log('[Main] Rowboat shown');
-        }
-    });
+    ipcMain.on('show-rowboat', () => showRowboatExclusive());
 
     ipcMain.on('hide-rowboat', () => {
         if (rowboatManager) {
@@ -1911,175 +1951,6 @@ function setupIpcHandlers() {
 
     ipcMain.handle('is-rowboat-visible', () => {
         return rowboatManager ? rowboatManager.getIsVisible() : false;
-    });
-
-    // ========================================
-    // ROWBOAT IPC STUBS
-    // Rowboat renderer calls these — we stub them so it
-    // skips onboarding/login and runs in offline mode.
-    // ========================================
-    const _fs = require('fs');
-    const _path = require('path');
-    // Use the real Rowboat workspace where user data lives
-    const _rowboatWorkspace = _path.join(app.getPath('home'), '.rowboat');
-
-    // Skip onboarding/sign-in entirely
-    ipcMain.handle('onboarding:getStatus',  () => ({ showOnboarding: false }));
-    ipcMain.handle('onboarding:markComplete', () => ({}));
-
-    // OAuth — not connected, no providers
-    ipcMain.handle('oauth:getState',  () => ({ config: {}, providers: {} }));
-    ipcMain.handle('oauth:connect',   () => ({ success: false, error: 'OAuth not available in VibeMind' }));
-    ipcMain.handle('oauth:disconnect',() => ({}));
-    ipcMain.handle('oauth:didConnect',() => ({}));
-
-    // Workspace — serve files from rowboat workspace dir
-    _fs.mkdirSync(_rowboatWorkspace, { recursive: true });
-    _fs.mkdirSync(_path.join(_rowboatWorkspace, 'config'), { recursive: true });
-
-    ipcMain.handle('workspace:getRoot', () => ({ root: _rowboatWorkspace }));
-    ipcMain.handle('workspace:exists',  (_e, { path: p }) => ({
-        exists: _fs.existsSync(_path.join(_rowboatWorkspace, p))
-    }));
-    ipcMain.handle('workspace:readFile', (_e, { path: p, encoding }) => {
-        const full = _path.join(_rowboatWorkspace, p);
-        if (!_fs.existsSync(full)) throw new Error('File not found: ' + p);
-        const enc = encoding || 'utf8';
-        const data = _fs.readFileSync(full, enc);
-        const s = _fs.statSync(full);
-        return {
-            path: p,
-            encoding: enc,
-            data,
-            stat: { size: s.size, mtimeMs: s.mtimeMs, kind: s.isDirectory() ? 'dir' : 'file' },
-            etag: `${s.size}-${s.mtimeMs}`,
-        };
-    });
-    ipcMain.handle('workspace:writeFile', (_e, args) => {
-        const { path: p, data, content, opts } = args || {};
-        if (!p) throw new Error('No path provided');
-        const full = _path.join(_rowboatWorkspace, p);
-        _fs.mkdirSync(_path.dirname(full), { recursive: true });
-        _fs.writeFileSync(full, data ?? content ?? '', 'utf8');
-        const s = _fs.statSync(full);
-        return {
-            path: p,
-            stat: { size: s.size, mtimeMs: s.mtimeMs, kind: 'file' },
-            etag: `${s.size}-${s.mtimeMs}`,
-        };
-    });
-    ipcMain.handle('workspace:mkdir', (_e, args) => {
-        const { path: p, recursive } = args || {};
-        if (!p) return { success: false, error: 'No path' };
-        _fs.mkdirSync(_path.join(_rowboatWorkspace, p), { recursive: recursive !== false });
-        return { success: true };
-    });
-    // workspace:readdir — used by Rowboat to list directories
-    // Returns DirEntry[] directly (array, not object), with kind:'dir'|'file', optional stat
-    ipcMain.handle('workspace:readdir', (_e, args) => {
-        const { path: p, opts } = args || {};
-        const recursive = opts && opts.recursive;
-        const includeStats = opts && opts.includeStats;
-        const full = _path.join(_rowboatWorkspace, p || '');
-        if (!_fs.existsSync(full)) return [];
-        const collectEntries = (dir, relBase) => {
-            let results = [];
-            try {
-                const items = _fs.readdirSync(dir, { withFileTypes: true });
-                for (const e of items) {
-                    if (e.name.startsWith('.') && !(opts && opts.includeHidden)) continue;
-                    const entryRelPath = (relBase ? relBase + '/' + e.name : (p ? p + '/' + e.name : e.name)).replace(/\\/g, '/');
-                    const isDir = e.isDirectory();
-                    const entry = { name: e.name, path: entryRelPath, kind: isDir ? 'dir' : 'file' };
-                    if (includeStats) {
-                        try {
-                            const s = _fs.statSync(_path.join(dir, e.name));
-                            entry.stat = { size: s.size, mtimeMs: s.mtimeMs };
-                        } catch {}
-                    }
-                    results.push(entry);
-                    if (isDir && recursive) {
-                        results = results.concat(collectEntries(_path.join(dir, e.name), entryRelPath));
-                    }
-                }
-            } catch {}
-            return results;
-        };
-        return collectEntries(full, p || '');
-    });
-    // workspace:stat — file/dir metadata (match Rowboat schema: kind, stat)
-    ipcMain.handle('workspace:stat', (_e, args) => {
-        const { path: p } = args || {};
-        const full = _path.join(_rowboatWorkspace, p || '');
-        if (!_fs.existsSync(full)) throw new Error('Path not found: ' + p);
-        const s = _fs.statSync(full);
-        return {
-            kind: s.isDirectory() ? 'dir' : 'file',
-            stat: { size: s.size, mtimeMs: s.mtimeMs },
-        };
-    });
-    ipcMain.handle('workspace:remove', (_e, args) => {
-        const { path: p } = args || {};
-        if (p) {
-            const full = _path.join(_rowboatWorkspace, p);
-            if (_fs.existsSync(full)) _fs.rmSync(full, { recursive: true, force: true });
-        }
-        return { success: true };
-    });
-    ipcMain.handle('workspace:deleteFile', (_e, args) => {
-        const { path: p } = args || {};
-        if (p) { const full = _path.join(_rowboatWorkspace, p); if (_fs.existsSync(full)) _fs.unlinkSync(full); }
-        return { success: true };
-    });
-    ipcMain.handle('workspace:rename', (_e, args) => {
-        const { from: f, to: t } = args || {};
-        if (f && t) _fs.renameSync(_path.join(_rowboatWorkspace, f), _path.join(_rowboatWorkspace, t));
-        return { success: true };
-    });
-    // Stub remaining channels so they don't error-spam
-    ipcMain.handle('search:query',             () => ({ results: [] }));
-    ipcMain.handle('bases',                    () => ({ bases: [] }));
-    ipcMain.handle('knowledge:history',        () => ({ commits: [] }));
-    ipcMain.handle('knowledge:fileAtCommit',   () => ({ content: '' }));
-    ipcMain.handle('knowledge:restore',        () => ({ success: true }));
-    // runs:* — backed by Rowboat core bridge (child process)
-    const BRIDGE_RPC_CHANNELS = [
-        'runs:create', 'runs:createMessage', 'runs:list', 'runs:fetch',
-        'runs:stop', 'runs:delete', 'runs:provideHumanInput', 'runs:authorizePermission',
-    ];
-    for (const ch of BRIDGE_RPC_CHANNELS) {
-        ipcMain.handle(ch, async (_e, args) => {
-            if (!rowboatManager?.bridgeReady) {
-                throw new Error('Rowboat bridge not ready — services still loading');
-            }
-            return rowboatManager.sendRpc(ch, args);
-        });
-    }
-    // runs:events is push-only (bridge stdout → relayEvent → BrowserView)
-    ipcMain.handle('runs:events', () => ({ events: [] }));
-    ipcMain.handle('agent-schedule:getConfig', () => ({ schedules: [] }));
-    ipcMain.handle('export:note',              () => ({ success: true }));
-    ipcMain.handle('meeting:checkScreenPermission',       () => ({ granted: false }));
-    ipcMain.handle('meeting:openScreenRecordingSettings', () => ({}));
-    ipcMain.handle('meeting:summarize',        () => ({ summary: '' }));
-
-    // Integration configs — all disabled/unconfigured
-    const _stubConfig = () => ({ enabled: false, configured: false });
-    ipcMain.handle('composio:use-composio-for-google',          _stubConfig);
-    ipcMain.handle('composio:use-composio-for-google-calendar', _stubConfig);
-    ipcMain.handle('granola:getConfig',  _stubConfig);
-    ipcMain.handle('slack:getConfig',    _stubConfig);
-    ipcMain.handle('voice:getConfig',    () => ({ deepgram: null, elevenlabs: null }));
-    ipcMain.handle('agent-schedule:getState', () => ({ schedules: [] }));
-    // agent-schedule:updateAgent — App.tsx calls this; without a handler the
-    // schedule UI throws "No handler registered". Forward to the bridge when
-    // ready; degrade gracefully otherwise (the knowledge-graph itself is
-    // bridge-independent and unaffected).
-    ipcMain.handle('agent-schedule:updateAgent', async (_e, args) => {
-        if (!rowboatManager?.bridgeReady) {
-            return { ok: false, error: 'Rowboat bridge not ready' };
-        }
-        return rowboatManager.sendRpc('agent-schedule:updateAgent', args);
     });
 
     // ========================================
@@ -2109,6 +1980,7 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
             await sweDesignManager.show();
             console.log('[Main] SWE Design shown');
@@ -2139,6 +2011,7 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
             clawportManager.show();
             console.log('[Main] ClawPort shown');
@@ -2169,6 +2042,7 @@ function setupIpcHandlers() {
             if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
             await brainManager.show();
             console.log('[Main] Brain Dashboard shown');
@@ -2226,10 +2100,16 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
             videoManager.show();
             console.log('[Main] Video shown');
         }
+    });
+
+    // The bar of the Video space: Laura or "Aus dem Marketing" (video-quellen.js checks the sender).
+    ipcMain.on('video-quelle', (event, quelle) => {
+        if (videoManager) videoManager.chooseSource(event.sender, quelle);
     });
 
     ipcMain.on('hide-video', () => {
@@ -2251,6 +2131,7 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             mirofishManager.show();
             console.log('[Main] MiroFish shown');
         }
@@ -2267,6 +2148,62 @@ function setupIpcHandlers() {
         return mirofishManager ? mirofishManager.getIsVisible() : false;
     });
 
+    // ── External spaces (one manager for all of them, see external-spaces.js) ──
+
+    ipcMain.handle('get-external-spaces', () => describeForRenderer(process.env));
+
+    // Spaces switched off (space-switches.js): their ids only.
+    ipcMain.handle('get-space-switches', () => require('./space-switches').hiddenSpaces(process.env));
+
+    // The local page "Auftraege" reads the project manager (pm-data.js) and Schedule, Research and
+    // Minibook through the brain; it chats with the project manager. Only that page may ask; the
+    // keys of the project manager stay here and never reach the page.
+    const fromOrdersPage = (event) => Boolean(externalSpaces) && externalSpaces.ownsPage('orders', event.sender);
+    ipcMain.handle('orders:read', (event, teil) => (fromOrdersPage(event)
+        ? require('./orders-data').readOrders({ teil: teil === 'pm' ? 'pm' : undefined })
+        : { sections: [] }));
+    let pmProject = null;
+    ipcMain.handle('orders:pm-project', (event, slug) => (fromOrdersPage(event)
+        ? (pmProject || (pmProject = require('./pm-data').createPmProject()))(slug)
+        : { ok: false, text: 'Nicht erlaubt.' }));
+    let pmChat = null;
+    const pmChatOf = () => pmChat || (pmChat = require('./pm-data').createPmChat({ log: (line) => console.warn(line) }));
+    ipcMain.handle('orders:pm-chat-state', (event) => (fromOrdersPage(event) ? pmChatOf().state() : { aktiv: false, text: '' }));
+    ipcMain.handle('orders:pm-chat-send', (event, text) => (fromOrdersPage(event)
+        ? pmChatOf().send(text)
+        : { ok: false, text: 'Nicht erlaubt.' }));
+
+    ipcMain.on('show-external-space', (_event, id) => {
+        if (!externalSpaces || !externalSpaces.has(id)) return;
+        // Mutual exclusion: hide all other BrowserViews
+        if (dashboardManager && dashboardManager.getIsVisible()) dashboardManager.hide();
+        if (rowboatManager && rowboatManager.getIsVisible()) rowboatManager.hide();
+        if (sweDesignManager && sweDesignManager.getIsVisible()) sweDesignManager.hide();
+        if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
+        if (brainManager && brainManager.getIsVisible()) brainManager.hide();
+        if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
+        if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
+        if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+        externalSpaces.show(id);
+    });
+
+    // A finished task names a path inside its space (task-navigate.js); the manager checks it.
+    ipcMain.on('external-space-path', (_event, id, pathText) => {
+        if (externalSpaces && externalSpaces.has(id)) externalSpaces.goTo(id, pathText);
+    });
+
+    ipcMain.on('hide-external-spaces', () => {
+        if (externalSpaces) externalSpaces.hideAll();
+    });
+
+    // The bar above an embedded page (renderer/space-bar.js): one step back, or its start address.
+    ipcMain.on('external-space-back', (_event, id) => {
+        if (externalSpaces && externalSpaces.has(id)) externalSpaces.back(id);
+    });
+    ipcMain.on('external-space-home', (_event, id) => {
+        if (externalSpaces && externalSpaces.has(id)) externalSpaces.home(id);
+    });
+
     // ========================================
     // FLOWZEN DIARY (BLUE ROSE JOURNAL) VIEW CONTROL
     // ========================================
@@ -2281,6 +2218,7 @@ function setupIpcHandlers() {
             if (brainManager && brainManager.getIsVisible()) brainManager.hide();
             if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
             if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+            if (externalSpaces) externalSpaces.hideAll();
             if (videoManager && videoManager.getIsVisible()) videoManager.hide();
             flowzenManager.show();
             console.log('[Main] Flowzen Diary shown');
@@ -2297,6 +2235,27 @@ function setupIpcHandlers() {
     ipcMain.handle('is-flowzen-visible', () => {
         return flowzenManager ? flowzenManager.getIsVisible() : false;
     });
+
+    // Blue Rose as the personal space (blue-rose.html): only its own page may ask. The main process
+    // asks the brain (blue-rose-data.js); mood entries never pass through another page or Python.
+    const fromBlueRose = (event) => Boolean(flowzenManager) && flowzenManager.ownsPage(event.sender);
+    const NOT_ALLOWED = { ok: false, text: 'Nicht erlaubt.' };
+    let blueRose = null;
+    const blueRoseOf = () => blueRose || (blueRose = require('./blue-rose-data').createBlueRose({ log: (line) => console.warn(line) }));
+    ipcMain.handle('blue-rose:read', (event, place) => (fromBlueRose(event)
+        ? blueRoseOf().read(place && typeof place === 'object' ? place : {})
+        : { state: 'aus', hinweis: NOT_ALLOWED.text }));
+    ipcMain.handle('blue-rose:mood', (event, entry) => (fromBlueRose(event)
+        ? blueRoseOf().saveMood(entry && typeof entry === 'object' ? entry : {}) : NOT_ALLOWED));
+    ipcMain.handle('blue-rose:analysis', (event, on) => (fromBlueRose(event) ? blueRoseOf().setAnalysis(on) : NOT_ALLOWED));
+    ipcMain.handle('blue-rose:remove', (event, art, id) => (fromBlueRose(event) ? blueRoseOf().remove(art, id) : NOT_ALLOWED));
+    ipcMain.on('blue-rose:page', (event, name) => { if (fromBlueRose(event)) flowzenManager.showPage(name); });
+    // "Was soll ich als Nächstes tun?" (journal page and the Blue Rose panel of the main window): one
+    // sentence from the brain's fixed table. It used to call Python, whose part is gone (Lauf 43).
+    const fromApp = (event) => fromBlueRose(event)
+        || Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+    ipcMain.handle('blue-rose:recommend', (event, place) => (fromApp(event)
+        ? blueRoseOf().recommend(place && typeof place === 'object' ? place : {}) : NOT_ALLOWED));
 
     ipcMain.on('show-agentfarm-tab', (_event, tab) => {
         if (agentfarmManager) {
@@ -2339,21 +2298,15 @@ function setupIpcHandlers() {
         }
     });
 
-    ipcMain.handle('agentfarm:n8n-status', async () => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_status' }, 'n8n_status_result');
-        } catch (e) {
-            return { online: false, error: e.message };
-        }
-    });
+    ipcMain.handle('agentfarm:n8n-url', () => require('./n8n-access').n8nBaseUrl(process.env));
 
-    ipcMain.handle('agentfarm:n8n-list', async () => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_list' }, 'n8n_list_result');
-        } catch (e) {
-            return { workflows: [], error: e.message };
-        }
-    });
+    // n8n online/offline straight from the main process (n8n-access.js n8nHealth): the Python
+    // handler needs spaces.n8n, which this installation does not have.
+    ipcMain.handle('agentfarm:n8n-status', () => require('./n8n-access').n8nHealth(process.env));
+
+    // Lauf 39: the list, activating and deactivating go to n8n itself (REST with N8N_API_KEY); the Python
+    // handlers need spaces.n8n, which this installation does not have ("Keine Workflows" beside ten in the editor).
+    ipcMain.handle('agentfarm:n8n-list', () => require('./n8n-access').n8nListRest(process.env));
 
     ipcMain.handle('agentfarm:n8n-generate', async (_event, { description }) => {
         try {
@@ -2363,21 +2316,9 @@ function setupIpcHandlers() {
         }
     });
 
-    ipcMain.handle('agentfarm:n8n-activate', async (_event, { workflowId }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_activate', workflow_id: workflowId }, 'n8n_activate_result');
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
+    ipcMain.handle('agentfarm:n8n-activate', (_event, { workflowId } = {}) => require('./n8n-access').n8nActivateRest(process.env, workflowId));
 
-    ipcMain.handle('agentfarm:n8n-deactivate', async (_event, { workflowId }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_deactivate', workflow_id: workflowId }, 'n8n_deactivate_result');
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
+    ipcMain.handle('agentfarm:n8n-deactivate', (_event, { workflowId } = {}) => require('./n8n-access').n8nDeactivateRest(process.env, workflowId));
 
     ipcMain.handle('agentfarm:n8n-delete', async (_event, { workflowId }) => {
         try {
@@ -2387,65 +2328,16 @@ function setupIpcHandlers() {
         }
     });
 
-    // ── VibeCoder Chat (iterative n8n workflow builder) ─────────
-    ipcMain.handle('agentfarm:n8n-chat-start', async (_event, { description }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_chat_start', description: description || '' }, 'n8n_chat_start_result', 10000);
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-chat-checklist', async (_event, { sessionId, action, itemId, value }) => {
-        try {
-            return await sendToPythonAndWait({
-                type: 'n8n_chat_checklist', session_id: sessionId,
-                action: action || 'answer', item_id: itemId, value: value || '',
-            }, 'n8n_chat_checklist_result', 15000);
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-chat-message', async (_event, { sessionId, text }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_chat_message', session_id: sessionId, text }, 'n8n_chat_message_result', 90000);
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-chat-deploy', async (_event, { sessionId }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_chat_deploy', session_id: sessionId }, 'n8n_chat_deploy_result', 15000);
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-claude-build', async (_event, { sessionId }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_claude_build', session_id: sessionId }, 'n8n_claude_build_result', 600000);
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-chat-history', async (_event, { sessionId }) => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_chat_history', session_id: sessionId }, 'n8n_chat_history_result');
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
-
-    ipcMain.handle('agentfarm:n8n-chat-sessions', async () => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_chat_sessions' }, 'n8n_chat_sessions_result');
-        } catch (e) {
-            return { success: false, error: e.message };
-        }
-    });
+    // ── VibeCoder: the field is a chat with the OpenFang agent brain-n8n (vibecoder-chat.js) ──
+    // The checklist and its Python channels (n8n_chat_*) are gone: their module spaces.n8n is not
+    // installed, the field stayed empty (2026-11-26). Keys stay here; activating needs the person's "Ja".
+    let vibecoderChat = null;
+    // Its log lines (status and duration, never content) also go to logs/renderer.log (Lauf 43: they were nowhere).
+    const vibecoderLog = (line) => { console.log(line); require('./protokoll-datei').protokollZeile('info', line); };
+    const vibecoder = () => vibecoderChat || (vibecoderChat = require('./vibecoder-chat').createVibeCoderChat({ env: process.env, log: vibecoderLog }));
+    ipcMain.handle('agentfarm:vibecoder-state', () => vibecoder().state());
+    ipcMain.handle('agentfarm:vibecoder-send', (_event, { text }) => vibecoder().send(text));
+    ipcMain.handle('agentfarm:vibecoder-decide', (_event, { proposalId, yes }) => vibecoder().decide(proposalId, yes === true));
 
     // ── AgentFarm Autogen Handlers ──────────────────────────────
     ipcMain.handle('agentfarm:create-team', async (_, templateId, config) => {
@@ -2667,13 +2559,20 @@ function setupIpcHandlers() {
         return eyetermManager ? eyetermManager.getStatus() : { visible: false };
     });
 
-    ipcMain.handle('eyeterm:toggle-cursor', async () => {
+    // Kein Autostart: die Kamera oeffnet nur ueber "Start" in der Karte (EYETERM_ENABLED=1 noetig).
+    const eyetermRpc = (type, antwort, timeoutMs = 10000) => async () => {
         try {
-            return await sendToPythonAndWait({ type: 'eyeterm_toggle_cursor' }, 'eyeterm_cursor_status');
+            return await sendToPythonAndWait({ type }, antwort, timeoutMs);
         } catch (e) {
-            return { success: false, error: e.message };
+            return { success: false, status: 'error', message: e.message };
         }
-    });
+    };
+    ipcMain.handle('eyeterm:start', eyetermRpc('eyeterm_start', 'eyeterm_status', 15000));
+    ipcMain.handle('eyeterm:stop', eyetermRpc('eyeterm_stop', 'eyeterm_status', 15000));
+    ipcMain.handle('eyeterm:status', eyetermRpc('eyeterm_status', 'eyeterm_status', 5000));
+    // Referenzpunkt ein/aus (frueher Mausfuehrung; die gibt es nicht mehr)
+    ipcMain.handle('eyeterm:toggle-punkt', eyetermRpc('eyeterm_toggle_punkt', 'eyeterm_punkt_status'));
+    ipcMain.handle('eyeterm:toggle-cursor', eyetermRpc('eyeterm_toggle_punkt', 'eyeterm_punkt_status'));
 
     ipcMain.handle('eyeterm:calibrate', async () => {
         try {
@@ -2682,6 +2581,8 @@ function setupIpcHandlers() {
             return { success: false, error: e.message };
         }
     });
+    ipcMain.handle('eyeterm:calibrate-cancel',
+        eyetermRpc('eyeterm_calibrate_cancel', 'eyeterm_calibrate_cancel_result', 5000));
 
     // ── ClawPort IPC → Python handlers ──
 
@@ -2757,18 +2658,37 @@ function setupIpcHandlers() {
 
     ipcMain.handle('clawport:chat-text-input', async (_event, { text }) => {
         try {
-            return await sendToPythonAndWait({ type: 'chat_text_input', text }, 'chat_response', 30000);
+            // The chat of the Dashboard tab: its sentences name that space, like every chat field of the app.
+            // Only the space, never the mark of the person: this page has no proof of a send by them.
+            // Its own trace per sentence, as the chat fields of the window send one (routing 24.11.).
+            const trace = require('crypto').randomUUID();
+            return await sendToPythonAndWait({ type: 'chat_text_input', text, context: { space: 'clawport', trace_id: trace } }, 'chat_response', CHAT_ANSWER_MS, { perRequest: true });
         } catch (e) {
-            return { type: 'chat_response', success: false, message: `Timeout: ${e.message}` };
+            console.warn(`[Chat] clawport: no answer – ${e.message}`);
+            return { type: 'chat_response', success: false, message: NO_ANSWER_IN_TIME };
         }
     });
 
     // Game console chat overlay (renderer 3D view → same pipeline as voice)
-    ipcMain.handle('renderer:chat-text-input', async (_event, { text }) => {
+    ipcMain.handle('renderer:chat-text-input', async (_event, { text, context, typed }) => {
         try {
-            return await sendToPythonAndWait({ type: 'chat_text_input', text }, 'chat_response', 30000);
+            // What is on screen (open bubble, visible cards): passed on as given, see renderer/ideas-chat.js.
+            // Only here is the mark "typed by the person" set, with the proof of this main process
+            // (chat-input.js); the Brain runs Desktop tasks only with it.
+            // K8: "Ja, bauen" to an open coding question goes from here to the Brain, signed (coding-bauen.js)
+            if (codingConfirm.handles(text, typed)) return await codingConfirm.confirm(text);
+            const message = chatMessage(text, context, typed, undefined, { remoteOpen: REMOTE_CONTROL_OPEN });
+            const answer = codingConfirm.remember(await sendToPythonAndWait(message, 'chat_response', CHAT_ANSWER_MS, { perRequest: true }));
+            // K9: a Sales approval is answered in a dialog of this process, never by a sentence of the page
+            const question = nativeQuestion(answer);
+            if (!question) return answer;
+            const said = await askNatively(question, { dialog, window: mainWindow, remoteOpen: REMOTE_CONTROL_OPEN });
+            if (said.gesperrt) return { ...answer, bestaetigung: undefined, message: REMOTE_TEXT.gesperrt };
+            const confirmation = nativeConfirmation(question, said.ja, context);
+            return await sendToPythonAndWait(confirmation, 'chat_response', CHAT_ANSWER_MS, { perRequest: true });
         } catch (e) {
-            return { type: 'chat_response', success: false, message: `Timeout: ${e.message}` };
+            console.warn(`[Chat] renderer: no answer – ${e.message}`);
+            return { type: 'chat_response', success: false, message: NO_ANSWER_IN_TIME };
         }
     });
 
@@ -2851,11 +2771,14 @@ function setupIpcHandlers() {
 
     let n8nWindow = null;
     ipcMain.handle('clawport:open-n8n-editor', async (_event, opts) => {
-        const n8nUrl = process.env.N8N_API_URL || 'http://localhost:15678';
+        // Lauf 41: the same address as the embedded editor (the local forward when n8n runs elsewhere over
+        // plain http); the VM address made n8n refuse its secure cookie ("insecure URL").
+        const n8nUrl = require('./n8n-access').n8nBaseUrl(process.env);
+        const editor = require('./n8n-editor');
         const workflowId = opts?.workflowId;
         if (n8nWindow && !n8nWindow.isDestroyed()) {
             if (workflowId) {
-                n8nWindow.loadURL(`${n8nUrl}/workflow/${workflowId}`);
+                n8nWindow.loadURL(`${n8nUrl}${editor.targetPath(workflowId)}`);
             }
             n8nWindow.focus();
             return { success: true };
@@ -2867,43 +2790,22 @@ function setupIpcHandlers() {
             webPreferences: { nodeIntegration: false, contextIsolation: true },
         });
         n8nWindow.on('closed', () => { n8nWindow = null; });
-
-        // Auto-login: load signin, inject fetch login, redirect to target page
-        const targetPath = workflowId ? `/workflow/${workflowId}` : '/';
-        n8nWindow.loadURL(`${n8nUrl}/signin`);
-        n8nWindow.webContents.on('did-navigate', (_event, url) => {
-            if (!n8nWindow || n8nWindow.isDestroyed()) return;
-            if (!url.includes('/signin')) return;
-            console.log('[Main] n8n signin detected, auto-login → ' + targetPath);
-            setTimeout(() => {
-                if (!n8nWindow || n8nWindow.isDestroyed()) return;
-                n8nWindow.webContents.executeJavaScript(`
-                    fetch('${n8nUrl}/rest/login', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        credentials: 'include',
-                        body: JSON.stringify({
-                            emailOrLdapLoginId: 'admin@vibemind.local',
-                            password: 'Vibemind1'
-                        })
-                    }).then(r => {
-                        if (r.ok) window.location.href = '${targetPath}';
-                    }).catch(() => {});
-                `).catch(() => {});
-            }, 1500);
+        // Lauf 39: the only window besides the main window; the remote-control port reaches it too (signed in to
+        // n8n), so it carries the strip as well. Overlay views sit below the strip of the main window.
+        // Lauf 42: n8n does not know the strip, so its page is pushed below it (pushDown).
+        if (REMOTE_CONTROL_OPEN) showBanner(n8nWindow.webContents, console, { pushDown: true });
+        // Sign-in in the main process with the account from the environment only; the window
+        // stays on n8n (see n8n-editor.js). The account never enters the page.
+        return editor.openEditor({
+            win: n8nWindow, base: n8nUrl, workflowId, env: process.env, net, shell,
+            log: (line) => console.log(line),
         });
-        return { success: true };
     });
 
     // ── n8n Workflow Builder ──
 
-    ipcMain.handle('clawport:n8n-status', async () => {
-        try {
-            return await sendToPythonAndWait({ type: 'n8n_status' }, 'n8n_status_result', 10000);
-        } catch (e) {
-            return { online: false, error: e.message };
-        }
-    });
+    // Same answer as the Agent Farm: n8n is asked itself, not the missing Python module spaces.n8n.
+    ipcMain.handle('clawport:n8n-status', () => require('./n8n-access').n8nHealth(process.env));
 
     ipcMain.handle('clawport:n8n-list', async () => {
         try {
@@ -3013,44 +2915,6 @@ function setupIpcHandlers() {
         }
     });
 
-    // ========================================
-    // ROWBOAT AUTO-UPDATE
-    // ========================================
-
-    ipcMain.handle('rowboat:triggerUpdate', async (event, { version }) => {
-        const { exec } = require('child_process');
-        const { promisify } = require('util');
-        const execAsync = promisify(exec);
-        const submodulePath = path.join(__dirname, '..', 'python', 'spaces', 'rowboat', 'rowboat');
-
-        try {
-            // Notify BrowserView: fetching
-            rowboatManager?.relayEvent('rowboat:updateProgress', { stage: 'fetching', version });
-
-            await execAsync(`git fetch --tags origin`, { cwd: submodulePath, timeout: 60000 });
-            await execAsync(`git checkout tags/${version} --force`, { cwd: submodulePath, timeout: 30000 });
-
-            // Notify BrowserView: building
-            rowboatManager?.relayEvent('rowboat:updateProgress', { stage: 'building', version });
-
-            await execAsync(`bash scripts/build-rowboat.sh`, { cwd: __dirname, timeout: 300000 });
-
-            // Notify BrowserView: complete
-            rowboatManager?.relayEvent('rowboat:updateProgress', { stage: 'complete', version });
-
-            console.log(`[Main] Rowboat updated to ${version}`);
-            return { success: true, version };
-        } catch (err) {
-            console.error('[Main] Rowboat update failed:', err.message);
-            rowboatManager?.relayEvent('rowboat:updateProgress', {
-                stage: 'error',
-                version,
-                error: err.message,
-            });
-            return { success: false, error: err.message };
-        }
-    });
-
     ipcMain.on('app:restart', () => {
         console.log('[Main] App restart requested');
         app.relaunch();
@@ -3145,13 +3009,22 @@ function registerShortcuts() {
         console.log('[Main] Shortcut: eyeTerm Calibration');
         sendToPython({ type: 'eyeterm_calibrate' });
     });
+
+    // Ctrl+Shift+E: eyeTerm-Karte zeigen/verstecken. Oeffnet keine Kamera (das tut nur "Start").
+    globalShortcut.register('CommandOrControl+Shift+E', () => {
+        if (eyetermManager) {
+            const visible = eyetermManager.toggle();
+            console.log('[Main] Shortcut: eyeTerm card', visible ? 'shown' : 'hidden');
+        }
+    });
 }
 
 // ============================================================================
 
 app.whenReady().then(async () => {
+    startupPolicy.logStartupProfile();
     // Initialize Sentry error tracking (requires app to be ready)
-    sentry.initSentry();
+    await startupPolicy.runExternalStartup('Sentry', async () => sentry.initSentry());
 
     // Register vibemind-video:// protocol handler for video playback
     protocol.handle('vibemind-video', (request) => {
@@ -3181,222 +3054,211 @@ app.whenReady().then(async () => {
         return net.fetch(`file:///${normalized.replace(/\\/g, '/')}`);
     });
 
-    // Initialize Coding Engine managers
-    dockerManager = new DockerManager();
-    portAllocator = new PortAllocator();
-
-    // Clean up stale containers from previous sessions and release their ports
-    try {
-        await portAllocator.cleanupStaleContainers();
-    } catch (e) {
-        console.warn('[Main] Container cleanup failed (Docker may not be running):', e.message);
-    }
-
-    // Start media server container (video/audio playback for Rowboat)
-    try {
-        const { execSync } = require('child_process');
-        const path = require('path');
-        const fs = require('fs');
-        const mediaCompose = path.join(__dirname, '..', 'python', 'spaces', 'video', 'docker-compose.media.yml');
-        if (fs.existsSync(mediaCompose)) {
-            execSync(`docker compose -f "${mediaCompose}" up -d media`, {
-                timeout: 15000, stdio: 'ignore',
-            });
-            console.log('[Main] Media server container started (port 9877)');
+    await startupPolicy.runExternalStartup('Docker bootstrap', async () => {
+        startupAudit.markDockerBootstrapStarted();
+        // Coding-Engine-Manager; Aufraeumen nur mit Startprofil "docker-cleanup"
+        dockerManager = new DockerManager({ policy: startupPolicy });
+        portAllocator = new PortAllocator({ policy: startupPolicy });
+        try {
+            await portAllocator.cleanupStaleContainers();
+        } catch (e) {
+            console.warn('[Main] Container cleanup failed (Docker may not be running):', e.message);
         }
-    } catch (e) {
-        console.warn('[Main] Media server container failed (videos may not play):', e.message);
-    }
+    });
+    await startupPolicy.runExternalStartup('media-compose', async () => {
+        startMediaCompose({
+            policy: startupPolicy,
+            composePath: path.join(__dirname, '..', 'python', 'spaces', 'video', 'docker-compose.media.yml'),
+            existsSync: fs.existsSync,
+            execSync: require('child_process').execSync,
+        });
+    });
 
     setupIpcHandlers();
     createWindow();
 
-    // Initialize Dashboard Manager after window is created
-    dashboardManager = new DashboardManager(mainWindow);
-
-    // Forward engine log lines and structured progress to the dashboard renderer
-    if (dockerManager && dashboardManager) {
-        dockerManager.setLogCallback((logLine) => {
-            dashboardManager.sendMessage('engine:log', logLine);
+    await startupPolicy.runExternalStartup('Dashboard manager', async () => {
+        dashboardManager = new DashboardManager(mainWindow);
+        // Forward engine log lines and structured progress to the dashboard renderer
+        if (dockerManager && dashboardManager) {
+            dockerManager.setLogCallback((logLine) => {
+                dashboardManager.sendMessage('engine:log', logLine);
+            });
+            dockerManager.setProgressCallback((progressData) => {
+                dashboardManager.sendMessage('engine:progress', progressData);
+            });
+        }
+    });
+    await startupPolicy.runExternalStartup('Rowboat manager', async () => {
+        // Rowboat (Teil 2): Verbindung zum laufenden Rowboat (start_desktop.py --embed); voice startet es nicht.
+        rowboatEmbedClient = new RowboatEmbedClient({ logger: console });
+        registerRowboatAppProtocol(session.fromPartition(ROWBOAT_PARTITION), rowboatEmbedClient);
+        rowboatEmbedClient.start();
+        const { BrowserView } = require('electron');
+        rowboatManager = new RowboatManager(mainWindow, {
+            client: rowboatEmbedClient,
+            onNavigate: () => bringRowboatToFront(),
+            konzeptAnsicht: new KonzeptAnsicht({ BrowserView, session, logger: console }),
         });
-        dockerManager.setProgressCallback((progressData) => {
-            dashboardManager.sendMessage('engine:progress', progressData);
-        });
-    }
-
-    // Initialize Rowboat Manager for Roarboot Space
-    rowboatManager = new RowboatManager(mainWindow);
-
-    // Initialize SWE Design Manager for Factory Space
-    sweDesignManager = new SweDesignManager(mainWindow);
-
-    // Initialize ClawPort Dashboard Manager
-    clawportManager = new ClawPortManager(mainWindow);
-
-    // Initialize Brain Dashboard Manager.
-    // Phase A: when the Brain runs as a container (started by
-    // Vibemind.debug.ps1), SKIP_BRAIN_SPAWN=1 stops Electron from spawning
-    // its OWN competing venv Brain on :5000. The BrowserView still works —
-    // BrainManager.startHeadless()'s port-busy adoption path
-    // (brain-manager.js:108-115) attaches to the running container instead.
-    brainManager = new BrainManager(mainWindow);
-    if (process.env.SKIP_BRAIN_SPAWN === '1' || process.env.SKIP_BRAIN_SPAWN === 'true') {
-      console.log('[Main] SKIP_BRAIN_SPAWN set — not spawning embedded Brain (using external/container Brain on :' + (process.env.BRAIN_PORT || '5000') + ')');
-    } else {
-      brainManager.startHeadless().catch(err =>
-        console.warn('[Main] Brain headless start failed:', err.message)
-      );
-    }
-
-    // Initialize OpenFang Agent OS + start daemon immediately
-    openfangManager = new OpenFangManager();
-    openfangManager.start().catch(err =>
-      console.warn('[Main] OpenFang start failed:', err.message)
-    );
-
-    // Initialize Supabase Realtime subscriptions (live DB -> UI)
-    // Subscribes to ideas, projects, canvas_nodes etc. and translates
-    // Postgres changes to the same IPC messages the Python backend sends.
-    realtimeChannels = initRealtimeSubscriptions(mainWindow);
-
-    // Phase 11.G — Brain Space-Event Bridge
-    // Subscribes to Brain's /api/events/stream SSE and forwards bubble.* /
-    // idea.* events to the renderer as bubble_created/node_added/etc IPC
-    // messages. Works regardless of Supabase-Realtime status.
-    try {
+    });
+    await startupPolicy.runExternalStartup('SWE Design manager', async () => {
+        sweDesignManager = new SweDesignManager(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('ClawPort manager', async () => {
+        clawportManager = new ClawPortManager(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('Brain manager', async () => {
+        // Nur uebernehmen auf BRAIN_PORT; eigener Start nur mit "brain-spawn" und ohne SKIP_BRAIN_SPAWN.
+        brainManager = new BrainManager(mainWindow, { policy: startupPolicy });
+        brainManager.startHeadless().catch(err =>
+            console.warn('[Main] Brain headless start failed:', err.message)
+        );
+    });
+    await startupPolicy.runExternalStartup('OpenFang', async () => {
+        // Nur uebernehmen; Start/taskkill nur mit Startprofil "openfang-spawn".
+        openfangManager = new OpenFangManager({ policy: startupPolicy });
+        openfangManager.start()
+            .then(() => {
+                if (openfangManager.status.state === 'fehlt' && mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('python-message', {
+                        type: 'openfang_status',
+                        status: 'unavailable',
+                        message: `OpenFang nicht verfuegbar – ${openfangManager.status.reason}`,
+                    });
+                }
+            })
+            .catch(err => console.warn('[Main] OpenFang start failed:', err.message));
+    });
+    await startupPolicy.runExternalStartup('Supabase realtime', async () => {
+        // Subscribes to ideas, projects, canvas_nodes etc. (live DB -> UI)
+        realtimeChannels = initRealtimeSubscriptions(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('Brain bridge', async () => {
+        // Phase 11.G — Brain Space-Event Bridge (SSE -> renderer IPC)
         initBrainEventBridge(mainWindow);
-    } catch (e) {
-        console.warn('[Main] BrainEventBridge init failed:', e.message);
-    }
-
-    // Initialize Agent Farm Manager
-    agentfarmManager = new AgentFarmManager(mainWindow);
-
-    // Initialize MiroFish Manager
-    mirofishManager = new MiroFishManager(mainWindow);
-
-    // Initialize Flowzen Diary (Blue Rose Journal) Manager
-    flowzenManager = new FlowzenManager(mainWindow, sendToPython);
-
-    // Initialize Video Space Manager
-    videoManager = new VideoManager(mainWindow);
-
-    // Initialize eyeTerm Camera Preview Manager
-    eyetermManager = new EyeTermManager(mainWindow);
-
-    // ========================================
-    // N8N DOCKER AUTO-START
-    // ========================================
-    // Start n8n container in background if N8N_ENABLED=true
-    if (process.env.N8N_ENABLED === 'true') {
-        const n8nCompose = path.join(__dirname, '..', 'docker-compose.n8n.yml');
-        if (fs.existsSync(n8nCompose)) {
-            console.log('[Main] Starting n8n Docker container...');
-            const { exec: execCb } = require('child_process');
-            execCb(
-                `docker compose -f "${n8nCompose}" up -d`,
-                { cwd: path.join(__dirname, '..') },
-                (err, stdout, stderr) => {
-                    if (err) {
-                        console.warn('[Main] n8n Docker start failed:', err.message);
-                    } else {
-                        console.log('[Main] n8n Docker started successfully');
-                        if (stdout.trim()) console.log('[Main] n8n:', stdout.trim());
-                        // Auto-provision owner account with retry (n8n needs time to boot)
-                        const n8nUrl = process.env.N8N_API_URL || 'http://localhost:15678';
-                        let provisionAttempts = 0;
-                        const provisionOwner = () => {
-                            provisionAttempts++;
-                            const http = require('http');
-                            const url = new URL(`${n8nUrl}/rest/owner/setup`);
-                            const body = JSON.stringify({
-                                email: 'admin@vibemind.local',
-                                password: 'Vibemind1',
-                                firstName: 'VibeMind',
-                                lastName: 'Admin',
-                            });
-                            const req = http.request({
-                                hostname: url.hostname,
-                                port: url.port,
-                                path: url.pathname,
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-                            }, (res) => {
-                                if (res.statusCode === 200) {
-                                    console.log('[Main] n8n owner account provisioned');
-                                } else {
-                                    console.log('[Main] n8n owner already exists or setup skipped (status ' + res.statusCode + ')');
-                                }
-                                res.resume();
-                            });
-                            req.on('error', () => {
-                                if (provisionAttempts < 6) {
-                                    console.log(`[Main] n8n not ready yet, retry ${provisionAttempts}/6...`);
-                                    setTimeout(provisionOwner, 5000);
-                                } else {
-                                    console.warn('[Main] n8n owner provision gave up after 6 attempts');
-                                }
-                            });
-                            req.write(body);
-                            req.end();
-                        };
-                        // Wait for n8n to be fully ready before provisioning
-                        setTimeout(provisionOwner, 5000);
-                    }
-                }
-            );
-        } else {
-            console.warn('[Main] docker-compose.n8n.yml not found, skipping n8n auto-start');
+    });
+    await startupPolicy.runExternalStartup('Task navigation', async () => {
+        // Follows the Brain's plan steps and tells the renderer which space a task belongs to
+        initTaskNavigation(mainWindow, { ipcMain });
+    });
+    await startupPolicy.runExternalStartup('AgentFarm manager', async () => {
+        // n8n on another machine over plain http is reached through a local forward, so the
+        // editor frame sees http://localhost (n8n and the browser both insist on a secure context).
+        try {
+            const n8nTarget = require('./n8n-access').forwardTarget(process.env);
+            if (n8nTarget) {
+                const n8nForward = await require('./laura-local-forward').startForward(n8nTarget, { preferredPort: 15678 });
+                process.env.N8N_UI_URL = `http://localhost:${n8nForward.port}`;
+                console.log('[Main] n8n forwarded to', process.env.N8N_UI_URL);
+            }
+        } catch (err) {
+            console.error('[Main] n8n-Weiterleitung nicht moeglich:', err.message);
         }
-    }
+        agentfarmManager = new AgentFarmManager(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('MiroFish manager', async () => {
+        mirofishManager = new MiroFishManager(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('External spaces', async () => {
+        externalSpaces = new ExternalSpaceManager(mainWindow);
+    });
+    await startupPolicy.runExternalStartup('Anliegen', async () => {
+        // Open items for the user (bell and tour); the list is read from the Brain, checked against the pages of the external spaces
+        initAnliegen(mainWindow, { ipcMain, externalSpaces: () => externalSpaces });
+    });
+    await startupPolicy.runExternalStartup('Flowzen manager', async () => {
+        flowzenManager = new FlowzenManager(mainWindow, sendToPython);
+    });
 
-    // ========================================
-    // MIROFISH DOCKER AUTO-START
-    // ========================================
-    // Start MiroFish containers in background if MIROFISH_ENABLED=true
-    if (process.env.MIROFISH_ENABLED === 'true') {
-        const mirofishCompose = path.join(__dirname, '..', 'docker-compose.mirofish.yml');
-        if (fs.existsSync(mirofishCompose)) {
-            console.log('[Main] Starting MiroFish Docker containers...');
-            const { exec: execMf } = require('child_process');
-            execMf(
-                `docker compose -f "${mirofishCompose}" up -d`,
-                { cwd: path.join(__dirname, '..') },
-                (err, stdout, stderr) => {
-                    if (err) {
-                        console.warn('[Main] MiroFish Docker start failed:', err.message);
-                    } else {
-                        console.log('[Main] MiroFish Docker started successfully');
-                        if (stdout.trim()) console.log('[Main] MiroFish:', stdout.trim());
-                    }
-                }
-            );
-        } else {
-            console.warn('[Main] docker-compose.mirofish.yml not found, skipping MiroFish auto-start');
-        }
-    }
-
-    // ========================================
-    // ROWBOAT CORE BRIDGE (child process)
-    // ========================================
-    // Starts @x/core as a separate Node.js process.
-    // initConfigs + bus subscriptions happen inside the bridge.
-    // Event relay (runs:events, services:events) is handled by
-    // RowboatManager._onBridgeLine → relayEvent().
+    // Fehlt der Laura-Renderer (z. B. Laufzeit-Checkout ohne spaces/video/laura),
+    // darf das NICHT den Rest des Starts (Python, Shortcuts) abbrechen.
+    let lauraRendererUrl = null;
     try {
-        await rowboatManager.startBridge();
-        await autoConfigureRowboatModels();
-        console.log('[Rowboat] Core bridge started, models configured');
+        lauraRendererUrl = pathToFileURL(resolveLauraRendererPath({
+            dirname: __dirname,
+            resourcesPath: process.resourcesPath,
+            existsSync: fs.existsSync,
+        })).href;
     } catch (err) {
-        console.error('[Rowboat] Core bridge start failed:', err.message);
-        console.error('[Rowboat] Chat will not work — knowledge/graph view still functional');
+        console.warn('[Main] Laura-Renderer fehlt – Video-Overlay zeigt Statuskarte:', err.message);
+    }
+    try {
+        // A Laura service on another machine is forwarded to a local port first: the Laura page
+        // only talks to this machine (its CSP), and everything below reads LAURA_URL.
+        const lauraForward = await require('./laura-local-forward').forwardRemoteLaura(process.env);
+        if (lauraForward) console.log('[Main] Laura service forwarded to', lauraForward.url);
+    } catch (err) {
+        console.error('[Main] Laura-Weiterleitung nicht moeglich:', err.message);
+    }
+    try {
+        lauraEmbedHost = createLauraEmbedHost({
+            app,
+            dialog,
+            env: process.env,
+            ipcMain,
+            isAllowedSender: (event) => isAllowedLauraIpcEvent(
+                event,
+                videoManager?.videoView?.webContents,
+                lauraRendererUrl,
+            ),
+            logger: console,
+            net,
+            protocol: session.fromPartition(LAURA_SESSION_PARTITION).protocol,
+            shell,
+        });
+        lauraEmbedHost.install();
+    } catch (err) {
+        console.error('[Main] Laura-Host nicht installiert:', err.message);
+    }
+    try {
+        videoManager = new VideoManager(mainWindow);
+        console.log('[Main] Laura host and VideoManager initialized');
+    } catch (err) {
+        console.error('[Main] VideoManager nicht verfuegbar:', err.message);
+    }
+    if (startupPolicy.isIsolatedStartup) {
+        console.log('[Main] VIBEMIND_E2E_ISOLATED_STARTUP active — external startup side effects disabled');
+    }
+    for (const marker of startupAudit.publicMarkers()) {
+        console.log(marker);
     }
 
-    startPythonBackend();
+    await startupPolicy.runExternalStartup('eyeTerm manager', async () => {
+        // Karte zu beendet eine laufende Kalibrierung (Lauf 44: die Ansicht blieb sonst stehen).
+        eyetermManager = new EyeTermManager(mainWindow, {
+            onHide: () => sendToPython({ type: 'eyeterm_calibrate_cancel' }),
+        });
+    });
+    await startupPolicy.runExternalStartup('n8n-local', async () => {
+        startN8nLocal({
+            policy: startupPolicy,
+            env: process.env,
+            composePath: path.join(__dirname, '..', 'docker-compose.n8n.yml'),
+            cwd: path.join(__dirname, '..'),
+            existsSync: fs.existsSync,
+            exec: require('child_process').exec,
+            provisionOwner: (n8nUrl) => provisionN8nOwner(n8nUrl),
+        });
+    });
+    await startupPolicy.runExternalStartup('mirofish-local', async () => {
+        startMiroFishLocal({
+            policy: startupPolicy,
+            env: process.env,
+            composePath: path.join(__dirname, '..', 'docker-compose.mirofish.yml'),
+            cwd: path.join(__dirname, '..'),
+            existsSync: fs.existsSync,
+            exec: require('child_process').exec,
+        });
+    });
+    await startupPolicy.runExternalStartup('Python backend', async () => {
+        startPythonBackend();
+    });
     // createTray();  // Uncomment when icon is available
     registerShortcuts();
 
-    console.log('[Main] Coding Engine Dashboard + Rowboat integration initialized');
+    if (!startupPolicy.isIsolatedStartup) {
+        console.log('[Main] Coding Engine Dashboard + Rowboat integration initialized');
+    }
 
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
@@ -3426,6 +3288,14 @@ app.on('window-all-closed', () => {
 
 let dockerCleanupDone = false;
 app.on('before-quit', (event) => {
+    startupPolicy.beginShutdown();
+    const cleanedVideoBeforeQuit = startupPolicy.runIsolatedPreQuitCleanup(() => {
+        if (videoManager) videoManager.destroy();
+    });
+    if (cleanedVideoBeforeQuit) {
+        console.log(ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER);
+    }
+
     if (dockerManager && !dockerCleanupDone) {
         event.preventDefault();
         // Docker cleanup with 5s timeout to prevent hanging
@@ -3474,13 +3344,18 @@ app.on('will-quit', () => {
         pythonProcess = null;
     }
 
-    // Destroy BrowserView managers (stopBridge is called inside destroy)
+    // Destroy BrowserView managers
     if (rowboatManager) rowboatManager.destroy();
+    if (rowboatEmbedClient) rowboatEmbedClient.stop();
     if (sweDesignManager) sweDesignManager.destroy();
     if (clawportManager) clawportManager.destroy();
     if (brainManager) brainManager.destroy();
     if (openfangManager) openfangManager.destroy();
+    if (videoManager) videoManager.destroy();
+    if (lauraEmbedHost) lauraEmbedHost.dispose();
     destroyRealtimeSubscriptions(realtimeChannels);
+    closeTaskNavigation();
+    closeAnliegen();
 
     globalShortcut.unregisterAll();
 });

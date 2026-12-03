@@ -24,19 +24,116 @@
         _lastGapSuggestions: [],
     };
 
-    // Initialize wizard when entering a shuttle
+    // The agent teams need a model; for a promoted project they stay off until there is model access.
+    var AGENT_BUTTONS = ['wizard-generate-context', 'wizard-generate-stakeholders', 'wizard-run-gap-analysis', 'wizard-extract-constraints'];
+    var AGENTS_OFF = 'Aus, bis es wieder einen Modellzugang gibt.';
+
+    // What the wizard says when a promoted project cannot be opened (error of init_from_project)
+    var PROJECT_ERRORS = {
+        'invalid_arguments: projekt_id': 'Kein Projekt gewählt.',
+        'projekt_unbekannt': 'Dieses Projekt gibt es nicht mehr.',
+        'kein_stand': 'Dieses Projekt wurde ohne festen Stand befördert.',
+        'format_unbekannt': 'Der Stand hat ein unbekanntes Format.',
+        'lesen_fehlgeschlagen': 'Das Projekt lässt sich gerade nicht lesen.',
+    };
+
+    // Initialize wizard when entering a shuttle, or for a promoted project ({ projektId }, Software Design tab)
     function initWizard(shuttleData) {
-        wizardState.shuttleId = shuttleData.id;
+        wizardState.shuttleId = shuttleData.id || null;
         wizardState.bubbleId = shuttleData.bubbleId;
+        wizardState.projektId = shuttleData.projektId || null;
         wizardState.currentStep = 'mining';
+        agentsOn(!wizardState.projektId);
+        paintVerdict(null);
 
         // Request wizard state from backend (may have persisted data)
         if (window.vibemind && window.vibemind.sendToPython) {
+            if (wizardState.projektId) {
+                // the space takes the project's shuttle or makes one; its id comes back in the answer
+                window.vibemind.sendToPython({
+                    type: 'wizard_init_from_project',
+                    projekt_id: wizardState.projektId,
+                    shuttle_id: wizardState.shuttleId,
+                });
+                return;
+            }
             window.vibemind.sendToPython({
                 type: 'wizard_init_from_bubble',
                 shuttle_id: shuttleData.id,
                 bubble_id: shuttleData.bubbleId,
             });
+        }
+    }
+
+    function agentsOn(on) {
+        AGENT_BUTTONS.forEach(function(id) {
+            var btn = document.getElementById(id);
+            if (!btn) return;
+            btn.disabled = !on;
+            btn.title = on ? '' : AGENTS_OFF;
+        });
+    }
+
+    /**
+     * The line above the project panel: the sense check of the promoted stand (kopfzeile of the space),
+     * green when passed, yellow with its reasons when not (it does not block), red note when the stand
+     * changed after promoting. `null` takes it away; a string is a calm sentence instead (an error).
+     */
+    function paintVerdict(verdict) {
+        var panel = document.getElementById('checkpoint-mining');
+        if (!panel) return;
+        var line = document.getElementById('wizard-sinnpruefung');
+        if (!verdict) { if (line) line.hidden = true; return; }
+        if (!line) {
+            line = document.createElement('div');
+            line.id = 'wizard-sinnpruefung';
+            panel.insertBefore(line, panel.firstChild);
+        }
+        line.hidden = false;
+        line.textContent = '';
+        if (typeof verdict === 'string') {
+            line.className = 'wizard-sinnpruefung nicht-bestanden';
+            line.textContent = verdict;
+            return;
+        }
+        line.className = 'wizard-sinnpruefung' + (verdict.bestanden ? '' : ' nicht-bestanden');
+        var head = document.createElement('div');
+        head.textContent = verdict.text || (verdict.bestanden ? 'Bestanden' : 'Nicht bestanden');
+        line.appendChild(head);
+        if (!verdict.bestanden && verdict.gruende_text) {
+            var why = document.createElement('div');
+            why.className = 'wizard-sinnpruefung-gruende';
+            why.textContent = verdict.gruende_text;
+            line.appendChild(why);
+        }
+        if (verdict.pruefsumme === 'falsch') {
+            var changed = document.createElement('div');
+            changed.className = 'wizard-sinnpruefung-falsch';
+            changed.textContent = 'Der Stand wurde nach dem Befördern verändert.';
+            line.appendChild(changed);
+        }
+    }
+
+    function fillProject(project) {
+        wizardState.project = project;
+        document.getElementById('wizard-project-name').value = project.name || '';
+        document.getElementById('wizard-project-desc').value = project.description || '';
+        document.getElementById('wizard-domain').value = project.domain || '';
+        document.getElementById('wizard-target-users').value = project.target_users || '';
+    }
+
+    /** The answer for a promoted project: take its shuttle, draw the verdict, then load the stand. */
+    function projectInitialized(msg) {
+        if (!wizardState.projektId || (msg.projekt_id && msg.projekt_id !== wizardState.projektId)) return;   // an older answer
+        if (!msg.success) {
+            paintVerdict(PROJECT_ERRORS[msg.error] || 'Das Projekt lässt sich gerade nicht öffnen.');
+            return;
+        }
+        wizardState.shuttleId = msg.shuttle_id || wizardState.shuttleId;
+        if (msg.project) fillProject(msg.project);
+        paintVerdict(msg.kopfzeile || null);
+        if (wizardState.shuttleId && window.vibemind && window.vibemind.sendToPython) {
+            window.vibemind.sendToPython({ type: 'wizard_get_state', shuttle_id: wizardState.shuttleId });
         }
     }
 
@@ -47,17 +144,14 @@
 
         if (msg.type === 'wizard_initialized') {
             console.log('[Wizard] Initialized:', msg);
-            if (msg.project) {
-                wizardState.project = msg.project;
-                document.getElementById('wizard-project-name').value = msg.project.name || '';
-                document.getElementById('wizard-project-desc').value = msg.project.description || '';
-                document.getElementById('wizard-domain').value = msg.project.domain || '';
-                document.getElementById('wizard-target-users').value = msg.project.target_users || '';
-            }
+            if (msg.quelle === 'projekt') projectInitialized(msg);
+            else if (msg.project) fillProject(msg.project);
         }
 
         if (msg.type === 'wizard_state') {
             console.log('[Wizard] State loaded:', msg);
+            if (wizardState.shuttleId && msg.shuttle_id && msg.shuttle_id !== wizardState.shuttleId) return;   // another shuttle
+            if (wizardState.projektId && msg.context && msg.context.sinnpruefung) paintVerdict(msg.context.sinnpruefung);
             Object.assign(wizardState, {
                 currentStep: msg.current_step || 'mining',
                 project: msg.project || {},
@@ -68,7 +162,12 @@
             });
             renderWizardRequirements();
             renderWizardStakeholders();
+            renderWhitePaper();
             navigateWizardStep(wizardState.currentStep);
+        }
+
+        if (msg.type === 'wizard_requirement_status') {
+            requirementStatusSaved(msg);
         }
 
         if (msg.type === 'wizard_agent_result') {
@@ -157,6 +256,77 @@
         };
     }
 
+    var STRUCK = 'gestrichen';
+
+    /** Requirements grouped by the group of their card (first appearance first); ungrouped last. */
+    function groupedRequirements(reqs) {
+        var order = [];
+        var groups = {};
+        reqs.forEach(function(req, i) {
+            var key = req.category || '';
+            if (!groups[key]) { groups[key] = []; order.push(key); }
+            groups[key].push({ req: req, index: i });
+        });
+        order.sort(function(a, b) { return (a === '') - (b === ''); });
+        return order.map(function(key) { return { name: key, items: groups[key] }; });
+    }
+
+    /** Strike (greyed out, kept) or restore one requirement; the space saves it at once. */
+    function setRequirementStatus(req, status) {
+        var before = req.status;
+        req.status = status;
+        req._before = before;
+        renderWizardRequirements();
+        if (wizardState.shuttleId && window.vibemind && window.vibemind.sendToPython) {
+            window.vibemind.sendToPython({
+                type: 'wizard_set_requirement_status',
+                shuttle_id: wizardState.shuttleId,
+                req_id: req.id,
+                status: status,
+            });
+        }
+    }
+
+    function requirementStatusSaved(msg) {
+        if (wizardState.shuttleId && msg.shuttle_id && msg.shuttle_id !== wizardState.shuttleId) return;
+        var req = wizardState.requirements.find(function(r) { return r.id === msg.req_id; });
+        if (!req) return;
+        if (!msg.success) {
+            // not saved: show the old state again, with a note on the card
+            req.status = req._before || 'pending';
+            req._note = 'Not saved, please try again.';
+        } else {
+            delete req._note;
+        }
+        delete req._before;
+        renderWizardRequirements();
+    }
+
+    /** The white paper of a promoted project, readable in full and collapsible in step "Project" (text only). */
+    function renderWhitePaper() {
+        var form = document.getElementById('wizard-form-mining');
+        if (!form) return;
+        var box = document.getElementById('wizard-white-paper');
+        var wp = wizardState.context && wizardState.context.white_paper;
+        if (!wp || !wp.text) { if (box) box.hidden = true; return; }
+        if (!box) {
+            box = document.createElement('details');
+            box.id = 'wizard-white-paper';
+            box.className = 'wizard-white-paper';
+            var actions = form.querySelector('.wizard-actions');
+            form.insertBefore(box, actions || null);
+        }
+        box.hidden = false;
+        box.textContent = '';
+        var summary = document.createElement('summary');
+        summary.textContent = 'White paper' + (wp.titel ? ': ' + wp.titel : '');
+        var body = document.createElement('div');
+        body.className = 'wizard-white-paper-text';
+        body.textContent = wp.text;
+        box.appendChild(summary);
+        box.appendChild(body);
+    }
+
     function renderWizardRequirements() {
         var grid = document.getElementById('wizard-requirements-grid');
         if (!grid) return;
@@ -169,9 +339,25 @@
             grid.appendChild(ph);
             return;
         }
-        reqs.forEach(function(req, i) {
+        var groups = groupedRequirements(reqs);
+        var showHeads = groups.length > 1 || groups[0].name !== '';
+        groups.forEach(function(group) {
+            if (showHeads) {
+                var head = document.createElement('div');
+                head.className = 'req-group-head';
+                head.textContent = group.name || 'Ungrouped';
+                grid.appendChild(head);
+            }
+            group.items.forEach(function(entry) { grid.appendChild(requirementCard(entry.req, entry.index)); });
+        });
+        var struck = reqs.filter(function(r) { return r.status === STRUCK; }).length;
+        document.getElementById('validation-count').textContent =
+            (reqs.length - struck) + ' requirements' + (struck ? ' · ' + struck + ' struck' : '');
+    }
+
+    function requirementCard(req, i) {
             var card = document.createElement('div');
-            card.className = 'req-card';
+            card.className = 'req-card' + (req.status === STRUCK ? ' req-struck' : '');
 
             var header = document.createElement('div');
             header.className = 'req-card-header';
@@ -183,6 +369,16 @@
             prioSpan.textContent = req.priority || 'medium';
             header.appendChild(idSpan);
             header.appendChild(prioSpan);
+
+            // strike greys the requirement out and keeps it; restore brings it back (D16)
+            var toggle = document.createElement('button');
+            toggle.className = 'action-btn small secondary req-strike';
+            toggle.textContent = req.status === STRUCK ? 'Restore' : 'Strike';
+            toggle.title = req.status === STRUCK ? 'Bring this requirement back' : 'Grey out; it stays and can be restored';
+            toggle.addEventListener('click', function() {
+                setRequirementStatus(req, req.status === STRUCK ? 'pending' : STRUCK);
+            });
+            header.appendChild(toggle);
 
             var text = document.createElement('div');
             text.className = 'req-text';
@@ -197,10 +393,13 @@
                 desc.textContent = req.description;
                 card.appendChild(desc);
             }
-
-            grid.appendChild(card);
-        });
-        document.getElementById('validation-count').textContent = reqs.length + ' requirements';
+            if (req._note) {
+                var note = document.createElement('div');
+                note.className = 'req-note';
+                note.textContent = req._note;
+                card.appendChild(note);
+            }
+            return card;
     }
 
     function renderWizardStakeholders() {
@@ -481,7 +680,12 @@
                     step: 'requirements',
                     data: {
                         stakeholders: wizardState.stakeholders,
-                        requirements: wizardState.requirements,
+                        // without the wizard's own notes (_before, _note)
+                        requirements: wizardState.requirements.map(function(r) {
+                            var clean = {};
+                            Object.keys(r).forEach(function(k) { if (k.charAt(0) !== '_') clean[k] = r[k]; });
+                            return clean;
+                        }),
                     },
                 });
             }

@@ -5,7 +5,42 @@ Extracted from electron_backend.py — handles all ClawPort dashboard
 tab messages: Schedule, Agents, Chat, Memory, Plugins.
 """
 
+import hmac
+import os
+
 from electron_backend import debug_log
+
+PROOF_ENV = "VIBEMIND_EINGABE_BELEG"
+
+
+def trusted_ui_context(message: dict):
+    """The context of a chat message, with eingabe "getippt" and bestaetigt_nativ only when the main process vouches for them.
+
+    The generic `to-python` channel of the app lets a page forward any message, so the mark in
+    the context proves nothing. The main process of the app adds `eingabe_beleg`, a random value
+    it gave this process in its environment at start (electron-app/chat-input.js). Without that
+    value the mark is dropped; the rest of the context goes on unchanged.
+    """
+    ui_context = message.get("context")
+    if not isinstance(ui_context, dict) or not ui_context:
+        return None
+    # the answer of the person from the native dialog of the main process (K9, fernsteuerung.js)
+    # counts like the mark: only with the proof
+    vouched = [k for k in ("eingabe", "bestaetigt_nativ") if k in ui_context]
+    if not vouched:
+        return ui_context
+    expected = os.environ.get(PROOF_ENV) or ""
+    given = message.get("eingabe_beleg")
+    if expected and isinstance(given, str) and hmac.compare_digest(given, expected):
+        return ui_context
+    context = {k: v for k, v in ui_context.items() if k not in vouched}
+    return context or None
+
+
+def ui_context_with_gaze(message: dict):
+    """trusted_ui_context plus where the person looked (ipc/satz_blick.py, only while EyeTerm runs)."""
+    from ipc.satz_blick import mit_blick
+    return mit_blick(trusted_ui_context(message))
 
 
 class ClawPortHandlers:
@@ -139,9 +174,17 @@ class ClawPortHandlers:
         If a VibeCoder session is active, routes follow-up messages to it.
         Otherwise routes through the normal intent orchestrator.
         """
+        # The app waits for the answer of this one sentence: the id travels back unchanged.
+        request_id = message.get("request_id")
+
+        def reply(answer: dict) -> None:
+            if isinstance(request_id, str) and request_id:
+                answer = {**answer, "request_id": request_id}
+            self.send_message(answer)
+
         text = message.get("text", "").strip()
         if not text:
-            self.send_message({
+            reply({
                 "type": "chat_response",
                 "success": False,
                 "message": "Empty input",
@@ -157,7 +200,7 @@ class ClawPortHandlers:
                 mgr = get_workflow_chat_manager()
                 loop = asyncio.get_event_loop()
                 result = await loop.run_in_executor(None, mgr.send_message, vibecoder_sid, text)
-                self.send_message({
+                reply({
                     "type": "chat_response",
                     "success": True,
                     "message": result.get("response", result.get("message", "OK")),
@@ -178,13 +221,23 @@ class ClawPortHandlers:
             from swarm.orchestrator import get_orchestrator
             orchestrator = get_orchestrator()
             if not orchestrator:
-                self.send_message({
+                reply({
                     "type": "chat_response",
                     "success": False,
                     "message": "Orchestrator not available",
                 })
                 return
-            result = await orchestrator.process_intent(text)
+            # What the app has on screen (open bubble, visible cards) travels with the sentence,
+            # unchanged, up to the request to the Brain.
+            # eingabe "getippt" stays only with the proof of the main process (trusted_ui_context).
+            ui_context = ui_context_with_gaze(message)
+            if isinstance(ui_context, dict) and ui_context:
+                from swarm.event_team.task_seeder import TaskContext
+                result = await orchestrator.process_intent(
+                    text, context=TaskContext(metadata={"ui_context": ui_context})
+                )
+            else:
+                result = await orchestrator.process_intent(text)
 
             response_msg = result.response_hint if result else "OK"
             event_type = result.event_type if result else None
@@ -197,18 +250,51 @@ class ClawPortHandlers:
                     self._active_vibecoder_session = vibecoder_sid
                     debug_log(f"VibeCoder session started from chat: {vibecoder_sid}")
 
-            self.send_message({
+            # The Brain's own sentence reaches the chat in every case. A tool that refused
+            # or failed is not a success: the app then takes back what it had noted in
+            # advance. A question back is neither; nothing was stored yet.
+            answer = {
                 "type": "chat_response",
-                "success": True,
+                "success": event_type != "brain.multihop.failed",
                 "message": response_msg,
                 "event_type": event_type,
-            })
+            }
+            # The plan of the Brain this sentence started: the status line ends by it.
+            job_id = getattr(result, "job_id", None) if result else None
+            if isinstance(event_type, str) and event_type.startswith("brain.multihop") and isinstance(job_id, str)                     and job_id and not job_id.startswith("brain-multihop"):
+                answer["plan_id"] = job_id
+            if event_type == "brain.multihop.question":
+                answer["question"] = True
+            # A hint of the Brain: shown calmly as information, never as a failure.
+            if event_type == "brain.multihop.hint":
+                answer["hinweis"] = True
+            # An order the Brain took; a model works on it, the result comes later at the card.
+            # The chat shows "arbeitet … (Auftrag angenommen)" for it, never a failure.
+            if isinstance(tool_result, dict) and tool_result.get("pending") is True:
+                answer["success"] = True
+                answer["pending"] = True
+                answer["status"] = "angenommen"
+                answer["targets"] = [str(t) for t in tool_result.get("targets") or [] if str(t).strip()]
+                # The orders the Brain took: the app ends its "arbeitet" line by them.
+                answer["orders"] = [str(o) for o in tool_result.get("orders") or [] if str(o).strip()]
+            # A proposal for a changed card: the chat shows it with "Vorschlag zeigen" / "verwerfen".
+            if isinstance(tool_result, dict) and isinstance(tool_result.get("vorschlag"), dict):
+                answer["success"] = True
+                answer["vorschlag"] = dict(tool_result["vorschlag"])
+            # Where the result lies (checked by the bridge): the app goes there and marks the card.
+            if isinstance(tool_result, dict) and isinstance(tool_result.get("ziel"), dict):
+                answer["ziel"] = dict(tool_result["ziel"])
+            # K8: the question "bauen?" of the coding way; the main process keeps it and signs the answer.
+            if isinstance(tool_result, dict) and isinstance(tool_result.get("coding_frage"), str):
+                answer["coding_frage"] = tool_result["coding_frage"]
+            reply(answer)
         except Exception as e:
+            # The raw error goes to the log; the chat gets a German sentence.
             debug_log(f"Chat input error: {e}")
-            self.send_message({
+            reply({
                 "type": "chat_response",
                 "success": False,
-                "message": str(e),
+                "message": "Das hat nicht geklappt. Bitte noch einmal versuchen.",
             })
 
     async def handle_get_conversation_history(self, message: dict):

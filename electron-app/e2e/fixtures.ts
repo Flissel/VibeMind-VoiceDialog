@@ -1,10 +1,21 @@
 import { test as base, _electron as electron, ElectronApplication, Page } from '@playwright/test';
 import path from 'path';
 
+const {
+    ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER,
+    stripAnsi,
+} = require('../startup-policy') as {
+    ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER: string;
+    stripAnsi: (output: string) => string;
+};
+
 type VibeMindFixtures = {
     electronApp: ElectronApplication;
     mainPage: Page;
+    mainProcessLogs: () => string;
 };
+
+const mainProcessLogReaders = new WeakMap<ElectronApplication, () => string>();
 
 export const test = base.extend<VibeMindFixtures>({
     electronApp: async ({}, use) => {
@@ -17,9 +28,12 @@ export const test = base.extend<VibeMindFixtures>({
             args: [path.join(__dirname, '..')],
             env: {
                 ...env,
+                LAURA_TOKEN: '',
+                LAURA_URL: 'http://127.0.0.1:0',
                 NODE_ENV: 'test',
                 FORCE_SYNC_MODE: 'true',
                 FAST_STARTUP: 'true',
+                VIBEMIND_E2E_ISOLATED_STARTUP: 'true',
                 USE_TASK_MEMORY: 'false',
                 USE_CONVERSATION_MEMORY: 'false',
                 USE_USER_PROFILES: 'false',
@@ -28,15 +42,35 @@ export const test = base.extend<VibeMindFixtures>({
                 MINIBOOK_ENABLED: 'false',
                 USE_ZEROCLAW: 'false',
                 N8N_ENABLED: 'false',
+                MIROFISH_ENABLED: 'false',
+                SKIP_BRAIN_SPAWN: 'true',
                 EYETERM_ENABLED: 'false',
             },
             timeout: 60_000,
         });
 
+        let output = '';
+        const append = (chunk: Buffer | string): void => {
+            output = `${output}${String(chunk)}`.slice(-64_000);
+        };
+        app.process().stdout?.on('data', append);
+        app.process().stderr?.on('data', append);
+        mainProcessLogReaders.set(app, () => output);
+
         // Wait for the first window to appear
         await app.firstWindow();
         await use(app);
         await app.close();
+        if (!stripAnsi(output).includes(ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER)) {
+            throw new Error('isolated pre-quit video cleanup marker was not emitted');
+        }
+        mainProcessLogReaders.delete(app);
+    },
+
+    mainProcessLogs: async ({ electronApp }, use) => {
+        const read = mainProcessLogReaders.get(electronApp);
+        if (!read) throw new Error('main process log reader was not installed');
+        await use(read);
     },
 
     mainPage: async ({ electronApp }, use) => {

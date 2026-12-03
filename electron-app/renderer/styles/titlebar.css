@@ -12,7 +12,87 @@
 
 .titlebar-drag {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
     padding-left: 12px;
+    white-space: nowrap;
+}
+
+/* Where a task of the Brain stands (task-navigate.js). A click goes to its space. */
+.task-status {
+    -webkit-app-region: no-drag;
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: 14px;
+    padding: 2px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(120, 180, 255, 0.45);
+    background: rgba(40, 70, 130, 0.35);
+    color: #e6eeff;
+    font: 500 12px system-ui, "Segoe UI", sans-serif;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* The way back after a jump a sentence asked for (jump-back.js). */
+.jump-back {
+    -webkit-app-region: no-drag;
+    flex: 0 0 auto;
+    margin-left: 10px;
+    padding: 2px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.55);
+    background: rgba(var(--space-accent-rgb), 0.18);
+    color: #e6eeff;
+    font: 500 12px system-ui, "Segoe UI", sans-serif;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.jump-back:hover {
+    background: rgba(var(--space-accent-rgb), 0.32);
+}
+
+.jump-back[hidden] {
+    display: none;
+}
+
+.task-status[hidden] {
+    display: none;
+}
+
+/* A button: it shows that a click goes somewhere (H4c). */
+.task-status:hover {
+    border-color: rgba(160, 205, 255, 0.85);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.task-status[data-state="done"] {
+    border-color: rgba(68, 255, 136, 0.55);
+    background: rgba(30, 110, 70, 0.35);
+}
+
+/* a question back or a hint of the Brain: calm, never red */
+.task-status[data-state="note"] {
+    border-color: rgba(150, 170, 230, 0.5);
+    background: rgba(50, 58, 95, 0.4);
+    color: #dfe5ff;
+}
+
+/* an accepted order without a reported end: plain, it no longer pretends to work */
+.task-status[data-state="stale"] {
+    border-color: rgba(180, 185, 210, 0.4);
+    background: rgba(60, 62, 80, 0.4);
+    color: #c9cce0;
+}
+
+.task-status[data-state="failed"] {
+    border-color: rgba(255, 110, 110, 0.6);
+    background: rgba(130, 40, 40, 0.4);
 }
 
 .titlebar-title {
@@ -56,4 +136,95 @@
 .titlebar-btn.close-btn:hover {
     background: rgba(255, 80, 80, 0.8);
     color: #fff;
+}
+
+/* The bell of open matters and the tour through them (glocke.js, tour.js). */
+.glocke {
+    -webkit-app-region: no-drag;
+    position: relative;
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    background: transparent;
+    color: #e6eeff;
+    font: 500 12px system-ui, "Segoe UI", sans-serif;
+    cursor: pointer;
+}
+
+.glocke:hover {
+    background: rgba(var(--space-accent-rgb), 0.25);
+}
+
+.glocke[data-leer] {
+    opacity: 0.45;
+}
+
+.glocke-zahl {
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: rgba(var(--space-accent-rgb), 0.55);
+}
+
+.glocke-zahl:empty {
+    display: none;
+}
+
+.glocke.neu {
+    animation: glocke-neu 1.5s ease-out;
+}
+
+@keyframes glocke-neu {
+    0% { background: rgba(var(--space-accent-rgb), 0.7); }
+    100% { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .glocke.neu {
+        animation: none;
+        background: rgba(var(--space-accent-rgb), 0.45);
+    }
+}
+
+.tour-leiste {
+    -webkit-app-region: no-drag;
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 10px;
+    padding: 2px 6px 2px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.55);
+    background: rgba(var(--space-accent-rgb), 0.18);
+    color: #e6eeff;
+    font: 500 12px system-ui, "Segoe UI", sans-serif;
+}
+
+.tour-leiste[hidden],
+.tour-knopf[hidden] {
+    display: none;
+}
+
+.tour-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tour-knopf {
+    flex: 0 0 auto;
+    padding: 1px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.55);
+    background: rgba(var(--space-accent-rgb), 0.18);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.tour-knopf:hover {
+    background: rgba(var(--space-accent-rgb), 0.32);
 }

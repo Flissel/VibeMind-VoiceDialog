@@ -17,6 +17,60 @@
     gap: 4px;
 }
 
+/* The strip scrolls sideways when it does not fit (tab-scroll.js): every space stays reachable. */
+.space-tabs-frame {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 12px;
+}
+
+.space-tabs-frame .space-nav-tabs {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+}
+
+.space-tabs-frame .space-nav-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+.space-tabs-frame .space-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.space-tabs-arrow {
+    display: none;
+    flex-shrink: 0;
+    width: 26px;
+    height: 30px;
+    border: 1px solid rgba(100, 150, 255, 0.25);
+    border-radius: 8px;
+    background: rgba(100, 150, 255, 0.08);
+    color: rgba(200, 220, 255, 0.9);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.space-tabs-frame.overflowing .space-tabs-arrow {
+    display: block;
+}
+
+.space-tabs-arrow:disabled {
+    opacity: 0.3;
+    cursor: default;
+}
+
+.space-tabs-arrow:hover:not(:disabled) {
+    background: rgba(100, 150, 255, 0.2);
+}
+
 .space-tab {
     display: flex;
     align-items: center;
@@ -31,6 +85,11 @@
     transition: all 0.2s ease;
 }
 
+/* A tab switched off (space-switches.js) stays in the page but is not shown. */
+.space-tab[hidden] {
+    display: none !important;
+}
+
 .space-tab:hover {
     background: rgba(var(--space-accent-rgb), 0.10);
     color: rgba(200, 220, 255, 0.9);
@@ -40,6 +99,42 @@
     background: rgba(var(--space-accent-rgb), 0.15);
     border-color: rgba(var(--space-accent-rgb), 0.35);
     color: rgba(150, 200, 255, 1);
+}
+
+/* A task of the Brain runs / ended in this space (task-navigate.js sets data-task). */
+.space-tab[data-task] {
+    position: relative;
+}
+
+.space-tab[data-task]::after {
+    content: '';
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #6aa9ff;
+    box-shadow: 0 0 6px rgba(106, 169, 255, 0.9);
+}
+
+.space-tab[data-task="running"]::after {
+    animation: task-pulse 1.1s ease-in-out infinite;
+}
+
+.space-tab[data-task="done"]::after {
+    background: #44ff88;
+    box-shadow: 0 0 6px rgba(68, 255, 136, 0.9);
+}
+
+.space-tab[data-task="failed"]::after {
+    background: #ff6e6e;
+    box-shadow: 0 0 6px rgba(255, 110, 110, 0.9);
+}
+
+@keyframes task-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.7); }
 }
 
 .space-icon {

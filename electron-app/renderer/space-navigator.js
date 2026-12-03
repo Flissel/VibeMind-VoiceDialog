@@ -16,40 +16,100 @@
 
     var agentNameDisplay = document.getElementById('current-agent-name');
 
-    // Helper to create tab click handler
-    function makeTabHandler(tabId, spaceId, notifyBackend) {
+    // Helper to create tab click handler. The backend hears of the switch once, from the scene on
+    // arrival (multiverse.js _arriveAtSpace); the tab told it a second and third time (Lauf 35).
+    function makeTabHandler(tabId, spaceId) {
         var tab = document.getElementById(tabId);
         if (tab) {
             tab.onclick = function() {
-                switchSpace(spaceId);
-                if (notifyBackend && window.vibemind && window.vibemind.navigateToSpace) {
-                    try {
-                        window.vibemind.navigateToSpace(spaceId);
-                    } catch(e) {
-                        console.error('[Space] Navigation failed:', e);
-                    }
-                }
+                switchSpace(spaceId, { quelle: 'tab' });
             };
         }
     }
 
     // Space tab click handlers
-    makeTabHandler('tab-ideas', 'ideas', true);
-    makeTabHandler('tab-projects', 'projects', true);
-    makeTabHandler('tab-desktop', 'desktop', true);
-    makeTabHandler('tab-swedesign', 'swedesign', true);
-    makeTabHandler('tab-roarboot', 'roarboot', true);
-    makeTabHandler('tab-clawport', 'clawport', false);
-    makeTabHandler('tab-agentfarm', 'agentfarm', false);
-    makeTabHandler('tab-thebrain', 'thebrain', false);
-    makeTabHandler('tab-flowzen', 'flowzen', false);
-    makeTabHandler('tab-mirofish', 'mirofish', false);
-    makeTabHandler('tab-video', 'video', false);
+    makeTabHandler('tab-ideas', 'ideas');
+    makeTabHandler('tab-projects', 'projects');
+    makeTabHandler('tab-desktop', 'desktop');
+    makeTabHandler('tab-swedesign', 'swedesign');
+    makeTabHandler('tab-roarboot', 'roarboot');
+    makeTabHandler('tab-clawport', 'clawport');
+    makeTabHandler('tab-agentfarm', 'agentfarm');
+    makeTabHandler('tab-thebrain', 'thebrain');
+    makeTabHandler('tab-flowzen', 'flowzen');
+    makeTabHandler('tab-mirofish', 'mirofish');
+    makeTabHandler('tab-video', 'video');
 
-    async function switchSpace(spaceId) {
-        if (spaceId === window.currentSpace) return;
+    // The space asked for while a camera move was running. The scene starts one move at a time;
+    // without this a click during a move was lost (measured 2026-11-23: of five switches 0.4 s
+    // apart every second one did not arrive). The last wish wins and is carried out on arrival.
+    var wanted = null;
+    var wantedOptions = null;
+
+    var wantedTimer = null;
+
+    // Looks every 100 ms whether the running move has ended (not every move ends with an arrival
+    // event: the zoom into the Desktop screen view does not). Gives up after 6 s.
+    function followWanted(triesLeft) {
+        clearTimeout(wantedTimer);
+        wantedTimer = setTimeout(function() {
+            var app = window.multiverseApp;
+            if (!wanted) return;
+            if (app && app.isNavigating && triesLeft > 0) { followWanted(triesLeft - 1); return; }
+            var next = wanted;
+            var nextOptions = wantedOptions;
+            wanted = null;
+            wantedOptions = null;
+            if (app && app.isNavigating) { syncSpace(app.currentSpace); return; } // still stuck: tabs back to the truth
+            switchSpace(next, nextOptions);
+        }, 100);
+    }
+
+    /**
+     * options (a jump a sentence of the person asked for, task-navigate.js / result-target.js):
+     *   quick – the short flight; back – offer the way back to the space it started in (jump-back.js).
+     */
+    async function switchSpace(spaceId, options) {
+        var app = window.multiverseApp;
+        if (app && app.isNavigating) {
+            wanted = spaceId;
+            wantedOptions = options || null;
+            syncSpace(spaceId);   // the tab answers at once; the scene follows after the running move
+            followWanted(60);
+            return;
+        }
+        // The scene knows where the user is; window.currentSpace can lag behind it.
+        if (spaceId === (app ? app.currentSpace : window.currentSpace)) {
+            syncSpace(spaceId);
+            return;
+        }
 
         console.log('[Space] Switching to:', spaceId);
+
+        // Navigate via MultiverseApp (visual navigation with camera animation)
+        if (app) {
+            var from = app.currentSpace;
+            // Nothing started (unknown space): the tabs must not claim the new space.
+            if (app.navigateToSpace(spaceId, { quick: Boolean(options && options.quick), quelle: options && options.quelle }) === false) return;
+            if (window.VibeJumpBack) window.VibeJumpBack.jumped(options && options.back ? from : '', spaceId);
+        }
+        syncSpace(spaceId);
+
+        // The scene tells the backend on arrival; only without a scene does this have to.
+        if (app) return;
+        try {
+            await window.vibemind.navigateToSpace(spaceId);
+        } catch(e) {
+            console.error('[Space] Navigation failed:', e);
+        }
+    }
+
+    /**
+     * Tabs, indicator, agent badge and panels for the space on screen. Called when a move to a
+     * space starts and again when it arrives (multiverse.js _arriveAtSpace), so they are right
+     * whatever started the move.
+     */
+    function syncSpace(spaceId) {
         window.currentSpace = spaceId;
 
         // Update UI tabs
@@ -61,18 +121,6 @@
         document.querySelectorAll('.nav-space-btn').forEach(function(btn) {
             btn.classList.toggle('active', btn.dataset.space === spaceId);
         });
-
-        // Navigate via MultiverseApp (visual navigation with camera animation)
-        if (window.multiverseApp) {
-            window.multiverseApp.navigateToSpace(spaceId);
-        }
-
-        // Also notify backend
-        try {
-            await window.vibemind.navigateToSpace(spaceId);
-        } catch(e) {
-            console.error('[Space] Navigation failed:', e);
-        }
 
         // Update Space Indicator (top right)
         var spaceIndicator = document.getElementById('space-indicator');
@@ -93,7 +141,9 @@
             'video':      { icon: '\uD83C\uDFAC', name: 'Video Studio' },
         };
 
-        var info = spaceInfo[spaceId];
+        var mvSpaceInfo = window.multiverseApp ? window.multiverseApp.getSpaceInfo(spaceId) : null;
+        // The external spaces (Sales, Marketing, ...) are not in the list above; the scene knows them.
+        var info = spaceInfo[spaceId] || (mvSpaceInfo ? { icon: mvSpaceInfo.icon, name: mvSpaceInfo.name } : null);
         if (info) {
             if (spaceIcon) spaceIcon.textContent = info.icon;
             if (spaceName) spaceName.textContent = info.name;
@@ -102,9 +152,8 @@
         if (spaceIndicator) spaceIndicator.classList.remove('hidden');
 
         // Update agent display based on space
-        var mvSpaceInfo = window.multiverseApp ? window.multiverseApp.getSpaceInfo(spaceId) : null;
         if (mvSpaceInfo && mvSpaceInfo.agent) {
-            updateAgentDisplay(mvSpaceInfo.agent.slug);
+            updateAgentDisplay(mvSpaceInfo.agent.slug, mvSpaceInfo.agent.name);
         }
 
         // Hide/show appropriate info panels
@@ -115,29 +164,15 @@
         } else if (spaceId === 'ideas') {
             if (projectInfo) projectInfo.classList.add('hidden');
         }
-
-        // Show/hide Flowzen diary BrowserView
-        if (spaceId === 'flowzen') {
-            if (window.vibemind && window.vibemind.showFlowzen) {
-                window.vibemind.showFlowzen();
-            }
-        } else {
-            if (window.vibemind && window.vibemind.hideFlowzen) {
-                window.vibemind.hideFlowzen();
-            }
-        }
-
-        // Also hide old DOM panel if it exists
-        var fzPanel = document.getElementById('flowzen-panel');
-        if (fzPanel) {
-            fzPanel.classList.add('hidden');
-        }
+        // The pages of the spaces (Flowzen diary included) are shown and hidden by multiverse.js
+        // on arrival and on leaving; doing it here as well would hide the page just shown.
     }
 
-    function updateAgentDisplay(agentName) {
+    /** slug: the agent's key (also its colour class); shownName: what the user reads, e.g. "Aufträge". */
+    function updateAgentDisplay(agentName, shownName) {
         window.currentAgent = agentName;
         if (agentNameDisplay) {
-            agentNameDisplay.textContent = agentName.charAt(0).toUpperCase() + agentName.slice(1);
+            agentNameDisplay.textContent = displayName(agentName, shownName);
         }
         // Update indicator color based on agent
         var indicator = document.querySelector('.agent-indicator');
@@ -146,9 +181,17 @@
         }
     }
 
+    /** The name the indicator shows: the space's own name when given, else the key with a capital. */
+    function displayName(slug, shownName) {
+        if (typeof shownName === 'string' && shownName.trim()) return shownName.trim();
+        return slug.charAt(0).toUpperCase() + slug.slice(1);
+    }
+
     // Public API
     window.spaceNavigator = {
         switchSpace: switchSpace,
-        updateAgentDisplay: updateAgentDisplay
+        syncSpace: syncSpace,
+        updateAgentDisplay: updateAgentDisplay,
+        displayName: displayName
     };
 })();

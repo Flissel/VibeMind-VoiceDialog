@@ -19,6 +19,10 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
+class RegistryConsistencyError(RuntimeError):
+    """ASSERT-10: binding layer emits space names the registry doesn't know."""
+
+
 @dataclass
 class RoutingRecipe:
     """Structured routing decision for an intent."""
@@ -50,6 +54,10 @@ class SpaceAgentRegistry:
         self._legacy = legacy_map or {}
         self._defaults = self._data.get("defaults", {}) if self._data else {}
         self._spaces = self._data.get("spaces", {}) if self._data else {}
+        try:
+            self._version = int(self._data.get("version", 0) or 0)
+        except (TypeError, ValueError):
+            self._version = 0
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "SpaceAgentRegistry":
@@ -63,7 +71,10 @@ class SpaceAgentRegistry:
         if version != 1:
             logger.warning(f"[Registry] Unknown version {version}, expected 1")
         n_spaces = len(data.get("spaces", {}))
-        logger.info(f"[Registry] Loaded {n_spaces} spaces from {p}")
+        logger.info(
+            f"[Registry] Loaded {n_spaces} spaces from {p} "
+            f"(registry_version={version})"
+        )
         return cls(data=data)
 
     @classmethod
@@ -80,6 +91,19 @@ class SpaceAgentRegistry:
     @property
     def mode(self) -> str:
         return os.getenv("VIBEMIND_ROUTING_REGISTRY", "shadow").lower()
+
+    @property
+    def version(self) -> int:
+        """Registry content version from the YAML `version:` stamp (0 = empty
+        or unversioned). REG-1 (Phase 0): learned-routing trajectories are
+        stamped with this so distilled (state, agent_id) pairs from an older
+        registry generation can be quarantined."""
+        return self._version
+
+    @property
+    def registry_version(self) -> int:
+        """Alias of `version` — the name trajectory rows use (CASCADE §2.3)."""
+        return self._version
 
     def lookup(self, space: str, event_type: str) -> RoutingRecipe | None:
         """Return a RoutingRecipe for (space, event_type), or None if unknown."""
@@ -128,6 +152,52 @@ class SpaceAgentRegistry:
 
     def legacy_agent(self, space: str) -> str:
         return self._legacy.get(space, "vibemind")
+
+    def assert_consistent(
+        self,
+        binding_spaces: set[str],
+        *,
+        strict: bool | None = None,
+    ) -> list[str]:
+        """ASSERT-10 (Phase 0): boot-time consistency gate — every space the
+        binding layer can emit must be a canonical registry key, otherwise
+        dispatch dies silently (`space_to_agent -> None`, the FIX-3 bug
+        class). Returns the offender list.
+
+        strict=None reads env VIBEMIND_REGISTRY_STRICT (default off =
+        warn-only for the first rollout; set to 1 to fail-fast at boot).
+        Empty registry => no-op (registry-less boot stays possible).
+
+        Note: the plan also wants Brain's SPACE_NAMES compared; Brain is a
+        separate service not importable from the voice venv — callers that
+        HAVE the brain space set can pass it as part of binding_spaces."""
+        canonical = self.canonical_spaces()
+        if not canonical:
+            return []
+        offenders = sorted(s for s in binding_spaces if s not in canonical)
+        if offenders:
+            msg = (
+                f"non-canonical binding spaces {offenders} "
+                f"(registry_version={self.version}, canonical={sorted(canonical)})"
+            )
+            if strict is None:
+                strict = os.getenv(
+                    "VIBEMIND_REGISTRY_STRICT", "0"
+                ).lower() in ("1", "true")
+            if strict:
+                raise RegistryConsistencyError(msg)
+            logger.warning(f"[Registry] ASSERT-10: {msg}")
+        return offenders
+
+    def canonical_spaces(self) -> set[str]:
+        """REG-2 (Phase 0): the ONE authority for space names = the YAML
+        `spaces:` keys. Every other map (bindings, legacy dict, logger
+        colors) must validate against this set — canonical forms only
+        (`roarboot` not `rowboat`, `agentfarm` not `autogen`)."""
+        return set(self._spaces.keys())
+
+    def space_exists(self, space: str) -> bool:
+        return space in self._spaces
 
     def all_spaces(self) -> dict[str, dict[str, Any]]:
         return dict(self._spaces)

@@ -5,38 +5,59 @@
  * Shows the React-based dashboard when user navigates to Project Space.
  */
 
-const { BrowserView } = require('electron');
+const { loadOverlay, resolveElectronParts } = require('./overlay-status');
 const path = require('path');
 
 const _DM_C = '\x1b[97m', _RST = '\x1b[0m'; // White Bold (Dashboard)
 function _dmLog(...a) { process.stdout.write(`${_DM_C}[DashboardManager] ${a.join(' ')}${_RST}\n`); }
 
-// 2026-05-21: the legacy file:// fallback targets a git submodule
-// (python/spaces/coding/Coding_engine) that is uninstantiated in most
-// checkouts — Chromium blocks with "Not allowed to load local resource".
-// Default to the running Swarm-Stack frontend on :5173 instead; the
-// file path is the ultimate fallback for offline-with-built-submodule.
-const STACK_FRONTEND_URL = 'http://localhost:5173';
+// Quelle: DASHBOARD_DEV_URL (muss die Coding-Engine-App "DaveLovable" sein) oder der
+// gebaute Stand im Coding_engine-Submodul. Ohne beides: Statuskarte. Die fruehere
+// Vorgabe :5173 entfaellt - dort laeuft inzwischen der Rowboat-Vite-Server.
+
+/** CODING_UI_URL when it is a valid http(s) address, else '' (the tab stays as before). */
+function codingUiUrl(env = process.env) {
+  const text = typeof env.CODING_UI_URL === 'string' ? env.CODING_UI_URL.trim() : '';
+  if (!text) return '';
+  try {
+    const url = new URL(text);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/** True only when DASHBOARD_DEVTOOLS is "1" or "true" (default off). */
+function dashboardDevTools(env = process.env) {
+  const text = typeof env.DASHBOARD_DEVTOOLS === 'string' ? env.DASHBOARD_DEVTOOLS.trim().toLowerCase() : '';
+  return text === '1' || text === 'true';
+}
+
+/** What the status card of the Project Space tells the person to do. */
+const CODING_HINT = 'Die Seite kommt künftig vom Dienst der Coding-Sitzung. Läuft er, seine Adresse als '
+  + 'CODING_UI_URL in die .env eintragen und die App neu starten.';
 
 class DashboardManager {
-  constructor(mainWindow) {
+  constructor(mainWindow, dependencies = {}) {
+    const { BrowserView } = resolveElectronParts(dependencies, ['BrowserView']);
+    this.BrowserView = BrowserView;
+    this._env = dependencies.env || process.env;
+    this._overlayDeps = dependencies.overlayDeps || {};
+    this.overlayReady = null;
     this.mainWindow = mainWindow;
     this.dashboardView = null;
     this.isVisible = false;
 
-    // Dashboard source — precedence:
-    //   1. DASHBOARD_DEV_URL env (explicit override from launcher / .env)
-    //   2. Swarm-Stack coding-frontend on :5173 (the production path
-    //      since the stack migration: vibemind_coding-frontend in
-    //      infra/swarm/vibemind-stack.yml)
-    //   3. file:// fallback into the uninstanced submodule (legacy)
-    this.dashboardUrl = process.env.DASHBOARD_DEV_URL || STACK_FRONTEND_URL;
-    this.dashboardPath = path.join(__dirname, '..', 'python', 'spaces',
+    // Dashboard source: DASHBOARD_DEV_URL (explizit) sonst gebauter Stand im Submodul;
+    // ohne beides zeigt createView() die Statuskarte.
+    this.dashboardUrl = this._env.DASHBOARD_DEV_URL || '';
+    // The page of the Coding service (its own service, not running all the time yet). When
+    // CODING_UI_URL holds a valid http(s) address, the tab shows that page first; without it
+    // everything stays as before (like SALES_UI_URL for the Sales space).
+    this.codingUrl = codingUiUrl(this._env);
+    this.dashboardPath = dependencies.dashboardPath || path.join(__dirname, '..', 'python', 'spaces',
       'coding', 'Coding_engine', 'web-app', 'front', 'dist', 'index.html');
 
-    // We're "dev" (= load by URL) whenever any URL is configured —
-    // which is now the default. file:// only happens if the URL can't
-    // be reached, see createView() below.
     this.isDev = !!this.dashboardUrl;
 
     // Titlebar (32px) + Space Nav Bar (42px) to offset the view
@@ -53,6 +74,25 @@ class DashboardManager {
   }
 
   /**
+   * Prueft das Ziel und laedt es bzw. die Statuskarte. Wird beim Erzeugen der Ansicht,
+   * bei reload() und bei show() nach einer Statuskarte erneut aufgerufen.
+   */
+  _startOverlay() {
+    this.overlayResult = null;
+    const targets = [];
+    if (this.codingUrl) targets.push({ kind: 'url', url: this.codingUrl });
+    if (this.dashboardUrl) targets.push({ kind: 'url', url: this.dashboardUrl, expectTitle: /DaveLovable/i });
+    targets.push({ kind: 'file', path: this.dashboardPath });
+    _dmLog('Pruefe und lade:', targets.map((t) => t.url || t.path).join(' | '));
+    this.overlayReady = loadOverlay(this.dashboardView.webContents, { space: 'Dashboard (Coding Engine)', targets, hint: CODING_HINT }, { ...this._overlayDeps, onResult: (r) => { this.overlayResult = r; } });
+    return this.overlayReady;
+  }
+
+  _recheckOverlay() {
+    if (this.overlayResult && !this.overlayResult.ok && this.dashboardView) this._startOverlay();
+  }
+
+  /**
    * Create the BrowserView for the dashboard
    */
   createView() {
@@ -60,7 +100,7 @@ class DashboardManager {
       return this.dashboardView;
     }
 
-    this.dashboardView = new BrowserView({
+    this.dashboardView = new this.BrowserView({
       webPreferences: {
         preload: path.join(__dirname, 'dashboard-preload.js'),
         contextIsolation: true,
@@ -69,26 +109,10 @@ class DashboardManager {
       },
     });
 
-    // Load the dashboard — URL first, file:// only if URL fails.
-    if (this.isDev) {
-      _dmLog('Loading from URL:', this.dashboardUrl);
-      this.dashboardView.webContents.loadURL(this.dashboardUrl).catch((err) => {
-        _dmLog('URL load failed (' + err.message + '), trying file:// fallback:',
-               this.dashboardPath);
-        this.dashboardView.webContents.loadFile(this.dashboardPath).catch((err2) => {
-          _dmLog('file:// fallback also failed:', err2.message);
-          _dmLog('Hint: start the Swarm-Stack (scripts/vibemind-start.ps1) so '
-                 + this.dashboardUrl + ' becomes reachable, OR init the '
-                 + 'python/spaces/coding/Coding_engine submodule + build its web-app.');
-        });
-      });
-    } else {
-      _dmLog('Loading from file:', this.dashboardPath);
-      this.dashboardView.webContents.loadFile(this.dashboardPath);
-    }
+    this._startOverlay();
 
-    // Open DevTools always while debugging the embed
-    this.dashboardView.webContents.openDevTools({ mode: 'detach' });
+    // DevTools of the embed only when asked for (DASHBOARD_DEVTOOLS=1); before, they opened every time
+    if (dashboardDevTools(this._env)) this.dashboardView.webContents.openDevTools({ mode: 'detach' });
 
     // Log load failures explicitly
     this.dashboardView.webContents.on('did-fail-load', (_e, code, desc, url) => {
@@ -113,6 +137,8 @@ class DashboardManager {
     // Create view if not exists
     if (!this.dashboardView) {
       this.createView();
+    } else {
+      this._recheckOverlay();
     }
 
     // Add view to window
@@ -181,7 +207,7 @@ class DashboardManager {
    */
   reload() {
     if (this.dashboardView) {
-      this.dashboardView.webContents.reload();
+      this._startOverlay();
     }
   }
 
@@ -208,3 +234,6 @@ class DashboardManager {
 }
 
 module.exports = DashboardManager;
+module.exports.codingUiUrl = codingUiUrl;
+module.exports.CODING_HINT = CODING_HINT;
+module.exports.dashboardDevTools = dashboardDevTools;

@@ -67,20 +67,9 @@ class ConversationRouter:
             logger.debug("[ConversationRouter] Disabled via USE_RAG_CLASSIFIER=false")
             return
 
-        api_key = os.getenv("SUPERMEMORY_API_KEY")
-        if not api_key:
-            logger.warning("[ConversationRouter] USE_RAG_CLASSIFIER=true but SUPERMEMORY_API_KEY not set")
-            return
-
-        try:
-            from supermemory import AsyncSupermemory
-            self._client = AsyncSupermemory(api_key=api_key)
-            self._available = True
-            logger.info(f"[ConversationRouter] Initialized for user:{user_id}, session:{session_id}")
-        except ImportError:
-            logger.warning("[ConversationRouter] USE_RAG_CLASSIFIER=true but supermemory package not installed")
-        except Exception as e:
-            logger.warning(f"[ConversationRouter] Initialization failed: {e}")
+        from .supermemory_client import create_async_memory_client
+        self._client = create_async_memory_client("[ConversationRouter]", [self.container_tag])
+        self._available = self._client is not None
 
     @property
     def is_available(self) -> bool:

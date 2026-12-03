@@ -10,8 +10,8 @@ Usage (stdio):
     python vibemind_db_mcp.py
 
 Environment:
-    SUPABASE_URL     (default: http://localhost:54321)
-    SUPABASE_ANON_KEY (default: local dev key)
+    SUPABASE_URL      (required, no default)
+    SUPABASE_ANON_KEY (required, no default)
 """
 import json
 import os
@@ -20,20 +20,33 @@ import urllib.request
 import urllib.error
 from typing import Any
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "http://localhost:54321")
-SUPABASE_KEY = os.environ.get("SUPABASE_ANON_KEY",
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
-)
+# No fallback address or key in the code (public repo): both must come from the environment.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+
+
+def _require_config() -> None:
+    missing = [n for n, v in (("SUPABASE_URL", SUPABASE_URL), ("SUPABASE_ANON_KEY", SUPABASE_KEY)) if not v]
+    if missing:
+        raise RuntimeError("Datenbank nicht eingerichtet: " + " und ".join(missing) + " fehlen in der Umgebung")
 
 
 def _api(method: str, path: str, body: Any = None, params: str = "") -> dict:
     """Call the Supabase REST API (PostgREST)."""
+    _require_config()
     url = f"{SUPABASE_URL}/rest/v1/{path}"
     if params:
         url += f"?{params}"
     headers = {
         "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
+    # KEIN Authorization-Bearer. SUPABASE_KEY ist hier der ANON-Schluessel,
+    # also ein API-Schluessel fuers Gateway und kein Nutzer-Token - er bringt
+    # als Bearer keine zusaetzlichen Rechte, kostet aber die Anfrage:
+    # die PostgREST der VM prueft gegen ein asymmetrisches EC-JWKS (GoTrue
+    # 2.188, 3 Nutzer / 27 aktive Sitzungen), unser HS256-Schluessel ist dort
+    # als Bearer nicht verifizierbar. Gemessen 2026-09-22: mit beiden Headern
+    # HTTP 401 PGRST301 "None of the keys was able to decode the JWT", mit
+    # apikey allein HTTP 200. Lokal funktionieren beide Varianten.
         "Content-Type": "application/json",
         "Prefer": "return=representation",
     }

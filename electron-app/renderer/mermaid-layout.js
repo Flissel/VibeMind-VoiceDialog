@@ -90,6 +90,32 @@
         return ` ${icon} ${tag}`;
     }
 
+    /** x or y of a card as stored (x/y, else position.x/y), or null; the same rule as card-view.js rowOf. */
+    function _coord(n, axis) {
+        const raw = n[axis] ?? (n.position && typeof n.position === 'object' ? n.position[axis] : undefined);
+        const value = Number(raw);
+        return raw != null && Number.isFinite(value) ? value : null;
+    }
+
+    /**
+     * The groups of "nach Thema gruppieren": a heading card (metadata.gruppen_kopf) and the cards of
+     * its column (same x, below it), as in the grid (card-view.js grouped). [{ head, members }] of ids.
+     */
+    function _groups(nodes) {
+        const isHead = (n) => !!(n.metadata && typeof n.metadata === 'object' && n.metadata.gruppen_kopf === true);
+        const heads = nodes.filter((n) => isHead(n) && _coord(n, 'x') !== null);
+        return heads.map((head) => {
+            const x = _coord(head, 'x');
+            const top = _coord(head, 'y');
+            const members = nodes.filter((n) => !isHead(n) && _coord(n, 'x') === x
+                && (top === null || _coord(n, 'y') === null || _coord(n, 'y') > top))
+                .sort((a, b) => (_coord(a, 'y') ?? 0) - (_coord(b, 'y') ?? 0));
+            return { head: String(head.id), members: members.map((n) => String(n.id)) };
+        });
+    }
+
+    const LOOSE_SID = 'OHNE_GRUPPE';   // no card has it: card ids become n_…
+
     function _buildGraph(nodes, edges) {
         // Phase 11.U.I rev4 — TD (top-down) instead of LR.
         // With LR + many disjoint clusters, Mermaid stacks them in vertical
@@ -104,8 +130,18 @@
             '    classDef formattedNode fill:#1e293b,stroke:#10b981,stroke-width:3px,color:#fff,font-size:14px,radius:8px',
             '    classDef formattedRoot fill:#312e81,stroke:#10b981,stroke-width:3px,color:#fff,font-size:16px,radius:10px',
             '    classDef hubNode fill:transparent,stroke:transparent,color:transparent',
+            // the heading of a group: stands over its column. No card frame, larger, underlined: in the
+            // top row next to cards it looked like one of them (Lauf 11).
+            '    classDef groupHead fill:transparent,stroke:transparent,color:#fde68a,font-size:19px,font-weight:bold,text-decoration:underline',
         ];
         const nodeIdSet = new Set(nodes.map(n => String(n.id)));
+
+        // Grouped by theme: each heading holds its cards below it by invisible links (~~~). Without
+        // them every card without a connection stood in one row; the positions in the data were
+        // ignored (Lauf 9). A member counts as linked, so it is no root on the top row.
+        const groups = _groups(nodes);
+        const headIds = new Set(groups.map((g) => g.head));
+        const groupLinks = [];
 
         // Build incoming + outgoing adjacency. Roots = no incoming edges.
         const incoming = new Map();
@@ -118,6 +154,25 @@
             if (!outgoing.has(src)) outgoing.set(src, []);
             outgoing.get(src).push(tgt);
         }
+
+        for (const group of groups) {
+            let above = group.head;
+            for (const member of group.members) {
+                // a chain head ~~~ card 1 ~~~ card 2: the cards stand under each other in their column
+                groupLinks.push([above, member]);
+                incoming.set(member, (incoming.get(member) || 0) + 1);
+                if (!outgoing.has(group.head)) outgoing.set(group.head, []);
+                outgoing.get(group.head).push(member);   // the column moves together when dragged
+                above = member;
+            }
+        }
+
+        // Cards in no group (no column, nothing points to them): their own last column "Ohne Gruppe"
+        // with a heading. In the top row beside the headings they looked like headings (Lauf 11).
+        const loose = groups.length ? nodes.filter((n) => !headIds.has(String(n.id)) && !incoming.get(String(n.id)))
+            .sort((a, b) => ((_coord(a, 'y') ?? 0) - (_coord(b, 'y') ?? 0)) || ((_coord(a, 'x') ?? 0) - (_coord(b, 'x') ?? 0)))
+            .map((n) => String(n.id)) : [];
+        for (const id of loose) incoming.set(id, (incoming.get(id) || 0) + 1);
 
         // Cluster: each root + its direct children (one level only).
         // Maps sanitized-id → cluster_index (so SVG-traversal can find membership).
@@ -141,6 +196,12 @@
                 }
             }
         }
+        if (loose.length) {   // the column "Ohne Gruppe" drags as one, as the other columns
+            const members = new Set([LOOSE_SID, ...loose.map(_sanitizeId)]);
+            const idx = clusters.length;
+            clusters.push({ root: LOOSE_SID, members });
+            for (const m of members) if (!nodeToCluster.has(m)) nodeToCluster.set(m, idx);
+        }
         // Any node that didn't get assigned (deep grandchildren or isolated)
         // becomes its own single-node cluster so it's still dragable.
         for (const n of nodes) {
@@ -155,7 +216,17 @@
         // Collect roots for hub-wiring below + sidToNodeData for click-handler
         const rootSids = [];
         const sidToNodeData = new Map();   // sanitized-id → original node dict
-        for (const n of nodes) {
+        // Declared in the order of the columns: the layout keeps the order in which the nodes come.
+        // "Ohne Gruppe" and its cards last; declared where the data had them, an old card without
+        // a group came before the headings and its column stood first (Lauf 13).
+        const looseSet = new Set(loose);
+        const ordered = nodes.filter((n) => !looseSet.has(String(n.id)))
+            .concat(loose.map((id) => nodes.find((n) => String(n.id) === id)));
+        for (const n of ordered) {
+            if (loose.length && String(n.id) === loose[0]) {
+                lines.push(`    ${LOOSE_SID}["Ohne Gruppe"]`);
+                lines.push(`    class ${LOOSE_SID} groupHead`);
+            }
             const sid = _sanitizeId(n.id);
             sidToNodeData.set(sid, n);
             const rawTitle = (n.content && (n.content.title || n.content.text)) || n.title || String(n.id);
@@ -166,7 +237,10 @@
             const cj = n.content_json;
             const isFormatted = !!(cj && cj.type && cj.type !== 'note');
             const isRoot = !incoming.get(String(n.id));
-            if (isRoot) {
+            if (headIds.has(String(n.id))) {
+                lines.push(`    class ${sid} groupHead`);
+                rootSids.push(sid);
+            } else if (isRoot) {
                 lines.push(`    class ${sid} ${isFormatted ? 'formattedRoot' : 'rootNode'}`);
                 rootSids.push(sid);
             } else {
@@ -185,6 +259,13 @@
             lines.push(`    ${fid} --> ${tid}`);
             edgeList.push({ from: fid, to: tid });
             edgeCount++;
+        }
+
+        for (const [from, to] of groupLinks) lines.push(`    ${_sanitizeId(from)} ~~~ ${_sanitizeId(to)}`);
+        if (loose.length) {
+            rootSids.push(LOOSE_SID);   // the last column
+            let above = LOOSE_SID;
+            for (const id of loose) { lines.push(`    ${above} ~~~ ${_sanitizeId(id)}`); above = _sanitizeId(id); }
         }
 
         // Invisible hub forces all roots onto one rank. We use SOLID --> edges
@@ -749,6 +830,7 @@
     }
 
     window.renderMermaidIntoContainer = renderMermaidIntoContainer;
+    window.VibeMermaidGraph = { build: _buildGraph };   // the graph text, for tests
     window.computeMermaidLayout = computeMermaidLayout;
     console.log('[mermaid-layout] v11.U.I rev2 — direct-SVG mode registered');
 })();

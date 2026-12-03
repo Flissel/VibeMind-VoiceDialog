@@ -6,12 +6,35 @@ bubble CRUD, canvas node CRUD, shuttle queries, and bubble enter/exit.
 """
 
 import logging
+import threading
 from typing import Dict, List, Optional
 
 import electron_backend
 from electron_backend import debug_log
 
 logger = logging.getLogger(__name__)
+
+# Seconds between reconnect probes while the database is unreachable (the last value repeats).
+RECONNECT_DELAYS = [5, 10, 20, 30]
+
+# PostgREST/gateway answers that mean "the database behind it does not answer".
+_UNREACHABLE_MARKERS = ("PGRST000", "PGRST001", "upstream", "Connection refused", "timed out")
+
+
+def is_connection_error(err: Exception) -> bool:
+    """True when the database (or the gateway in front of it) is not reachable at all.
+
+    urllib raises URLError / OSError / TimeoutError for a host that is down; PostgREST answers
+    PGRST000/PGRST001 when it cannot reach Postgres, and the gateway mentions its upstream.
+    """
+    import urllib.error
+
+    if isinstance(err, (urllib.error.URLError, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(err, OSError):
+        return True
+    text = str(err)
+    return any(m in text for m in _UNREACHABLE_MARKERS)
 
 
 class CanvasManager:
@@ -20,14 +43,78 @@ class CanvasManager:
     def __init__(self, backend):
         self.backend = backend
         self.send_message = backend.send_message
+        # One load from the database at a time (start thread "bubble-loader" and the
+        # renderer's get_bubbles ran over each other: every bubble met its own copy).
+        self._load_lock = threading.Lock()
+        self._positions_written = set()   # bubbles whose new position was written once
+        # Database reachability: None = not tried yet, False = unreachable (a retry thread runs), True = answered.
+        self.db_erreichbar: Optional[bool] = None
+        self._last_load_ok = True
+        self._retry_thread: Optional[threading.Thread] = None
+        self._retry_stop = threading.Event()
+        self.retry_delays = RECONNECT_DELAYS
+
+    # ========================================================================
+    # DATABASE REACHABILITY
+    # ========================================================================
+
+    def _db_unreachable(self, err: Exception) -> None:
+        """Remember the outage, tell the renderer once, and start the retry thread."""
+        was = self.db_erreichbar
+        self.db_erreichbar = False
+        if was is not False:
+            logger.warning(f"Database unreachable, retrying in the background: {err}")
+            self.send_message({"type": "database_status", "reachable": False})
+        if self._retry_thread is None or not self._retry_thread.is_alive():
+            self._retry_stop.clear()
+            self._retry_thread = threading.Thread(target=self._retry_loop, name="db-reconnect", daemon=True)
+            self._retry_thread.start()
+
+    def _db_reachable(self) -> None:
+        was = self.db_erreichbar
+        self.db_erreichbar = True
+        if was is False:
+            logger.info("Database reachable again")
+            self.send_message({"type": "database_status", "reachable": True})
+
+    def _retry_loop(self) -> None:
+        """Probe until the database answers, then let the renderer reload its list."""
+        attempt = 0
+        while not self._retry_stop.is_set():
+            delay = self.retry_delays[min(attempt, len(self.retry_delays) - 1)]
+            attempt += 1
+            if self._retry_stop.wait(delay):
+                return
+            repo = self.backend.ideas_repo
+            if repo is None:
+                continue
+            try:
+                repo.list_top_level(limit=1, order_by="created_at DESC")
+            except Exception as e:
+                if is_connection_error(e):
+                    continue
+                logger.warning(f"Database answers again, but with an error: {e}")
+            self._db_reachable()
+            # The renderer re-requests the list (get_bubbles), which reloads from the database.
+            self.send_message({"type": "force_resync_bubbles"})
+            return
+
+    def stop_reconnect(self) -> None:
+        self._retry_stop.set()
 
     # ========================================================================
     # COLLISION / POSITION
     # ========================================================================
 
-    def _check_collision(self, new_pos: Dict[str, float], min_distance: float = 1.2) -> bool:
-        """Check if a position collides with existing bubbles."""
+    def _check_collision(self, new_pos: Dict[str, float], min_distance: float = 1.2,
+                         exclude_db_id: Optional[str] = None) -> bool:
+        """Check if a position collides with existing bubbles.
+
+        ``exclude_db_id``: the bubble the position is for. It never collides with itself.
+        """
         for bubble in self.backend.bubbles.values():
+            if exclude_db_id is not None and getattr(bubble, "db_id", None) == exclude_db_id:
+                continue
             dx = new_pos["x"] - bubble.position["x"]
             dy = new_pos["y"] - bubble.position["y"]
             dz = new_pos["z"] - bubble.position["z"]
@@ -39,7 +126,8 @@ class CanvasManager:
                 return True
         return False
 
-    def _find_free_position(self, angle: float, base_radius: float, max_attempts: int = 20) -> Dict[str, float]:
+    def _find_free_position(self, angle: float, base_radius: float, max_attempts: int = 20,
+                            exclude_db_id: Optional[str] = None) -> Dict[str, float]:
         """Find a collision-free position using spiral pattern with collision avoidance."""
         import math
         import random
@@ -56,7 +144,7 @@ class CanvasManager:
 
             new_pos = {"x": x, "y": y, "z": z}
 
-            if not self._check_collision(new_pos):
+            if not self._check_collision(new_pos, exclude_db_id=exclude_db_id):
                 return new_pos
 
         # If no free position found, use a fallback with larger spacing
@@ -72,7 +160,43 @@ class CanvasManager:
     # BUBBLE LOADING / CRUD
     # ========================================================================
 
-    def _load_bubbles_from_db(self):
+    def _load_bubbles_from_db(self, clear: bool = False):
+        """Load bubbles from the database, one load at a time.
+
+        A call while another load runs waits for it and keeps its result instead of
+        loading again. ``clear`` empties the in-memory state first (get_all_bubbles).
+        """
+        if not self._load_lock.acquire(blocking=False):
+            with self._load_lock:
+                return self._last_load_ok   # the other load has just put the bubbles in place
+        try:
+            kept = None
+            if clear:
+                # Kept so a failed load does not leave the app with nothing (database unreachable).
+                kept = (dict(self.backend.bubbles), dict(self.backend.bubble_id_map), self.backend.next_bubble_id)
+                self._clear_bubbles()
+            ok = self._load_bubbles_locked() is not False
+            if not ok and kept is not None and not self.backend.bubbles:
+                self.backend.bubbles.update(kept[0])
+                self.backend.bubble_id_map.update(kept[1])
+                self.backend.next_bubble_id = kept[2]
+            self._last_load_ok = ok
+            return ok
+        finally:
+            self._load_lock.release()
+
+    def _clear_bubbles(self):
+        """Empty the in-memory bubbles so deletions in the database are honoured."""
+        self.backend.bubbles.clear()
+        self.backend.bubble_id_map.clear()
+        try:
+            electron_backend._bubble_id_map.clear()
+        except Exception:
+            pass
+        # Reset numbering so freshly-loaded bubbles get small IDs.
+        self.backend.next_bubble_id = 1
+
+    def _load_bubbles_locked(self):
         """Load bubbles from IdeasRepository into in-memory state.
 
         On Electron startup PostgREST's schema cache is frequently still
@@ -114,22 +238,28 @@ class CanvasManager:
                 # PGRST002 = schema cache warm-up. Other errors are
                 # not worth retrying (network down, auth missing, ...).
                 if "PGRST002" not in err_str and "schema cache" not in err_str:
+                    if is_connection_error(e):
+                        # Database down: no empty list, a notice and a reconnect in the background.
+                        self._db_unreachable(e)
+                        return False
                     logger.warning(
                         f"Failed to load bubbles from database "
                         f"(non-retryable): {e}"
                     )
-                    return
+                    return False
                 # Last attempt: emit a warning and bail out
                 if attempt == len(retry_delays) - 1:
                     logger.warning(
                         f"Failed to load bubbles after "
                         f"{len(retry_delays)} attempts: {e}"
                     )
-                    return
+                    self._db_unreachable(e)
+                    return False
 
         if ideas is None:
             # All attempts exhausted; the loop already logged a warning.
-            return
+            return False
+        self._db_reachable()
 
         try:
             import math
@@ -139,52 +269,36 @@ class CanvasManager:
                       0xff9966, 0x66ffcc, 0x9966ff, 0xff6666, 0x66ff66]
 
             for i, idea in enumerate(ideas):
+                # Already in memory (a reload without clearing): no second copy of it.
+                if idea.id in self.backend.bubble_id_map:
+                    continue
+
                 # Check for stored position in metadata (persists across restarts)
                 stored_pos = None
                 if idea.metadata and isinstance(idea.metadata, dict):
                     stored_pos = idea.metadata.get("position")
 
                 if stored_pos and all(k in stored_pos for k in ["x", "y", "z"]):
-                    # Use stored position but check if it still works
+                    # A stored position is the bubble's place: loading never moves it and
+                    # never writes it back (that made every bubble jump at some starts).
                     x, y, z = stored_pos["x"], stored_pos["y"], stored_pos["z"]
-                    test_pos = {"x": x, "y": y, "z": z}
+                else:
+                    # No position yet: a free one, written once for this bubble.
+                    base_angle = i * 0.8
+                    base_radius = 1.5 + (i * 0.3)
+                    new_pos = self._find_free_position(base_angle, base_radius, exclude_db_id=idea.id)
+                    x, y, z = new_pos["x"], new_pos["y"], new_pos["z"]
 
-                    if not self._check_collision(test_pos):
-                        debug_log(f"Using stored position for '{idea.title}': ({x}, {y}, {z})")
-                    else:
-                        # Stored position collides, find a new one
-                        debug_log(f"Stored position collides for '{idea.title}', finding new position")
-                        base_angle = i * 0.8
-                        base_radius = 1.5 + (i * 0.3)
-                        new_pos = self._find_free_position(base_angle, base_radius)
-                        x, y, z = new_pos["x"], new_pos["y"], new_pos["z"]
-
-                        # Update stored position
-                        new_metadata = idea.metadata.copy() if idea.metadata else {}
+                    if idea.id not in self._positions_written:
+                        self._positions_written.add(idea.id)
+                        new_metadata = idea.metadata.copy() if isinstance(idea.metadata, dict) else {}
                         new_metadata["position"] = {"x": x, "y": y, "z": z}
                         try:
                             idea.metadata = new_metadata
                             self.backend.ideas_repo.update(idea)
-                            debug_log(f"Updated position for '{idea.title}': ({x}, {y}, {z})")
+                            debug_log(f"Saved position for bubble {idea.id}")
                         except Exception as e:
-                            debug_log(f"Failed to update position for '{idea.title}': {e}")
-                else:
-                    # Generate new position with collision avoidance
-                    base_angle = i * 0.8
-                    base_radius = 1.5 + (i * 0.3)
-                    new_pos = self._find_free_position(base_angle, base_radius)
-                    x, y, z = new_pos["x"], new_pos["y"], new_pos["z"]
-
-                    # Save generated position to metadata for persistence
-                    new_metadata = idea.metadata.copy() if idea.metadata else {}
-                    new_metadata["position"] = {"x": x, "y": y, "z": z}
-                    try:
-                        # Update the idea object's metadata and save
-                        idea.metadata = new_metadata
-                        self.backend.ideas_repo.update(idea)
-                        debug_log(f"Saved position for '{idea.title}': ({x}, {y}, {z})")
-                    except Exception as e:
-                        debug_log(f"Failed to save position for '{idea.title}': {e}")
+                            debug_log(f"Failed to save position for bubble {idea.id}: {type(e).__name__}")
 
                 bubble = Bubble(
                     id=self.backend.next_bubble_id,
@@ -283,18 +397,9 @@ class CanvasManager:
         """
         if force_reload and self.backend.ideas_repo:
             try:
-                # Clear in-memory cache before re-loading so deletions in
-                # the DB are honoured (the loader appends, never removes).
-                self.backend.bubbles.clear()
-                self.backend.bubble_id_map.clear()
-                # Also reset the module-level map mirroring this state.
-                try:
-                    electron_backend._bubble_id_map.clear()
-                except Exception:
-                    pass
-                # Reset numbering so freshly-loaded bubbles get small IDs.
-                self.backend.next_bubble_id = 1
-                self._load_bubbles_from_db()
+                # Clear in-memory cache before re-loading so deletions in the DB are
+                # honoured. While another load runs this waits for it and uses its result.
+                self._load_bubbles_from_db(clear=True)
             except Exception as e:
                 debug_log(f"get_all_bubbles force_reload failed: {e}")
 
@@ -569,8 +674,9 @@ class CanvasManager:
         edges = []
         try:
             import os as _os_e, requests as _r_e
-            supa_url = _os_e.environ.get("SUPABASE_URL", "http://localhost:54321").rstrip("/")
-            supa_key = _os_e.environ.get("SUPABASE_ANON_KEY", "anon").strip() or "anon"
+            # Address and key only from the environment (no fallback in code); missing: refused here.
+            from data.supabase_database import _config as _supa_config
+            supa_url, supa_key = _supa_config()
             headers = {"apikey": supa_key}
             if supa_key.count(".") == 2:
                 headers["Authorization"] = f"Bearer {supa_key}"
@@ -655,15 +761,18 @@ class CanvasManager:
                 # the layout this turn.
                 import os as _os
                 import requests as _requests
-                supa_url = _os.environ.get(
-                    "SUPABASE_URL", "http://localhost:54321"
-                ).rstrip("/")
-                supa_key = _os.environ.get("SUPABASE_ANON_KEY", "anon").strip() or "anon"
+                # Address and key only from the environment (no fallback in code).
+                from data.supabase_database import SupabaseConfigError, _config as _supa_config
+                try:
+                    supa_url, supa_key = _supa_config()
+                except SupabaseConfigError as e:
+                    logger.warning(f"canvas positions not saved: {e}")
+                    supa_url, supa_key = "", ""
                 headers = {"apikey": supa_key, "Content-Type": "application/json"}
                 if supa_key and supa_key.count(".") == 2:
                     headers["Authorization"] = f"Bearer {supa_key}"
                 patched = 0
-                for db_id, (nx, ny) in new_positions.items():
+                for db_id, (nx, ny) in (new_positions.items() if supa_url else ()):
                     try:
                         r = _requests.patch(
                             f"{supa_url}/rest/v1/canvas_nodes?id=eq.{db_id}",
@@ -693,6 +802,8 @@ class CanvasManager:
         self.send_message({
             "type": "entered_bubble",
             "bubble_id": bubble_id,
+            # the database id as well: the renderer cannot resolve the local number alone
+            "db_bubble_id": db_bubble_id,
             "bubble_title": self.backend.bubbles[bubble_id].title,
             "content": self.backend.bubbles[bubble_id].content,
             "edges": edges

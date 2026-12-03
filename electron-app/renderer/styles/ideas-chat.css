@@ -1,0 +1,363 @@
+/* Ideas space: chat next to the canvas of the open bubble (ideas-chat.js). */
+
+#space-view.with-chat #space-canvas {
+    width: calc(100% - 300px);
+}
+
+#ideas-chat {
+    position: absolute;
+    top: 44px;              /* below #space-header */
+    right: 0;
+    bottom: 0;
+    width: 300px;
+    display: flex;
+    flex-direction: column;
+    background: rgba(14, 16, 28, 0.97);
+    border-left: 1px solid rgba(var(--space-accent-rgb), 0.25);
+    z-index: 150;
+    font: 13px system-ui, "Segoe UI", sans-serif;
+    color: #e6eeff;
+}
+
+.ideas-chat-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-weight: 600;
+}
+
+.ideas-chat-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ideas-chat-state {
+    flex-shrink: 0;
+    font-weight: 400;
+    font-size: 12px;
+    color: #9cc4ff;
+}
+
+.ideas-chat-log {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+}
+
+.ideas-chat-msg {
+    max-width: 90%;
+    padding: 7px 11px;
+    border-radius: 10px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ideas-chat-user {
+    align-self: flex-end;
+    white-space: pre-wrap;   /* the lines of a sentence as written */
+    background: rgba(var(--space-accent-rgb), 0.2);
+    border: 1px solid rgba(var(--space-accent-rgb), 0.35);
+}
+
+.ideas-chat-agent {
+    align-self: flex-start;
+    background: rgba(40, 44, 66, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ideas-chat-error {
+    align-self: flex-start;
+    background: rgba(255, 90, 110, 0.1);
+    border: 1px solid rgba(255, 90, 110, 0.35);
+    color: #ff8a98;
+}
+
+/* the Brain did not understand or asks back: a calm question, not an error */
+.ideas-chat-rueckfrage {
+    align-self: flex-start;
+    background: rgba(40, 44, 66, 0.9);
+    border: 1px dashed rgba(var(--space-accent-rgb), 0.45);
+}
+
+.ideas-chat-rueckfrage::before { content: '? '; }
+
+/* a hint of the Brain ("keine Spalten"): information, not an error */
+.ideas-chat-hinweis {
+    align-self: flex-start;
+    background: rgba(40, 44, 66, 0.9);
+    border: 1px solid rgba(150, 170, 230, 0.35);
+}
+.ideas-chat-hinweis::before { content: 'ℹ '; }
+
+.ideas-chat-row {
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ideas-chat-input {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    overflow-y: auto;
+    line-height: 1.4;
+    max-height: 120px;
+    padding: 8px 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.3);
+    background: rgba(8, 10, 18, 0.9);
+    color: #f0f4ff;
+    font: inherit;
+    outline: none;
+}
+
+.ideas-chat-input:focus {
+    border-color: rgba(var(--space-accent-rgb), 0.7);
+}
+
+/* the "?" of start-examples.js: its sentences only when asked for */
+.ideas-chat-help { align-self: center; flex: none; }
+.ideas-chat-start:not(.gc-start-shown) { display: none; }
+.ideas-chat-start { padding: 6px 12px; }
+
+.ideas-chat-send {
+    width: 34px;
+    border-radius: 50%;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.4);
+    background: rgba(var(--space-accent-rgb), 0.2);
+    color: #e6eeff;
+    cursor: pointer;
+}
+
+#ideas-chat[data-busy] .ideas-chat-send {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+/* Cards that are not stored yet, or still worked on: a stack above the canvas. */
+#ideas-pending {
+    position: absolute;
+    top: 56px;
+    left: 16px;
+    z-index: 140;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 260px;
+    pointer-events: none;
+}
+
+.ideas-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px dashed rgba(var(--space-accent-rgb), 0.6);
+    background: rgba(24, 28, 46, 0.92);
+    color: #e6eeff;
+    font: 13px system-ui, "Segoe UI", sans-serif;
+}
+
+.ideas-card[data-card-state="pending"] {
+    opacity: 0.55;
+}
+
+.ideas-card[data-card-state="working"] {
+    border-style: solid;
+}
+
+.ideas-card-mark {
+    font-size: 11px;
+    color: #9cc4ff;
+}
+
+.ideas-card[data-card-state="working"] .ideas-card-mark {
+    animation: task-pulse 1.1s ease-in-out infinite;
+}
+
+.ideas-empty-hint {
+    position: absolute;
+    top: 50%;
+    left: calc((100% - 300px) / 2);
+    transform: translate(-50%, -50%);
+    z-index: 130;
+    color: rgba(200, 215, 240, 0.6);
+    font: 14px system-ui, "Segoe UI", sans-serif;
+    pointer-events: none;
+}
+
+.ideas-empty-hint[hidden] {
+    display: none;
+}
+
+/* One place to type while a bubble is open. */
+body.ideas-chat-open #game-console {
+    display: none;
+}
+
+body.ideas-chat-open .zoom-controls {
+    right: 320px;
+}
+
+/* Reasons given for ratings of the open bubble. */
+.ideas-reasons {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    max-height: 40%;
+    overflow-y: auto;
+}
+
+.ideas-reasons[hidden] {
+    display: none;
+}
+
+.ideas-reasons-head {
+    padding: 8px 14px;
+    cursor: pointer;
+    color: #9cc4ff;
+    font-size: 12px;
+    user-select: none;
+}
+
+.ideas-reasons-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 14px 10px;
+}
+
+.ideas-reason {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(30, 34, 54, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    line-height: 1.4;
+}
+
+.ideas-reason-score {
+    float: right;
+    margin-left: 8px;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: rgba(var(--space-accent-rgb), 0.25);
+    font-size: 12px;
+}
+
+.ideas-reason-cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.ideas-reason-card {
+    padding: 1px 8px;
+    border-radius: 10px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.4);
+    background: transparent;
+    color: #cfe0ff;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ideas-reason-gone {
+    font-size: 12px;
+    color: rgba(200, 215, 240, 0.5);
+    font-style: italic;
+}
+
+/* The chat folded to a strip: the cards get the width. */
+.ideas-chat-fold {
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.4);
+    background: rgba(var(--space-accent-rgb), 0.12);
+    color: #e6eeff;
+    font: 16px/1 system-ui, "Segoe UI", sans-serif;
+    cursor: pointer;
+}
+
+.ideas-chat-fold:hover {
+    background: rgba(var(--space-accent-rgb), 0.3);
+}
+
+#space-view.with-chat.chat-folded #space-canvas {
+    width: calc(100% - 44px);
+}
+
+#space-view.chat-folded #ideas-chat {
+    width: 44px;
+}
+
+#space-view.chat-folded #ideas-chat > :not(.ideas-chat-head),
+#space-view.chat-folded .ideas-chat-head > :not(.ideas-chat-fold) {
+    display: none;
+}
+
+#space-view.chat-folded .ideas-chat-head {
+    justify-content: center;
+    padding: 10px 0;
+    border-bottom: 0;
+}
+
+#space-view.chat-folded .ideas-empty-hint {
+    left: calc((100% - 44px) / 2);
+}
+
+body.ideas-chat-open #space-view.chat-folded ~ .zoom-controls,
+body.ideas-chat-open:has(#space-view.chat-folded) .zoom-controls {
+    right: 64px;
+}
+
+/* a proposal for a changed card: the sentence and two answers the person clicks or types */
+.ideas-chat-vorschlag {
+    align-self: flex-start;
+    background: rgba(40, 44, 66, 0.9);
+    border: 1px solid rgba(var(--space-accent-rgb), 0.45);
+}
+
+.ideas-chat-answers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.ideas-chat-answer {
+    padding: 3px 10px;
+    border-radius: 12px;
+    border: 1px solid rgba(var(--space-accent-rgb), 0.55);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ideas-chat-answer:hover:not(:disabled) {
+    background: rgba(var(--space-accent-rgb), 0.2);
+}
+
+.ideas-chat-answer:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* Before "Vorschlag übernehmen" replaces a card: what goes, said once. */
+.ideas-chat-warn {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #f5c46b;
+}

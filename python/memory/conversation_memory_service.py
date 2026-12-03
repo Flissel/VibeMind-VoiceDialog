@@ -35,18 +35,9 @@ class ConversationMemoryService:
             logger.debug("[ConversationMemory] Disabled via USE_CONVERSATION_MEMORY=false")
             return
 
-        api_key = os.getenv("SUPERMEMORY_API_KEY")
-        if not api_key:
-            logger.warning("[ConversationMemory] USE_CONVERSATION_MEMORY=true but SUPERMEMORY_API_KEY not set")
-            return
-
-        try:
-            from supermemory import AsyncSupermemory
-            self._client = AsyncSupermemory(api_key=api_key)
-            self._available = True
-            logger.info("[ConversationMemory] Initialized with Supermemory SDK")
-        except ImportError:
-            logger.warning("[ConversationMemory] USE_CONVERSATION_MEMORY=true but supermemory package not installed")
+        from .supermemory_client import create_async_memory_client
+        self._client = create_async_memory_client("[ConversationMemory]", [self.CONTAINER_TAG])
+        self._available = self._client is not None
 
     @property
     def is_available(self) -> bool:

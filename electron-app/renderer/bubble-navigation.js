@@ -23,14 +23,31 @@
     // Shared state (accessible from message handler in index.html)
     window.spaceCanvas = null;
     window.isEnteringBubble = false;
+    // The mark "the user is entering a bubble" clears itself when the entry never ends
+    // (navigation-guard.js); otherwise every later answer of the backend would be held back.
+    if (window.VibeNavigationGuard) {
+        window.VibeNavigationGuard.guardFlag(window, 'isEnteringBubble', { onStuck: function(info) {
+            console.warn('[Enter] Eintritt in die Bubble hing und wurde freigegeben:', JSON.stringify(info));
+            if (window.vibemind && window.vibemind.writeLog) window.vibemind.writeLog('warn', '[Enter] bubble entry stuck, released', info);
+            var overlay = document.getElementById('transition-overlay');
+            if (overlay) overlay.classList.remove('active');
+            window.dispatchEvent(new CustomEvent('vibemind:navigation-stuck', { detail: info }));
+        } });
+    }
     window.pendingBubbleContent = null;
 
     if (enterBtn) {
         enterBtn.onclick = function() {
-            // Use tooltip bubble ID (hovered) first, then fall back to selected
-            var tooltipId = window.multiverseApp ? window.multiverseApp.getTooltipBubbleId() : null;
-            var selectedId = window.multiverseApp ? window.multiverseApp.getSelectedBubbleId() : null;
-            var bubbleId = tooltipId || selectedId;
+            // The selected (clicked) bubble first; only with nothing selected the one in the tooltip,
+            // which the button names (enter-target.js). Was the other way round: the bubble under the
+            // mouse was opened instead of the selected one.
+            var app = window.multiverseApp;
+            var tooltipId = app ? app.getTooltipBubbleId() : null;
+            var selectedId = app ? app.getSelectedBubbleId() : null;
+            var state = { selectedIndex: app ? app.selectedBubbleIndex : -1, selectedId: selectedId, tooltipId: tooltipId };
+            var bubbleId = window.VibeEnterTarget
+                ? window.VibeEnterTarget.target(state)
+                : (state.selectedIndex >= 0 && selectedId != null ? selectedId : tooltipId);
             console.log('[Enter Button] Clicked, tooltipId:', tooltipId, 'selectedId:', selectedId, 'using:', bubbleId);
             if (bubbleId !== null && bubbleId !== undefined) {
                 console.log('[Enter Button] Entering bubble:', bubbleId);
@@ -43,7 +60,7 @@
     }
 
     if (backBtn) {
-        backBtn.onclick = function() { exitSpace(); };
+        backBtn.onclick = function() { exitSpace(false, 'zurueck-knopf'); };
     }
 
     function enterSpace(bubbleId) {
@@ -102,6 +119,8 @@
                     if (!window.spaceCanvas) {
                         window.spaceCanvas = new UniverseCanvas('space-canvas');
                     }
+                    // The canvas loads (and polls) exactly this bubble from now on.
+                    window.spaceCanvas.setBubble(bubbleId);
 
                     // Load pending content if Python sent it during animation
                     if (window.pendingBubbleContent) {
@@ -130,6 +149,7 @@
                 if (!window.spaceCanvas) {
                     window.spaceCanvas = new UniverseCanvas('space-canvas');
                 }
+                window.spaceCanvas.setBubble(bubbleId);
 
                 // Load pending content if available
                 if (window.pendingBubbleContent) {
@@ -148,10 +168,14 @@
         }
     }
 
-    function exitSpace(fromPython) {
+    /** quelle: what asked for it (zurueck-knopf, bereichswechsel, ziel, ...); only a name, no content (H4c). */
+    function exitSpace(fromPython, quelle) {
         fromPython = fromPython || false;
         try {
-            console.log('[Exit] Starting exit from bubble (fromPython=' + fromPython + ')');
+            var durch = typeof quelle === 'string' && /^[a-z-]{1,24}$/.test(quelle) ? quelle : (fromPython ? 'python' : 'unbekannt');
+            console.log('[Exit] Starting exit from bubble (fromPython=' + fromPython + ') durch ' + durch);
+            // a scene click right after this opens no space (space-pick.js)
+            if (window.multiverseApp) window.multiverseApp.bubbleLeftAt = Date.now();
             console.trace('[Exit] Call stack:');
 
             // Phase 11.U.L — hide eval toggle & panel when leaving bubble
@@ -167,8 +191,9 @@
             var overlay = document.getElementById('transition-overlay');
             if (overlay) overlay.classList.add('active');
 
-            // Clear canvas
+            // Clear canvas; nothing is loaded for the bubble left behind
             if (window.spaceCanvas) {
+                window.spaceCanvas.leaveBubble();
                 window.spaceCanvas.clear();
             }
 

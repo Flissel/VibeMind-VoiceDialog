@@ -9,7 +9,11 @@
  * Feature flag: USE_SUPABASE_REALTIME=true (default: false)
  */
 
-const { getSupabaseClient } = require('./supabase-client');
+// Loaded on first use: the mapping below is also read by tests and tools that
+// have no need for the Supabase SDK.
+function getSupabaseClient() {
+  return require('./supabase-client').getSupabaseClient();
+}
 
 const REALTIME_COLOR = '\x1b[36m'; // Cyan
 const RST = '\x1b[0m';
@@ -28,7 +32,8 @@ const SUBSCRIPTIONS = [
   { table: 'ideas', event: 'INSERT', messageType: 'node_added',
     transform: (row) => ({ node: { id: row.id, title: row.title, description: row.description, type: 'idea', score: row.score, status: row.status, parent_id: row.parent_id } }) },
   { table: 'ideas', event: 'UPDATE', messageType: 'node_updated',
-    transform: (row) => ({ node: { id: row.id, title: row.title, description: row.description, score: row.score, status: row.status } }) },
+    // metadata: the reasons given for ratings live in the bubble row (renderer/ideas-chat.js)
+    transform: (row) => ({ node: { id: row.id, title: row.title, description: row.description, score: row.score, status: row.status, metadata: row.metadata || null } }) },
   { table: 'ideas', event: 'DELETE', messageType: 'node_removed',
     transform: (old) => ({ node_id: old.id }) },
 
@@ -47,6 +52,7 @@ const SUBSCRIPTIONS = [
       id: row.id, type: row.node_type || 'note',
       position: { x: row.x || 100, y: row.y || 100 },
       content: { title: row.title || '', text: row.content || '' },
+      metadata: row.metadata || null,
     } }) },
   { table: 'canvas_nodes', event: 'UPDATE', messageType: 'node_updated',
     // Renderer expects msg.updates (not msg.node) — see handlers/canvas-handlers.js:90
@@ -61,6 +67,7 @@ const SUBSCRIPTIONS = [
         content_json: row.content_json || null,
         format_schema: row.format_schema || null,
         format_type: (row.content_json && row.content_json.type) || null,
+        metadata: row.metadata || null,
       },
     }) },
   // Phase 11.U.I rev8 — DELETE subscription was missing; UI never refreshed
@@ -110,9 +117,49 @@ const SUBSCRIPTIONS = [
     transform: (row) => ({ task_id: row.id, status: row.status, result: row.result }) },
 ];
 
-/** Set of IDs we've already seen (dedup with Python backend) */
+/**
+ * The IPC message for one row change. `table` tells the renderer where the row
+ * came from: `ideas` and `canvas_nodes` both map to node_added / node_removed,
+ * but only an ideas row is a bubble of the overview.
+ */
+function buildRealtimeMessage(sub, row) {
+  const data = sub.transform ? sub.transform(row) : row;
+  return { ...data, type: sub.messageType, source: 'supabase', table: sub.table };
+}
+
+/**
+ * The row a change is about. On DELETE Realtime sends an empty object as `new`
+ * and the old row (just its key) as `old`; reading `new` first lost the id, so
+ * a removed bubble never left the screen.
+ */
+function rowForEvent(payload) {
+  if (!payload) return {};
+  const row = payload.eventType === 'DELETE' ? payload.old : (payload.new || payload.old);
+  return row || {};
+}
+
+/** Ids of rows whose INSERT was already forwarded. */
 const _seenIds = new Set();
 const MAX_SEEN = 1000;
+
+/**
+ * True when the same INSERT arrives a second time. Only inserts are filtered:
+ * every UPDATE and DELETE of a known row is a new fact and must go through
+ * (the old filter dropped each later change of a row it had seen once).
+ * A DELETE forgets the id, because undoing a delete re-inserts the same row.
+ */
+function isRepeatedInsert(seen, eventType, rowId) {
+  if (!rowId) return false;
+  if (eventType === 'DELETE') { seen.delete(rowId); return false; }
+  if (eventType !== 'INSERT') return false;
+  if (seen.has(rowId)) return true;
+  seen.add(rowId);
+  if (seen.size > MAX_SEEN) {
+    const oldest = [...seen].slice(0, 200);
+    for (const id of oldest) seen.delete(id);
+  }
+  return false;
+}
 
 /**
  * Initialize Realtime subscriptions.
@@ -142,23 +189,11 @@ function initRealtimeSubscriptions(mainWindow) {
         'postgres_changes',
         { event: sub.event, schema: 'public', table: sub.table },
         (payload) => {
-          const row = payload.new || payload.old || {};
-          const rowId = row.id || '';
-
-          // Dedup: skip if Python backend already sent this via IPC
-          if (rowId && _seenIds.has(rowId)) return;
-          if (rowId) {
-            _seenIds.add(rowId);
-            if (_seenIds.size > MAX_SEEN) {
-              // Trim oldest entries
-              const arr = [..._seenIds];
-              for (let i = 0; i < 200; i++) _seenIds.delete(arr[i]);
-            }
-          }
+          const row = rowForEvent(payload);
+          if (isRepeatedInsert(_seenIds, payload.eventType, row.id || '')) return;
 
           // Transform and send to renderer
-          const data = sub.transform ? sub.transform(row) : row;
-          const message = { type: sub.messageType, source: 'supabase', ...data };
+          const message = buildRealtimeMessage(sub, row);
 
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('python-message', message);
@@ -202,4 +237,11 @@ function destroyRealtimeSubscriptions(channels) {
   console.log(`${REALTIME_COLOR}[Supabase-RT]${RST} All subscriptions removed`);
 }
 
-module.exports = { initRealtimeSubscriptions, destroyRealtimeSubscriptions };
+module.exports = {
+  initRealtimeSubscriptions,
+  destroyRealtimeSubscriptions,
+  buildRealtimeMessage,
+  rowForEvent,
+  isRepeatedInsert,
+  SUBSCRIPTIONS,
+};

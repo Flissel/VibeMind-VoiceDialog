@@ -137,8 +137,8 @@ _TAG_COLORS = {
     "[Automation_ui]": SpaceColors.DESKTOP,    # Bright Magenta — Desktop space
     "[eyeTerm]":       SpaceColors.DESKTOP,    # Bright Magenta — Desktop space
     "[Coding Engine]": SpaceColors.CODING,     # Bright Yellow
-    "[GraphBuilder]":  SpaceColors.ROWBOAT,    # Blue
-    "[Rowboat]":       SpaceColors.ROWBOAT,    # Blue
+    "[GraphBuilder]":  SpaceColors.ROARBOOT,   # Blue (ABSORB-8: ROWBOAT -> ROARBOOT)
+    "[Rowboat]":       SpaceColors.ROARBOOT,   # Blue
     "[Brain-Server]":  SpaceColors.BRAIN,      # Dark Green
     "[BrainManager]":  SpaceColors.BRAIN,      # Dark Green
     "[Minibook]":      SpaceColors.MINIBOOK,   # White Bold
@@ -711,32 +711,9 @@ class ElectronBackend:
                 debug_log(f"Automation_ui: auto-start error: {e}")
         threading.Thread(target=_autostart_automation_ui, daemon=True, name="automation-ui-autostart").start()
 
-        # eyeTerm gaze/cursor controller (optional — needs camera + mediapipe)
+        # eyeTerm (Blickpunkt): kein Autostart. Die Kamera oeffnet nur ueber den Knopf in der
+        # Karte (eyeterm_start), und nur mit EYETERM_ENABLED=1 (ipc/eyeterm_handlers.py).
         self._eyeterm_headless = None
-        _eyeterm_env = os.environ.get("EYETERM_ENABLED", "false")
-        # Log via debug_log (structured JSON) + plain stderr for double visibility
-        debug_log(f"eyeTerm: EYETERM_ENABLED={_eyeterm_env!r}")
-        _cprint(f"[eyeTerm] EYETERM_ENABLED={_eyeterm_env!r}", file=sys.stderr, flush=True)
-        if _eyeterm_env.lower() == "true":
-            def _autostart_eyeterm():
-                import time
-                # Short delay to let Electron window settle — eyeTerm is
-                # independent of Automation_ui and doesn't need to wait for it.
-                _cprint("[eyeTerm] Starting in 5s...", file=sys.stderr, flush=True)
-                time.sleep(5)
-                try:
-                    _cprint("[eyeTerm] Calling _start_eyeterm()...", file=sys.stderr, flush=True)
-                    self._start_eyeterm()
-                    _cprint("[eyeTerm] _start_eyeterm() completed OK", file=sys.stderr, flush=True)
-                except Exception as e:
-                    import traceback
-                    _cprint(f"[eyeTerm] AUTO-START ERROR: {e}", file=sys.stderr, flush=True)
-                    print(traceback.format_exc(), file=sys.stderr, flush=True)
-            threading.Thread(target=_autostart_eyeterm, daemon=True, name="eyeterm-autostart").start()
-            debug_log("eyeTerm: autostart thread launched")
-        else:
-            debug_log("eyeTerm: DISABLED (EYETERM_ENABLED != true)")
-            _cprint("[eyeTerm] DISABLED (EYETERM_ENABLED != true)", file=sys.stderr, flush=True)
 
         # SWE Design server lifecycle is now handled by Electron-side embed.js
         # (swe-design-manager.js → requirements_engineer/electron/embed.js)
@@ -836,35 +813,6 @@ class ElectronBackend:
             return False
 
 
-    def _start_eyeterm(self):
-        """Start eyeTerm headless gaze/cursor controller."""
-        try:
-            debug_log("eyeTerm: importing EyeTermHeadless...")
-            _cprint("[eyeTerm] Importing EyeTermHeadless...", file=sys.stderr, flush=True)
-            from spaces.desktop.eyeterm.headless import EyeTermHeadless
-            debug_log("eyeTerm: import OK, creating instance")
-            _cprint("[eyeTerm] Import OK, creating instance...", file=sys.stderr, flush=True)
-
-            def _on_voice_command(transcript, gaze_context):
-                """Forward eyeTerm voice commands to the Moire Voice chat."""
-                debug_log(f"eyeTerm voice command: {transcript[:80]}")
-                self._clawport.handle_chat_text_input({"text": transcript})
-
-            self._eyeterm_headless = EyeTermHeadless(
-                on_voice_command=_on_voice_command,
-                broadcast_fn=self.send_message,
-            )
-            _cprint("[eyeTerm] Calling .start()...", file=sys.stderr, flush=True)
-            self._eyeterm_headless.start()
-            debug_log("eyeTerm: STARTED OK — MJPEG on port 8099")
-            _cprint("[eyeTerm] STARTED OK — MJPEG on port 8099", file=sys.stderr, flush=True)
-            self.send_message({"type": "eyeterm_status", "status": "running"})
-        except ImportError as e:
-            _cprint(f"[eyeTerm] IMPORT ERROR: {e}", file=sys.stderr, flush=True)
-        except Exception as e:
-            import traceback
-            _cprint(f"[eyeTerm] START ERROR: {e}", file=sys.stderr, flush=True)
-            print(traceback.format_exc(), file=sys.stderr, flush=True)
 
     # ── Canvas methods moved to ipc/canvas_manager.py ──
 
@@ -891,14 +839,19 @@ class ElectronBackend:
         if msg_type == "get_bubbles":
             bubbles_data = self._canvas_mgr.get_all_bubbles()
             debug_log(f"Sending {len(bubbles_data)} bubbles")
-            self.send_message({
-                "type": "bubbles_sync",
-                "bubbles": bubbles_data
-            })
+            sync = {"type": "bubbles_sync", "bubbles": bubbles_data}
+            # Database unreachable: the renderer keeps its scene and shows a notice instead of an empty list.
+            if self._canvas_mgr.db_erreichbar is False:
+                sync["database_unreachable"] = True
+            self.send_message(sync)
 
         elif msg_type == "bubble_selected":
             bubble_id = message.get("bubble_id")
             logger.info(f"Bubble selected: {bubble_id}")
+
+        elif msg_type == "ort_stand":
+            # the page answers the voice part's question what is on screen (renderer/satz-ort.js)
+            self._voice_mgr.ort_stand(message)
 
         elif msg_type == "enter_bubble":
             bubble_id = message.get("bubble_id")
@@ -1175,6 +1128,36 @@ class ElectronBackend:
             handler = get_wizard_handler()
             result = handler.init_from_bubble(shuttle_id, bubble_id)
             self.send_message({"type": "wizard_initialized", "shuttle_id": shuttle_id, **result})
+
+        elif msg_type == "wizard_init_from_project":
+            # A promoted project: the wizard starts from its fixed stand (no model, no MiroFish).
+            # shuttle_id may be missing; the space takes the project's shuttle or makes one.
+            shuttle_id = message.get("shuttle_id") or None
+            projekt_id = message.get("projekt_id") or ""
+            debug_log(f"Wizard init from project: {shuttle_id} / {projekt_id}")
+            from spaces.shuttles.wizard_handler import get_wizard_handler
+            handler = get_wizard_handler()
+            try:
+                result = handler.init_from_project(shuttle_id, projekt_id)
+            except Exception as exc:  # an older space without this step, or the database away
+                debug_log(f"Wizard init from project failed: {type(exc).__name__}")
+                result = {"success": False, "error": "lesen_fehlgeschlagen", "projekt_id": projekt_id}
+            self.send_message({"type": "wizard_initialized", "quelle": "projekt", **result})
+
+        elif msg_type == "wizard_set_requirement_status":
+            # Strike (greyed out, kept) or restore one requirement; the space saves it at once.
+            shuttle_id = message.get("shuttle_id") or ""
+            req_id = message.get("req_id") or ""
+            status = message.get("status") or ""
+            debug_log(f"Wizard set requirement status: {shuttle_id} / {req_id} -> {status}")
+            from spaces.shuttles.wizard_handler import get_wizard_handler
+            handler = get_wizard_handler()
+            try:
+                result = handler.set_requirement_status(shuttle_id, req_id, status)
+            except Exception as exc:  # an older space without this step, or the database away
+                debug_log(f"Wizard set requirement status failed: {type(exc).__name__}")
+                result = {"success": False, "error": "speichern_fehlgeschlagen", "shuttle_id": shuttle_id, "req_id": req_id}
+            self.send_message({"type": "wizard_requirement_status", **result})
 
         elif msg_type == "wizard_submit_step":
             shuttle_id = message.get("shuttle_id")
@@ -1520,6 +1503,14 @@ class ElectronBackend:
             asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_cursor())
         elif msg_type == "eyeterm_calibrate":
             asyncio.create_task(self._eyeterm.handle_eyeterm_calibrate())
+        elif msg_type == "eyeterm_calibrate_cancel":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_calibrate_cancel())
+        elif msg_type == "eyeterm_toggle_punkt":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_toggle_punkt(message))
+        elif msg_type == "eyeterm_status":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_status())
+        elif msg_type == "eyeterm_blick":
+            asyncio.create_task(self._eyeterm.handle_eyeterm_blick())
 
         # ── Flowzen (Blaue Rose) handlers ──
         elif msg_type == "flowzen_status":

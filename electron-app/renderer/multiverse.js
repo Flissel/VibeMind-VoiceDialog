@@ -9,6 +9,17 @@
  * - IPC integration with Python backend
  */
 
+/** The flight to a space a sentence of the person asked for (navigateToSpace options.quick). */
+const QUICK_MOVE_MS = 400;
+
+/** A text field as high as its lines, at most FIELD_MAX_PX; then it scrolls. */
+const FIELD_MAX_PX = 120;
+function fitLines(field) {
+    if (!field || !field.style) return;
+    field.style.height = 'auto';
+    field.style.height = Math.min(field.scrollHeight || 0, FIELD_MAX_PX) + 'px';
+}
+
 class MultiverseApp {
     constructor(containerId) {
         this.container = document.getElementById(containerId);
@@ -21,6 +32,10 @@ class MultiverseApp {
         this.currentSpace = 'ideas';
         this.currentAgent = 'rachel';
         this.isNavigating = false;
+        // The lock of the scene clears itself when a move never ends (navigation-guard.js).
+        if (window.VibeNavigationGuard) {
+            window.VibeNavigationGuard.guardFlag(this, 'isNavigating', { onStuck: (info) => this._navigationStuck(info) });
+        }
         this.handSocket = null;
         this.selectedBubbleIndex = -1;  // Track selected bubble
         this.selectedBubbleId = null;    // Track selected bubble ID
@@ -139,109 +154,8 @@ class MultiverseApp {
     // SHADERS
     // ========================================================================
     
-    get planetVertexShader() {
-        return `
-            uniform float u_time;
-            uniform float u_pulse;
-            uniform vec3 u_handPos;
-            varying vec3 vNormal;
-            varying vec3 vPosition;
-            
-            // Simplex noise function
-            vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-            vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-            vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
-            vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
-            
-            float snoise(vec3 v) {
-                const vec2 C = vec2(1.0/6.0, 1.0/3.0);
-                const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
-                vec3 i  = floor(v + dot(v, C.yyy));
-                vec3 x0 = v - i + dot(i, C.xxx);
-                vec3 g = step(x0.yzx, x0.xyz);
-                vec3 l = 1.0 - g;
-                vec3 i1 = min(g.xyz, l.zxy);
-                vec3 i2 = max(g.xyz, l.zxy);
-                vec3 x1 = x0 - i1 + C.xxx;
-                vec3 x2 = x0 - i2 + C.yyy;
-                vec3 x3 = x0 - D.yyy;
-                i = mod289(i);
-                vec4 p = permute(permute(permute(
-                    i.z + vec4(0.0, i1.z, i2.z, 1.0))
-                    + i.y + vec4(0.0, i1.y, i2.y, 1.0))
-                    + i.x + vec4(0.0, i1.x, i2.x, 1.0));
-                float n_ = 0.142857142857;
-                vec3 ns = n_ * D.wyz - D.xzx;
-                vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
-                vec4 x_ = floor(j * ns.z);
-                vec4 y_ = floor(j - 7.0 * x_);
-                vec4 x = x_ *ns.x + ns.yyyy;
-                vec4 y = y_ *ns.x + ns.yyyy;
-                vec4 h = 1.0 - abs(x) - abs(y);
-                vec4 b0 = vec4(x.xy, y.xy);
-                vec4 b1 = vec4(x.zw, y.zw);
-                vec4 s0 = floor(b0)*2.0 + 1.0;
-                vec4 s1 = floor(b1)*2.0 + 1.0;
-                vec4 sh = -step(h, vec4(0.0));
-                vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
-                vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
-                vec3 p0 = vec3(a0.xy, h.x);
-                vec3 p1 = vec3(a0.zw, h.y);
-                vec3 p2 = vec3(a1.xy, h.z);
-                vec3 p3 = vec3(a1.zw, h.w);
-                vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
-                p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
-                vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
-                m = m * m;
-                return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
-            }
-            
-            void main() {
-                vNormal = normal;
-                vec3 pos = position;
-                
-                // Base noise deformation
-                float noise = snoise(pos * 2.0 + u_time * 0.3) * 0.15;
-                pos += normal * noise;
-                
-                // Pulsation
-                float pulse = sin(u_time * 2.0) * 0.05 * u_pulse;
-                pos *= (1.0 + pulse);
-                
-                // Hand influence - morph toward hand position
-                if (length(u_handPos) > 0.0) {
-                    vec3 toHand = normalize(u_handPos - pos);
-                    float influence = max(0.0, 1.0 - length(pos - u_handPos) * 0.5);
-                    pos += toHand * influence * 0.3;
-                }
-                
-                vPosition = pos;
-                gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-            }
-        `;
-    }
-    
-    get planetFragmentShader() {
-        return `
-            uniform vec3 u_color;
-            uniform float u_time;
-            uniform float u_intensity;
-            varying vec3 vNormal;
-            varying vec3 vPosition;
+    // The shaders of the sun (Desktop space) live in sun.js.
 
-            void main() {
-                vec3 viewDir = normalize(cameraPosition - vPosition);
-                float fresnel = pow(1.0 - max(dot(viewDir, vNormal), 0.0), 3.0);
-
-                vec3 color = u_color * (1.0 + fresnel * 0.5);
-                float shimmer = sin(vPosition.x * 10.0 + u_time * 2.0) * 0.1 + 0.9;
-                color *= shimmer * u_intensity;
-                
-                gl_FragColor = vec4(color, 0.9);
-            }
-        `;
-    }
-    
     // DNA Helix Vertex Shader for Project Space
     get dnaHelixVertexShader() {
         return `
@@ -352,6 +266,16 @@ class MultiverseApp {
         this.createMiroFishSpace();
         this.createEnvironment();
         this.createConnectionPaths();
+
+        // Look of the scene (scene-kit.js, scene-refine.js): soft halos, round base rings and
+        // soft particles everywhere, then the detail pass over the single objects. Both only
+        // replace shapes and surfaces; places, references and click targets stay as built above.
+        try {
+            if (window.VibeSceneRefine) window.VibeSceneRefine.refine(this);
+            if (window.VibeSceneKit) window.VibeSceneKit.polish(this);
+        } catch (err) {
+            console.warn('[Multiverse] scene polish failed, keeping the plain look:', err);
+        }
 
         // Initialize ShuttleManager for requirement pipeline visualization
         if (typeof ShuttleManager !== 'undefined') {
@@ -805,79 +729,13 @@ class MultiverseApp {
         const spaceGroup = new THREE.Group();
         spaceGroup.position.copy(this.spaces.desktop.position);
         
-        // Light Planet with shader
-        const planetGeometry = new THREE.IcosahedronGeometry(1.5, 4);
-        const planetMaterial = new THREE.ShaderMaterial({
-            vertexShader: this.planetVertexShader,
-            fragmentShader: this.planetFragmentShader,
-            uniforms: {
-                u_time: { value: 0 },
-                u_pulse: { value: 1.0 },
-                u_color: { value: new THREE.Color(0xffaa44) },
-                u_handPos: { value: new THREE.Vector3(0, 0, 0) },
-                u_intensity: { value: 1.0 }
-            },
-            transparent: true,
-        });
-        
-        const planet = new THREE.Mesh(planetGeometry, planetMaterial);
-        planet.userData = { type: 'planet', title: 'Light Planet' };
-        spaceGroup.add(planet);
-        this.spaces.desktop.objects.push(planet);
-        this.spaces.desktop.planet = planet;
-        
-        // Glow effect
-        const glowGeometry = new THREE.IcosahedronGeometry(2.0, 2);
-        const glowMaterial = new THREE.MeshBasicMaterial({
-            color: 0xff8844,
-            transparent: true,
-            opacity: 0.2,
-            side: THREE.BackSide
-        });
-        const glow = new THREE.Mesh(glowGeometry, glowMaterial);
-        spaceGroup.add(glow);
-        
-        // Orbiting particles
-        const particleCount = 500;
-        const particlePositions = new Float32Array(particleCount * 3);
-        
-        for (let i = 0; i < particleCount; i++) {
-            const radius = 2.5 + Math.random() * 2;
-            const theta = Math.random() * Math.PI * 2;
-            const phi = Math.acos(2 * Math.random() - 1);
-            
-            particlePositions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
-            particlePositions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
-            particlePositions[i * 3 + 2] = radius * Math.cos(phi);
-        }
-        
-        const particleGeometry = new THREE.BufferGeometry();
-        particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
-        
-        const particleMaterial = new THREE.PointsMaterial({
-            color: 0xffcc66,
-            size: 0.05,
-            transparent: true,
-            opacity: 0.8,
-            blending: THREE.AdditiveBlending
-        });
-        
-        const particles = new THREE.Points(particleGeometry, particleMaterial);
-        spaceGroup.add(particles);
-        this.spaces.desktop.objects.push(particles);
-        
-        // Saturn-like rings
-        const ringGeometry = new THREE.RingGeometry(2.2, 3.5, 64);
-        const ringMaterial = new THREE.MeshBasicMaterial({
-            color: 0x886644,
-            transparent: true,
-            opacity: 0.4,
-            side: THREE.DoubleSide
-        });
-        const ring = new THREE.Mesh(ringGeometry, ringMaterial);
-        ring.rotation.x = Math.PI / 2 + 0.3;
-        spaceGroup.add(ring);
-        
+        // The sun itself lives in sun.js: round star with granulation and spots, corona,
+        // prominences, banded dust ring and soft dust. All parts share one u_time uniform,
+        // which animate() sets through planet.material.uniforms.u_time as before.
+        const sun = window.VibeSun.buildSun(THREE);
+        for (const part of sun.parts) spaceGroup.add(part);
+        this.spaces.desktop.objects.push(sun.planet, sun.particles);
+        this.spaces.desktop.planet = sun.planet;
         // Central marker
         const markerGeometry = new THREE.RingGeometry(3, 3.5, 32);
         const markerMaterial = new THREE.MeshBasicMaterial({
@@ -1981,7 +1839,7 @@ class MultiverseApp {
             this.controls.target.lerpVectors(startLookAt, rosePos, eased);
 
             if (progress < 1) {
-                requestAnimationFrame(zoomIn);
+                this._cameraStep(zoomIn);
             } else {
                 this.isNavigating = false;
                 this.currentSpace = 'flowzen';
@@ -2008,7 +1866,7 @@ class MultiverseApp {
                 console.log('[Multiverse] Entered Blaue Rose (inside glass dome)');
             }
         };
-        requestAnimationFrame(zoomIn);
+        this._cameraStep(zoomIn);
     }
 
     /**
@@ -2046,7 +1904,7 @@ class MultiverseApp {
                 this.controls.target.lerpVectors(startLookAt, targetLookAt, eased);
 
                 if (progress < 1) {
-                    requestAnimationFrame(zoomOut);
+                    this._cameraStep(zoomOut);
                 } else {
                     this.isNavigating = false;
                     this.currentSpace = this._flowzenCamSave.space || 'ideas';
@@ -2055,7 +1913,7 @@ class MultiverseApp {
                     console.log('[Multiverse] Exited Blaue Rose');
                 }
             };
-            requestAnimationFrame(zoomOut);
+            this._cameraStep(zoomOut);
         } else {
             this._insideFlowzenRose = false;
         }
@@ -2387,21 +2245,64 @@ class MultiverseApp {
         return this.spaces[spaceId] || null;
     }
 
-    navigateToSpace(targetSpace) {
+    /**
+     * A move did not end in time and its lock was cleared (navigation-guard.js). Put back what a
+     * half-done move leaves behind, and say so: the cause still has to be found.
+     */
+    _navigationStuck(info) {
+        const state = {
+            flag: info.flag, afterMs: info.afterMs, space: this.currentSpace,
+            insideBubble: Boolean(this.isInsideBubble), hidden: document.visibilityState === 'hidden',
+        };
+        console.warn('[Multiverse] Navigation hing und wurde freigegeben:', JSON.stringify(state));
+        if (window.vibemind && window.vibemind.writeLog) window.vibemind.writeLog('warn', '[Multiverse] navigation stuck, released', state);
+        const overlay = document.getElementById('transition-overlay');
+        if (overlay) overlay.classList.remove('active');
+        if (window.spaceNavigator && window.spaceNavigator.syncSpace) window.spaceNavigator.syncSpace(this.currentSpace);
+        window.dispatchEvent(new CustomEvent('vibemind:navigation-stuck', { detail: state }));
+    }
+
+    /**
+     * Starts the move to a space. Returns false when nothing was started (already there, or a move is running).
+     * options.quick: a short flight (QUICK_MOVE_MS), for a jump a sentence of the person asked for: the
+     * result is there within half a second of the answer, not after the 1.5 s flight (Lauf 26).
+     */
+    navigateToSpace(targetSpace, options = {}) {
         if (this.isNavigating || targetSpace === this.currentSpace) {
-            return;
+            return false;
+        }
+        // A space switched off (space-switches.js) is not entered, by no way (tab, voice, agent, keys).
+        if (this.spaces[targetSpace] && this.spaces[targetSpace].hidden) {
+            // Lauf 38: the refusal was silent; a test run took it for a broken switch.
+            console.log('[Space] ' + targetSpace + ' ist abgeschaltet (space-switches.js), kein Wechsel');
+            return false;
         }
 
+        // H4c: every switch names where it came from (a tab, the scene, a key, the status line, the
+        // Brain ...); a call without a source is a script or an unknown way. Only names, no content.
+        const quelle = typeof options.quelle === 'string' && /^[a-z-]{1,24}$/.test(options.quelle) ? options.quelle : 'unbekannt';
+        console.log('[Space] Wechsel nach ' + targetSpace + ' durch ' + quelle);
         console.log('[Multiverse] Navigating to:', targetSpace);
         this.isNavigating = true;
+        // Another tab while a bubble is open: the bubble closes. Its view lay over every other tab, with
+        // the Ideas chat as the only field to type in, so sentences from Rowboat or Video went off as
+        // Ideas (measured: 9 of 16 sentences from other tabs went to the planner).
+        this._leaveOpenBubble(targetSpace);
         // Reset per-navigation arrival guard so _arriveAtSpace runs for this nav.
         this._arrivedSpace = null;
+        // Where the person came from, for the place of a sentence (satz-ort.js). Only the name of a space.
+        this.spaceBefore = this.currentSpace;
 
         // Failsafe: if the animation callback never fires (slow frame / throttled
         // rAF), still run the full arrival path so the space's BrowserView is
         // shown — otherwise the camera "arrives" but the space never appears.
+        // Each move has its number: the failsafe of a move ends only that move. Lauf 26: the 3 s
+        // failsafe of an earlier move to Ideas fired during the next move (to Rowboat) and "arrived"
+        // in Ideas; the app flickered there and back.
+        const move = (this._moveRun || 0) + 1;
+        this._moveRun = move;
         setTimeout(() => {
-            if (this.isNavigating) {
+            if (this.isNavigating && this._moveRun === move) {
                 console.warn('[Multiverse] Navigation failsafe triggered for:', targetSpace);
                 this._arriveAtSpace(targetSpace, this.spaces[targetSpace]);
             }
@@ -2434,7 +2335,7 @@ class MultiverseApp {
         if (!space) {
             console.error('[Multiverse] Unknown space:', targetSpace);
             this.isNavigating = false;
-            return;
+            return false;
         }
 
         // Hide dashboard if we're leaving projects space
@@ -2453,12 +2354,9 @@ class MultiverseApp {
             }
         }
 
-        // Hide SWE Design BrowserView when leaving swedesign space
+        // Leaving Software Design: its wizard view goes (swe-wizard-tab.js)
         if (this.currentSpace === 'swedesign' && targetSpace !== 'swedesign') {
-            if (window.vibemind && window.vibemind.hideSweDesign) {
-                window.vibemind.hideSweDesign();
-                console.log('[Multiverse] Hiding SWE Design BrowserView');
-            }
+            if (window.VibeSweWizard) window.VibeSweWizard.hide();
         }
 
         // Hide ClawPort Dashboard BrowserView when leaving clawport space
@@ -2506,6 +2404,11 @@ class MultiverseApp {
             }
         }
 
+        // External spaces (external-spaces.js): one overlay manager, shown on arrival, hidden on leave
+        if (this.spaces[this.currentSpace]?.external && targetSpace !== this.currentSpace) {
+            if (window.vibemind && window.vibemind.hideExternalSpaces) window.vibemind.hideExternalSpaces();
+        }
+
         // Hide MiroFish BrowserView when leaving mirofish space
         if (this.currentSpace === 'mirofish' && targetSpace !== 'mirofish') {
             if (window.vibemind && window.vibemind.hideMiroFish) {
@@ -2516,6 +2419,8 @@ class MultiverseApp {
 
         // Hide Desktop Dashboard when leaving desktop space
         if (this.currentSpace === 'desktop' && targetSpace !== 'desktop') {
+            // the pictures and the marks are not asked for while the space is not shown
+            if (this._desktopStream) this._desktopStream.stop();
             if (this._insideDesktopDashboard) {
                 const panel = document.getElementById('vapi-panel');
                 if (panel) {
@@ -2535,7 +2440,8 @@ class MultiverseApp {
         // animation callback never fires (slow frame / throttled rAF).
         this.animateCameraTo(targetPos, space.position, () => {
             this._arriveAtSpace(targetSpace, space);
-        });
+        }, options && options.quick ? QUICK_MOVE_MS : 1500);
+        return true;
     }
 
     // Single source of truth for "we arrived at targetSpace": set state and
@@ -2568,12 +2474,10 @@ class MultiverseApp {
             }
         }
 
-        // Show SWE Design BrowserView when entering swedesign space
+        // Software Design shows the wizard of the promoted project (swe-wizard-tab.js), not the
+        // stage view of the space on 8162
         if (targetSpace === 'swedesign') {
-            if (window.vibemind && window.vibemind.showSweDesign) {
-                window.vibemind.showSweDesign();
-                console.log('[Multiverse] Showing SWE Design BrowserView');
-            }
+            if (window.VibeSweWizard) window.VibeSweWizard.show();
         }
 
         // Show ClawPort Dashboard BrowserView when entering clawport space
@@ -2608,6 +2512,10 @@ class MultiverseApp {
             }
         }
 
+        if (this.spaces[targetSpace]?.external) {
+            if (window.vibemind && window.vibemind.showExternalSpace) window.vibemind.showExternalSpace(targetSpace);
+        }
+
         // Show MiroFish BrowserView when entering mirofish space
         if (targetSpace === 'mirofish') {
             if (window.vibemind && window.vibemind.showMiroFish) {
@@ -2634,12 +2542,34 @@ class MultiverseApp {
         if (window.vibemind) {
             window.vibemind.navigateToSpace(targetSpace);
         }
+
+        // Tabs and the indicator follow every arrival, whatever started the move (a tab, a click
+        // in the scene, the arrow keys or a task). Before, only a click on a tab moved them.
+        if (window.spaceNavigator && window.spaceNavigator.syncSpace) {
+            window.spaceNavigator.syncSpace(targetSpace);
+        }
+        window.dispatchEvent(new CustomEvent('vibemind:space-arrived', { detail: { space: targetSpace } }));
     }
 
-    animateCameraTo(targetPosition, lookAtPosition, onComplete) {
+    /** Close the open bubble when the target is not the Ideas space; true if one was open. */
+    _leaveOpenBubble(targetSpace) {
+        if (targetSpace === 'ideas') return false;
+        // The camera now flies to the other space. The bubble's own way out (exitBubbleWithAnimation)
+        // stops while that move runs, so the flag is cleared here. Left set, Ideas later showed its
+        // overview but thought itself inside a bubble that had no id (measured 2026-11-23).
+        this.isInsideBubble = false;
+        const view = document.getElementById('space-view');
+        if (!view || view.classList.contains('hidden')) return false;
+        const nav = window.bubbleNavigation;
+        if (nav && typeof nav.exitSpace === 'function') nav.exitSpace(false, 'bereichswechsel');
+        else view.classList.add('hidden');
+        return true;
+    }
+
+    animateCameraTo(targetPosition, lookAtPosition, onComplete, ms = 1500) {
         const startPosition = this.camera.position.clone();
         const startLookAt = this.controls.target.clone();
-        const duration = 1500;
+        const duration = this._moveDuration(ms);
         const startTime = Date.now();
         
         const updateCamera = () => {
@@ -2655,12 +2585,14 @@ class MultiverseApp {
             this.controls.target.lerpVectors(startLookAt, lookAtPosition, eased);
             
             if (progress < 1) {
-                requestAnimationFrame(updateCamera);
+                // _cameraStep: a covered window gets no animation frames. With requestAnimationFrame
+                // alone every change of space waited for the 3 s failsafe there (measured 2026-11-23).
+                this._cameraStep(updateCamera);
             } else if (onComplete) {
                 onComplete();
             }
         };
-        
+
         updateCamera();
     }
 
@@ -2672,21 +2604,22 @@ class MultiverseApp {
         this.gcVisible = true;   // always open by default
         this.gcBusy = false;
         this.gcMessages = [];
-        this.GC_MAX_MESSAGES = 5;
-        this.GC_FADE_DELAY = 8000;
+        // Sentences with their answers, kept as pairs; nothing fades (an answer read later must still be there).
+        this.GC_MAX_PAIRS = 8;
 
-        // Show console immediately and shift voice panel up
+        // Show console immediately; the voice panel stands above it, however tall its pair list grows
         const gcEl = document.getElementById('game-console');
         if (gcEl) gcEl.classList.remove('hidden');
-        const voicePanel = document.getElementById('voice-panel');
-        if (voicePanel) voicePanel.style.bottom = '90px';
+        if (gcEl && typeof ResizeObserver === 'function') new ResizeObserver(() => this._placeVoicePanel()).observe(gcEl);
+        this._placeVoicePanel();
 
         const input = document.getElementById('gc-input');
         const sendBtn = document.getElementById('gc-send-btn');
 
         // Toggle with 'c' key (for chat) — only when not typing in an input
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'c' && !e.ctrlKey && !e.metaKey && document.activeElement.tagName !== 'INPUT') {
+            const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
+            if (e.key === 'c' && !e.ctrlKey && !e.metaKey && !typing) {
                 e.preventDefault();
                 this.toggleGameConsole();
                 return;
@@ -2697,20 +2630,39 @@ class MultiverseApp {
             }
         });
 
-        // Enter sends
+        // The field grows with its lines (up to a few, then it scrolls); it is a textarea so that the
+        // lines of a sentence reach the Brain (an input dropped them, also when pasted).
+        input.addEventListener('input', () => fitLines(input));
+
+        // Enter sends, Shift+Enter starts a new line
         input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
-                this.sendGameConsoleMessage();
+                // isTrusted: a key pressed by the person, not one raised by a script
+                this.sendGameConsoleMessage({ typed: e.isTrusted === true });
             }
             // Stop propagation so Three.js keyboard controls don't fire
             e.stopPropagation();
         });
 
         // Send button click
-        sendBtn.addEventListener('click', () => this.sendGameConsoleMessage());
+        sendBtn.addEventListener('click', (e) => this.sendGameConsoleMessage({ typed: e.isTrusted === true }));
 
         console.log('[Multiverse] Game console initialized (press ` to toggle)');
+    }
+
+    /**
+     * The voice panel stands just above the console. A fixed 90 px held only the input row: with
+     * pairs in the list the console grew over the panel and covered it (measured 2026-11-23).
+     */
+    _placeVoicePanel() {
+        const voicePanel = document.getElementById('voice-panel');
+        if (!voicePanel) return;
+        const gcEl = document.getElementById('game-console');
+        const height = gcEl && this.gcVisible ? gcEl.offsetHeight : 0;
+        // 16 px: the console's own distance from the bottom; 8 px of air between the two
+        voicePanel.style.bottom = height > 0 ? `${16 + height + 8}px` : '20px';
+        voicePanel.style.transition = 'bottom 0.25s ease';
     }
 
     toggleGameConsole() {
@@ -2718,74 +2670,113 @@ class MultiverseApp {
         this.gcVisible = !this.gcVisible;
         el.classList.toggle('hidden', !this.gcVisible);
 
-        // Shift voice panel to avoid overlap
-        const voicePanel = document.getElementById('voice-panel');
-        if (voicePanel) {
-            voicePanel.style.bottom = this.gcVisible ? '90px' : '20px';
-            voicePanel.style.transition = 'bottom 0.25s ease';
-        }
+        this._placeVoicePanel();
 
         if (this.gcVisible) {
             document.getElementById('gc-input').focus();
         }
     }
 
-    async sendGameConsoleMessage() {
+    /** `typed`: the person sent the sentence from this field (see chat-input.js); any other call leaves it false. */
+    async sendGameConsoleMessage({ typed = false } = {}) {
         const input = document.getElementById('gc-input');
         const text = input.value.trim();
-        if (!text || this.gcBusy) return;
+        // Several sentences may run at once; each answer goes under its own sentence.
+        if (!text) return;
 
         input.value = '';
+        fitLines(input);
+        this.gcInFlight = (this.gcInFlight || 0) + 1;
         this.gcBusy = true;
 
         // Show user message
-        this.addGcMessage(text, 'user');
+        const ask = this.addGcMessage(text, 'user');
+        // One trace per sentence: the Brain puts it on every event of its run and on its answer, so
+        // the status line knows which sentence an event belongs to, also when sentences overlap.
+        const trace = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : '';
+        window.dispatchEvent(new CustomEvent('vibemind:sentence-sent', { detail: { trace_id: trace } }));
 
         // Show spinner, hide send button
         document.getElementById('gc-spinner').classList.remove('hidden');
         document.getElementById('gc-send-btn').classList.add('hidden');
 
         try {
-            const response = await window.vibemind.sendChatMessage(text);
-            const agentMsg = response?.message || 'No response';
-            const isError = response?.success === false;
-            this.addGcMessage(agentMsg, isError ? 'error' : 'agent');
+            // Every sentence names the space on screen; in the Ideas overview it also carries the
+            // bubbles on screen, so names can be resolved (renderer/sentence-answer.js).
+            const answers = window.VibeSentenceAnswer;
+            const ideas = this.currentSpace === 'ideas' && window.VibeIdeasChat && window.VibeIdeasChat.contextNow
+                ? window.VibeIdeasChat.contextNow() : undefined;
+            const shownContext = answers ? answers.contextFor(this.currentSpace, ideas) : ideas;
+            const context = trace ? { ...(shownContext || {}), trace_id: trace } : shownContext;
+            const response = await window.vibemind.sendChatMessage(text, context, typed === true);
+            const shown = answers ? answers.view(response)
+                : { kind: response?.success === false ? 'fehler' : 'antwort', text: response?.message || 'Keine Antwort.' };
+            // The Brain took an order a model works on: the status line says "arbeitet" until it is finished.
+            const accepted = !!response && response.ok !== false && (response.pending === true || response.status === 'angenommen');
+            window.dispatchEvent(new CustomEvent('vibemind:sentence-answered', { detail: {
+                trace_id: trace, ziel: response && response.ziel ? response.ziel : null, text: shown.text, success: shown.kind !== 'fehler', note: shown.kind === 'rueckfrage' || shown.kind === 'hinweis' ? shown.kind : '',
+                space: context && context.space ? context.space : this.currentSpace,
+                ...(accepted ? { accepted: true, space: this.currentSpace,
+                    targets: Array.isArray(response.targets) ? response.targets.map(String) : [],
+                    orders: Array.isArray(response.orders) ? response.orders.map(String) : [] } : {}),
+            } }));
+            const kind = shown.kind === 'fehler' ? 'error'
+                : shown.kind === 'rueckfrage' || shown.kind === 'hinweis' ? shown.kind
+                    : shown.kind === 'vorschlag' ? 'hinweis' : 'agent';
+            this.addGcMessage(shown.text, kind, ask);
         } catch (err) {
-            this.addGcMessage(`Error: ${err.message}`, 'error');
+            if (window.vibemind && window.vibemind.writeLog) window.vibemind.writeLog('warn', '[GameConsole] sentence failed', { error: String(err && err.message) });
+            // The status line must not wait 60 s on "arbeitet …" for an answer that will not come.
+            window.dispatchEvent(new CustomEvent('vibemind:sentence-answered', { detail: {
+                trace_id: trace, text: 'Das hat nicht geklappt. Bitte noch einmal versuchen.', success: false, space: this.currentSpace } }));
+            this.addGcMessage('Das hat nicht geklappt. Bitte noch einmal versuchen.', 'error', ask);
         } finally {
-            this.gcBusy = false;
-            document.getElementById('gc-spinner').classList.add('hidden');
-            document.getElementById('gc-send-btn').classList.remove('hidden');
+            if (ask.__pair) ask.__pair.__waiting = false;
+            this.gcInFlight = Math.max(0, (this.gcInFlight || 1) - 1);
+            this.gcBusy = this.gcInFlight > 0;
+            if (!this.gcBusy) {
+                document.getElementById('gc-spinner').classList.add('hidden');
+                document.getElementById('gc-send-btn').classList.remove('hidden');
+            }
         }
     }
 
-    addGcMessage(text, type) {
+    /**
+     * A line of the console. A sentence opens a pair (.gc-pair); its answers go into that pair, under
+     * the sentence, also when they come late or in another order than the sentences. Pairs stay;
+     * only the oldest go once there are more than GC_MAX_PAIRS, never one still waiting.
+     */
+    addGcMessage(text, type, ask = null) {
         const container = document.getElementById('gc-messages');
         const div = document.createElement('div');
         div.className = `gc-msg gc-${type}`;
         div.textContent = text;
-        container.appendChild(div);
+        if (type === 'user') {
+            const pair = document.createElement('div');
+            pair.className = 'gc-pair';
+            pair.__waiting = true;
+            pair.appendChild(div);
+            div.__pair = pair;
+            container.appendChild(pair);
+            this.gcMessages.push(pair);
+        } else if (ask && ask.__pair && ask.__pair.parentNode === container) {
+            div.classList.add('gc-answer');
+            ask.__pair.appendChild(div);
+        } else {
+            container.appendChild(div);
+            this.gcMessages.push(div);
+        }
 
-        this.gcMessages.push(div);
-
-        // Trim to max messages
-        while (this.gcMessages.length > this.GC_MAX_MESSAGES) {
-            const old = this.gcMessages.shift();
+        while (this.gcMessages.length > this.GC_MAX_PAIRS) {
+            const at = this.gcMessages.findIndex((unit) => !unit.__waiting);
+            if (at < 0) break;
+            const [old] = this.gcMessages.splice(at, 1);
             old.remove();
         }
 
-        // Auto-scroll
+        // Auto-scroll: the newest line in view
         container.scrollTop = container.scrollHeight;
-
-        // Auto-fade after delay
-        setTimeout(() => {
-            div.classList.add('gc-fading');
-            setTimeout(() => {
-                div.remove();
-                const idx = this.gcMessages.indexOf(div);
-                if (idx !== -1) this.gcMessages.splice(idx, 1);
-            }, 500);
-        }, this.GC_FADE_DELAY);
+        return div;
     }
 
     updateGameConsoleAgent(spaceId) {
@@ -2911,12 +2902,12 @@ class MultiverseApp {
     _navigateToPreviousSpace() {
         if (this.isNavigating) return;
         
-        const spaceKeys = Object.keys(this.spaces);
+        const spaceKeys = Object.keys(this.spaces).filter((key) => !this.spaces[key].hidden || key === this.currentSpace);
         const currentIndex = spaceKeys.indexOf(this.currentSpace);
         const prevIndex = (currentIndex - 1 + spaceKeys.length) % spaceKeys.length;
         const prevSpace = spaceKeys[prevIndex];
         
-        this.navigateToSpace(prevSpace);
+        this.navigateToSpace(prevSpace, { quelle: 'geste' });
     }
     
     /**
@@ -2925,12 +2916,12 @@ class MultiverseApp {
     _navigateToNextSpace() {
         if (this.isNavigating) return;
         
-        const spaceKeys = Object.keys(this.spaces);
+        const spaceKeys = Object.keys(this.spaces).filter((key) => !this.spaces[key].hidden || key === this.currentSpace);
         const currentIndex = spaceKeys.indexOf(this.currentSpace);
         const nextIndex = (currentIndex + 1) % spaceKeys.length;
         const nextSpace = spaceKeys[nextIndex];
         
-        this.navigateToSpace(nextSpace);
+        this.navigateToSpace(nextSpace, { quelle: 'geste' });
     }
     
     // ========================================================================
@@ -2949,26 +2940,27 @@ class MultiverseApp {
                     this._exitFlowzenRose();
                 } else if (this._insideDesktopDashboard) {
                     this.exitDesktopDashboard();
-                } else {
+                } else if (this.isInsideBubble) {
+                    console.log('[Exit] Bubble verlassen durch taste');
                     this.exitBubbleWithAnimation();
                 }
                 break;
             case 'ArrowLeft':
                 // Navigate to Ideas Space
                 if (!this.isNavigating) {
-                    this.navigateToSpace('ideas');
+                    this.navigateToSpace('ideas', { quelle: 'taste' });
                 }
                 break;
             case 'ArrowUp':
                 // Navigate to Project Space
                 if (!this.isNavigating) {
-                    this.navigateToSpace('projects');
+                    this.navigateToSpace('projects', { quelle: 'taste' });
                 }
                 break;
             case 'ArrowRight':
                 // Navigate to Desktop Space
                 if (!this.isNavigating) {
-                    this.navigateToSpace('desktop');
+                    this.navigateToSpace('desktop', { quelle: 'taste' });
                 }
                 break;
             case 'Tab':
@@ -3019,6 +3011,7 @@ class MultiverseApp {
         
         const delta = this.clock.getDelta();
         const elapsed = this.clock.getElapsedTime();
+        if (window.VibeSceneKit) window.VibeSceneKit.time.value = elapsed;
         
         // Update controls
         if (this.controls) {
@@ -3286,100 +3279,23 @@ class MultiverseApp {
             return; // Shuttle click handled
         }
 
-        // Check Factory click (visible from any space) — navigate into SWE Design
-        if (this.spaces.swedesign?.group && this.currentSpace !== 'swedesign') {
-            const factoryObjects = this.spaces.swedesign.group.children.filter(
-                c => c.isMesh
-            );
-            const factoryHit = raycaster.intersectObjects(factoryObjects);
-            if (factoryHit.length > 0) {
-                this.navigateToSpace('swedesign');
+        // A click on a space object (factory, dashboard, boat, farm, studio, rose, aquarium,
+        // brain) opens that space. The nearest one on the sight line wins (space-pick.js);
+        // an idea bubble that is nearer keeps its own click.
+        const bubblesInFront = this.currentSpace === 'ideas'
+            ? this.spaces.ideas.objects.filter(obj => obj.userData && obj.userData.type === 'bubble')
+            : [];
+        const clickedSpace = window.VibeSpacePick.pickSpace(raycaster, this.spaces, this.currentSpace, bubblesInFront);
+        if (clickedSpace) {
+            // Right after leaving a bubble the scene lies under the pointer of a second click on the same
+            // spot (Lauf 34: "← Zurück", then the rose): that click opens no space.
+            if (!window.VibeSpacePick.pickAllowed(this.bubbleLeftAt, Date.now())) {
+                console.log('[Space] Szenenklick auf ' + clickedSpace + ' uebergangen: Bubble eben verlassen');
                 return;
             }
+            this.navigateToSpace(clickedSpace, { quelle: 'szene' });
+            return;
         }
-
-        // Check Dashboard chalkboard click — navigate into Dashboard
-        if (this.spaces.clawport?.group && this.currentSpace !== 'clawport') {
-            const boardObjects = this.spaces.clawport.group.children.flatMap(
-                c => c.isGroup ? c.children.filter(m => m.isMesh) : (c.isMesh ? [c] : [])
-            );
-            const boardHit = raycaster.intersectObjects(boardObjects);
-            if (boardHit.length > 0) {
-                this.navigateToSpace('clawport');
-                return;
-            }
-        }
-
-        // Check Roarboot boat click (visible from any space) — navigate into Roarboot
-        if (this.spaces.roarboot?.group && this.currentSpace !== 'roarboot') {
-            const boatObjects = this.spaces.roarboot.group.children.filter(
-                c => c.isMesh
-            );
-            const boatHit = raycaster.intersectObjects(boatObjects);
-            if (boatHit.length > 0) {
-                this.navigateToSpace('roarboot');
-                return;
-            }
-        }
-
-        // Check Agent Farm click — navigate into Agent Farm
-        if (this.spaces.agentfarm?.group && this.currentSpace !== 'agentfarm') {
-            const farmObjects = this.spaces.agentfarm.group.children.flatMap(
-                c => c.isGroup ? c.children.filter(m => m.isMesh) : (c.isMesh ? [c] : [])
-            );
-            const farmHit = raycaster.intersectObjects(farmObjects);
-            if (farmHit.length > 0) {
-                this.navigateToSpace('agentfarm');
-                return;
-            }
-        }
-
-        // Check Video Studio click — navigate to video space
-        if (this.spaces.video?.group && this.currentSpace !== 'video') {
-            const videoObjects = this.spaces.video.group.children.flatMap(
-                c => c.isGroup ? c.children.filter(m => m.isMesh) : (c.isMesh ? [c] : [])
-            );
-            const videoHit = raycaster.intersectObjects(videoObjects);
-            if (videoHit.length > 0) {
-                this.navigateToSpace('video');
-                return;
-            }
-        }
-
-        // Check Flowzen (Blaue Rose) click — navigate into Flowzen space
-        if (this.spaces.flowzen?.group && this.currentSpace !== 'flowzen') {
-            const roseHit = raycaster.intersectObjects(this.spaces.flowzen.group.children, true);
-            if (roseHit.length > 0) {
-                console.log('[Multiverse] Rose clicked! Navigating to flowzen');
-                this.navigateToSpace('flowzen');
-                return;
-            }
-        }
-
-        // Check MiroFish click — navigate into MiroFish
-        if (this.spaces.mirofish?.objects[0] && this.currentSpace !== 'mirofish') {
-            const mfObjects = this.spaces.mirofish.objects[0].children.flatMap(
-                c => c.isGroup ? c.children.filter(m => m.isMesh) : (c.isMesh ? [c] : [])
-            );
-            const mfHit = raycaster.intersectObjects(mfObjects);
-            if (mfHit.length > 0) {
-                this.navigateToSpace('mirofish');
-                return;
-            }
-        }
-
-        // Check Brain click — navigate into The Brain
-        if (this.spaces.thebrain?.group && this.currentSpace !== 'thebrain') {
-            const brainObjects = this.spaces.thebrain.group.children.flatMap(
-                c => c.isGroup ? c.children.filter(m => m.isMesh) : (c.isMesh ? [c] : [])
-            );
-            const brainHit = raycaster.intersectObjects(brainObjects);
-            if (brainHit.length > 0) {
-                this.navigateToSpace('thebrain');
-                return;
-            }
-        }
-
         // Check based on current space
         if (this.currentSpace === 'ideas') {
             // Check Ideas Space bubbles
@@ -3433,8 +3349,9 @@ class MultiverseApp {
         if (this.isNavigating || this._insideDesktopDashboard) return;
 
         // Request Automation_ui backend start (fallback if auto-start didn't work)
-        if (window.vibemind?.send) {
-            window.vibemind.send({ type: 'start_automation_ui' });
+        // (the bridge has no `send`; with that name this request was never sent)
+        if (window.vibemind?.sendToPython) {
+            window.vibemind.sendToPython({ type: 'start_automation_ui' });
         }
 
         const planet = this.spaces.desktop?.planet;
@@ -3471,15 +3388,43 @@ class MultiverseApp {
             this.controls.target.lerpVectors(startLookAt, sunPos, eased);
 
             if (progress < 1) {
-                requestAnimationFrame(zoomIn);
+                this._cameraStep(zoomIn);
             } else {
                 this.isNavigating = false;
                 this._showDesktopDashboard();
             }
         };
-        requestAnimationFrame(zoomIn);
+        this._cameraStep(zoomIn);
     }
 
+    /**
+     * How long a camera move takes. Nobody sees a move in a hidden or covered window, and timers
+     * are slowed down there (to one a second, later one a minute): the move then ends at its next
+     * step instead of after many slow ones.
+     */
+    _moveDuration(ms) {
+        return document.visibilityState === 'hidden' ? 1 : ms;
+    }
+
+    /**
+     * Next step of a camera move. A hidden or covered window gets no animation frames, so a move
+     * driven by requestAnimationFrame alone never ends there: the desktop dashboard was not
+     * created and `isNavigating` stayed set (measured 2026-11-22). A timer takes over then.
+     */
+    _cameraStep(step) {
+        let done = false;
+        let frame = 0;
+        let timer = 0;
+        const run = () => {
+            if (done) return;
+            done = true;
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+            step();
+        };
+        frame = requestAnimationFrame(run);
+        timer = setTimeout(run, 100);
+    }
     /**
      * Create and show the fullscreen desktop dashboard overlay.
      */
@@ -3488,6 +3433,7 @@ class MultiverseApp {
         if (panel) {
             panel.classList.add('visible');
             requestAnimationFrame(() => panel.classList.add('fade-in'));
+            if (this._desktopStream) this._desktopStream.start();   // the pictures and marks run again
             return;
         }
 
@@ -3543,7 +3489,7 @@ class MultiverseApp {
             overlay.className = 'desktop-interact-overlay';
             overlay.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;z-index:9;cursor:crosshair';
             const handleClick = async (e, button) => {
-                if (button === 'right') e.preventDefault();
+                if (button === 'right') { e.preventDefault(); return; }   // the Brain passes left clicks only
                 if (!img.naturalWidth || !img.naturalHeight) return;
 
                 // Account for object-fit:contain letterboxing
@@ -3587,15 +3533,15 @@ class MultiverseApp {
                 ripple.style.cssText = `position:fixed;left:${e.clientX - 15}px;top:${e.clientY - 15}px;width:30px;height:30px;border-radius:50%;border:2px solid #0ff;pointer-events:none;z-index:999;animation:clickRipple .5s ease-out forwards`;
                 document.body.appendChild(ripple);
                 setTimeout(() => ripple.remove(), 600);
+                // Through the Brain (task book, block list, emergency stop), never straight to the
+                // tool service; the answer shows as a mark at once (desktop-klicks.js, klick-marken.js).
+                const marks = this._klickMarken;
+                if (!window.vibemind || !window.vibemind.handKlick) return;
                 try {
-                    await fetch('http://localhost:8007/api/automation/click', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ x: realX, y: realY, button }),
-                        signal: AbortSignal.timeout(5000),
-                    });
+                    const answer = await window.vibemind.handKlick(realX, realY, e.clientX, e.clientY);
+                    if (marks) marks.add({ x: realX, y: realY, ...(answer || { ok: false, grund: 'keine_antwort' }) });
                 } catch (err) {
-                    console.warn('[Desktop] Click relay failed:', err.message);
+                    if (marks) marks.add({ x: realX, y: realY, ok: false, grund: 'keine_antwort' });
                 }
             };
             overlay.addEventListener('click', (e) => handleClick(e, 'left'));
@@ -3609,6 +3555,13 @@ class MultiverseApp {
             dotCanvas.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:11';
             wrapper.appendChild(dotCanvas);
 
+            // Per-monitor marks of the clicks (klick-marken.js), own layer: the eyeTerm dots clear theirs
+            const markCanvas = document.createElement('canvas');
+            markCanvas.className = 'klick-marken-canvas';
+            markCanvas.dataset.monitor = monitorIdx;
+            markCanvas.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:12';
+            wrapper.appendChild(markCanvas);
+
             // Per-monitor gaze cursor canvas (live crosshair)
             const gazeCanvas = document.createElement('canvas');
             gazeCanvas.className = 'gaze-cursor-canvas';
@@ -3621,6 +3574,14 @@ class MultiverseApp {
 
         streamsArea.appendChild(monitorGrid);
 
+        // Emergency stop (STOP file of the Brain): one line above the pictures while it lies
+        const stopHint = document.createElement('div');
+        stopHint.id = 'klick-not-aus';
+        stopHint.hidden = true;
+        stopHint.textContent = 'Not-Aus: der Desktop-Agent klickt nicht.';
+        stopHint.style.cssText = 'position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:14;padding:4px 12px;border-radius:8px;background:rgba(255,90,110,.18);border:1px solid rgba(255,90,110,.5);color:#ffd6dc;font-size:12px';
+        streamsArea.appendChild(stopHint);
+
         // Click-dot canvases are now per-monitor (inside each monitor-panel)
         panel.appendChild(streamsArea);
 
@@ -3632,17 +3593,54 @@ class MultiverseApp {
             requestAnimationFrame(() => panel.classList.add('fade-in'));
         });
 
-        // Desktop stream: query monitor count, then poll per-monitor screenshots
+        // Desktop stream: query monitor count, then poll per-monitor screenshots.
+        // Runs only while the dashboard is shown: leaving the space stops it (stopDesktopStream),
+        // showing it again starts it anew; a generation number ends the loops of an earlier run.
         let _desktopStreamActive = false;
+        let _desktopStreamGen = 0;
+        let _desktopMonitorCount = 0;     // 0 until the panels are built
+        if (!this._klickMarken && window.VibeKlickMarken) this._klickMarken = window.VibeKlickMarken.create(window, document);
+        const startPolling = (grid) => {
+            const gen = _desktopStreamGen;
+            for (let i = 1; i <= _desktopMonitorCount; i++) {
+                const imgEl = grid.querySelector(`.desktop-stream-img[data-monitor="${i}"]`);
+                if (!imgEl) continue;
+                const pollMonitor = async () => {
+                    if (!_desktopStreamActive || gen !== _desktopStreamGen) return;
+                    try {
+                        const r = await fetch(`http://127.0.0.1:8007/api/desktop/screenshot?monitor=${i}`, {
+                            signal: AbortSignal.timeout(3000),
+                        });
+                        if (r.ok) {
+                            const data = await r.json();
+                            const frameData = data.screenshot?.data || data.frame;
+                            if (frameData) {
+                                imgEl.src = 'data:image/jpeg;base64,' + frameData;
+                                imgEl.style.display = '';
+                            }
+                        }
+                    } catch (e) { /* retry silently */ }
+                    // Stagger frames: ~5 fps per monitor
+                    if (_desktopStreamActive && gen === _desktopStreamGen) setTimeout(pollMonitor, 200);
+                };
+                // Stagger start so monitors do not all fire at once
+                setTimeout(pollMonitor, i * 50);
+            }
+            if (this._klickMarken) this._klickMarken.start(grid);
+        };
         const startDesktopStream = async () => {
+            if (_desktopStreamActive) return;
             _desktopStreamActive = true;
-            const loadEl = document.getElementById('vapi-loading');
+            _desktopStreamGen += 1;
             const grid = document.getElementById('monitor-grid');
+            if (_desktopMonitorCount) { startPolling(grid); return; }   // panels are there: only poll again
+            const gen = _desktopStreamGen;
+            const loadEl = document.getElementById('vapi-loading');
 
             // Wait for backend health
             const waitForHealth = () => new Promise((resolve) => {
                 const check = () => {
-                    fetch('http://localhost:8007/api/health/health', { signal: AbortSignal.timeout(2000) })
+                    fetch('http://127.0.0.1:8007/api/health/health', { signal: AbortSignal.timeout(2000) })
                         .then(r => { if (r.ok || r.status === 503) resolve(); else setTimeout(check, 3000); })
                         .catch(() => setTimeout(check, 3000));
                 };
@@ -3654,7 +3652,7 @@ class MultiverseApp {
             let monitorCount = 1;
             let monitorGeometries = {};
             try {
-                const mr = await fetch('http://localhost:8007/api/desktop/monitors', { signal: AbortSignal.timeout(3000) });
+                const mr = await fetch('http://127.0.0.1:8007/api/desktop/monitors', { signal: AbortSignal.timeout(3000) });
                 if (mr.ok) {
                     const mdata = await mr.json();
                     monitorCount = mdata.count || 1;
@@ -3680,35 +3678,19 @@ class MultiverseApp {
 
             // Hide loading
             if (loadEl) loadEl.style.display = 'none';
+            _desktopMonitorCount = monitorCount;
 
-            // Start polling per monitor
-            for (let i = 1; i <= monitorCount; i++) {
-                const imgEl = grid.querySelector(`.desktop-stream-img[data-monitor="${i}"]`);
-                if (!imgEl) continue;
-
-                const pollMonitor = async () => {
-                    if (!_desktopStreamActive) return;
-                    try {
-                        const r = await fetch(`http://localhost:8007/api/desktop/screenshot?monitor=${i}`, {
-                            signal: AbortSignal.timeout(3000),
-                        });
-                        if (r.ok) {
-                            const data = await r.json();
-                            const frameData = data.screenshot?.data || data.frame;
-                            if (frameData) {
-                                imgEl.src = 'data:image/jpeg;base64,' + frameData;
-                                imgEl.style.display = '';
-                            }
-                        }
-                    } catch (e) { /* retry silently */ }
-                    // Stagger frames: ~5 fps per monitor
-                    if (_desktopStreamActive) setTimeout(pollMonitor, 200);
-                };
-                // Stagger start so monitors don't all fire at once
-                setTimeout(pollMonitor, i * 50);
-            }
+            // Start polling per monitor (unless the space was left while waiting for the backend)
+            if (_desktopStreamActive && gen === _desktopStreamGen) startPolling(grid);
+            else _desktopStreamActive = false;
         };
-        setTimeout(startDesktopStream, 1000);
+        const stopDesktopStream = () => {
+            _desktopStreamActive = false;
+            _desktopStreamGen += 1;
+            if (this._klickMarken) this._klickMarken.stop();
+        };
+        this._desktopStream = { start: startDesktopStream, stop: stopDesktopStream, isActive: () => _desktopStreamActive };
+        setTimeout(() => { if (this._insideDesktopDashboard) startDesktopStream(); }, 1000);
 
         // Click-dot overlay: listen for eyeterm_click_dots IPC and draw on per-monitor canvases
         if (window.vibemind && window.vibemind.onPythonMessage) {
@@ -3937,6 +3919,7 @@ class MultiverseApp {
      */
     exitDesktopDashboard() {
         if (!this._insideDesktopDashboard) return;
+        if (this._desktopStream) this._desktopStream.stop();   // no pictures asked behind the closed panel
 
         const panel = document.getElementById('vapi-panel');
         if (panel) {
@@ -3966,13 +3949,13 @@ class MultiverseApp {
                 this.controls.target.lerpVectors(startLookAt, targetLookAt, eased);
 
                 if (progress < 1) {
-                    requestAnimationFrame(zoomOut);
+                    this._cameraStep(zoomOut);
                 } else {
                     this.isNavigating = false;
                     this._insideDesktopDashboard = false;
                 }
             };
-            requestAnimationFrame(zoomOut);
+            this._cameraStep(zoomOut);
         } else {
             this._insideDesktopDashboard = false;
         }
@@ -4021,7 +4004,17 @@ class MultiverseApp {
             );
             const intersects = raycaster.intersectObjects(bubbles);
 
-            if (intersects.length > 0) {
+            const rule = window.VibeEnterTarget;
+            const locked = rule
+                ? !rule.hoverMayReplace({ selectedIndex: this.selectedBubbleIndex, pinned: this.tooltipPinned })
+                : (this.selectedBubbleIndex >= 0 || this.tooltipPinned);
+            if (intersects.length > 0 && locked) {
+                // A selected or pinned tooltip stays: hovering another bubble never replaces it and
+                // never decides what the enter button opens (enter-target.js).
+                const bubble = intersects[0].object;
+                this.hoveredBubbleIndex = bubbles.indexOf(bubble);
+                if (bubble.userData && bubble.userData.id === this.tooltipBubbleId) this.positionTooltipAtBubble(bubble);
+            } else if (intersects.length > 0) {
                 const bubble = intersects[0].object;
                 const index = bubbles.indexOf(bubble);
                 if (index !== this.hoveredBubbleIndex) {
@@ -4056,7 +4049,13 @@ class MultiverseApp {
         if (data.node_count) stats.push(`${data.node_count} ideas`);
         if (data.numbered_title) stats.push(data.numbered_title);
         if (descEl) descEl.textContent = stats.length ? stats.join(' · ') : '';
-        if (enterBtn) enterBtn.classList.remove('hidden');
+        if (enterBtn) {
+            // the button says what it opens
+            enterBtn.textContent = window.VibeEnterTarget
+                ? window.VibeEnterTarget.label(bubble.userData.title)
+                : '▶ ' + (bubble.userData.title || 'Bubble');
+            enterBtn.classList.remove('hidden');
+        }
         if (bubbleInfo) bubbleInfo.classList.remove('hidden');
         if (infoPanel) infoPanel.classList.remove('hidden');
 
@@ -4357,7 +4356,7 @@ class MultiverseApp {
         // Animate camera zooming into the bubble
         const startPosition = this.camera.position.clone();
         const startLookAt = this.controls.target.clone();
-        const duration = 800; // ms
+        const duration = this._moveDuration(800); // ms
         const startTime = Date.now();
         
         const updateCamera = () => {
@@ -4380,7 +4379,9 @@ class MultiverseApp {
             }
             
             if (progress < 1) {
-                requestAnimationFrame(updateCamera);
+                // _cameraStep: a covered window gets no animation frames; with requestAnimationFrame alone
+                // the bubble never opened there and the navigation stayed locked (measured 2026-11-23).
+                this._cameraStep(updateCamera);
             } else {
                 // Animation complete
                 this.isNavigating = false;
@@ -4404,11 +4405,15 @@ class MultiverseApp {
     exitBubbleWithAnimation(onComplete) {
         if (this.isNavigating || !this.isInsideBubble) {
             console.log('[Multiverse] Cannot exit - already navigating or not inside bubble');
+            // exitSpace put the overlay up before asking for this; nothing else takes it down.
+            const overlay = document.getElementById('transition-overlay');
+            if (overlay) overlay.classList.remove('active');
             if (onComplete) onComplete();
             return;
         }
         
         console.log('[Multiverse] Exiting bubble with animation');
+        this.bubbleLeftAt = Date.now();   // a scene click right after this opens no space (space-pick.js)
         
         this.isNavigating = true;
         
@@ -4421,7 +4426,7 @@ class MultiverseApp {
         // Animate camera zooming out
         const startPosition = this.camera.position.clone();
         const startLookAt = this.controls.target.clone();
-        const duration = 600; // ms
+        const duration = this._moveDuration(600); // ms
         const startTime = Date.now();
         
         const updateCamera = () => {
@@ -4437,7 +4442,9 @@ class MultiverseApp {
             this.controls.target.lerpVectors(startLookAt, spacePosition, eased);
             
             if (progress < 1) {
-                requestAnimationFrame(updateCamera);
+                // _cameraStep: a covered window gets no animation frames; with requestAnimationFrame alone
+                // the bubble never opened there and the navigation stayed locked (measured 2026-11-23).
+                this._cameraStep(updateCamera);
             } else {
                 // Animation complete
                 this.isNavigating = false;
@@ -4867,7 +4874,7 @@ class MultiverseApp {
         for (const [spaceId, space] of Object.entries(this.spaces)) {
             if (space.agent && space.agent.slug === agentSlug) {
                 if (this.currentSpace !== spaceId) {
-                    this.navigateToSpace(spaceId);
+                    this.navigateToSpace(spaceId, { quelle: 'agent' });
                 }
                 break;
             }
@@ -4941,6 +4948,16 @@ class MultiverseApp {
      */
     enterCurrentSelection() {
         if (this.currentSpace === 'ideas' && this.selectedBubbleIndex >= 0) {
+            // The same way as the enter button (bubble-navigation.js). The camera move alone does
+            // not open the bubble: without the mark that the user wants in, the answer of the
+            // backend is taken for an automatic re-entry and dropped, and the canvas never appeared
+            // (Enter key and "enter selection" by voice, found 2026-11-23).
+            if (window.bubbleNavigation && window.bubbleNavigation.enterSpace && this.selectedBubbleId != null) {
+                const bubbleId = this.selectedBubbleId; // enterSpace clears the selection
+                if (window.vibemind) window.vibemind.enterBubble(bubbleId);
+                window.bubbleNavigation.enterSpace(bubbleId);
+                return;
+            }
             this.enterBubbleWithAnimation(this.selectedBubbleIndex, () => {
                 // Notify backend of entering bubble
                 if (window.vibemind) {
@@ -5031,9 +5048,14 @@ class MultiverseApp {
             const progress = project.userData.progress || 0;
             descEl.textContent = `Status: ${status} | Progress: ${progress}%`;
         }
-        if (enterBtn) enterBtn.classList.remove('hidden');
+        if (enterBtn) {
+            enterBtn.textContent = window.VibeEnterTarget
+                ? window.VibeEnterTarget.label(project.userData.title || 'Project')
+                : '▶';
+            enterBtn.classList.remove('hidden');
+        }
         if (infoPanel) infoPanel.classList.remove('hidden');
-        
+
         console.log('[Multiverse] Selected project:', project.userData.title, 'index:', index);
     }
     

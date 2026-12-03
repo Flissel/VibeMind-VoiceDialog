@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
     <meta charset="UTF-8">
-    <title>Blue Rose — Journal</title>
+    <title>Blue Rose — Tagebuch</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
-            background: #0a0a14;
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            color: #e0e0e0;
+            background: var(--vm-bg-deep, #0a0a14);
+            font-family: var(--vm-font, 'Segoe UI', system-ui, sans-serif);
+            color: var(--vm-text-primary, #e0e0e0);
             height: 100vh;
             overflow: hidden;
             display: flex;
@@ -22,13 +22,13 @@
             align-items: center;
             justify-content: space-between;
             padding: 12px 24px;
-            background: linear-gradient(135deg, #0d1117 0%, #161b22 100%);
-            border-bottom: 1px solid rgba(51,102,204,0.2);
+            background: linear-gradient(135deg, var(--vm-bg-mid, #0d1117) 0%, var(--vm-bg-surface, #161b22) 100%);
+            border-bottom: 1px solid rgba(var(--space-accent-rgb, 51,102,204),0.2);
         }
         .journal-title {
             font-size: 18px;
             font-weight: 600;
-            color: #c9d1d9;
+            color: var(--vm-text-primary, #c9d1d9);
         }
         .journal-title .rose { margin-right: 8px; filter: hue-rotate(200deg) saturate(1.5) brightness(1.2); }
         .journal-stats {
@@ -36,11 +36,11 @@
             gap: 24px;
         }
         .stat { text-align: center; }
-        .stat-label { font-size: 10px; text-transform: uppercase; color: #8b949e; letter-spacing: 1px; }
+        .stat-label { font-size: 10px; text-transform: uppercase; color: var(--vm-text-secondary, #8b949e); letter-spacing: 1px; }
         .stat-value { font-size: 14px; color: #58a6ff; font-weight: 500; }
         .state-badge {
             font-size: 11px; padding: 2px 10px; border-radius: 12px;
-            background: rgba(51,102,204,0.15); color: #58a6ff; border: 1px solid rgba(51,102,204,0.3);
+            background: rgba(var(--space-accent-rgb, 51,102,204),0.15); color: #58a6ff; border: 1px solid rgba(var(--space-accent-rgb, 51,102,204),0.3);
         }
 
         /* Book container */
@@ -186,8 +186,8 @@
             transform: translateY(-50%);
             width: 44px; height: 44px;
             border-radius: 50%;
-            border: 1px solid rgba(51,102,204,0.3);
-            background: rgba(13,17,23,0.85);
+            border: 1px solid rgba(var(--space-accent-rgb, 51,102,204),0.3);
+            background: var(--vm-panel-bg, rgba(13,17,23,0.85));
             color: #58a6ff;
             font-size: 20px;
             cursor: pointer;
@@ -197,7 +197,7 @@
             transition: all 0.2s;
             z-index: 10;
         }
-        .nav-arrow:hover { background: rgba(51,102,204,0.2); border-color: #58a6ff; }
+        .nav-arrow:hover { background: rgba(var(--space-accent-rgb, 51,102,204),0.2); border-color: #58a6ff; }
         .nav-arrow:disabled { opacity: 0.3; cursor: default; }
         .nav-arrow.left { left: -56px; }
         .nav-arrow.right { right: -56px; }
@@ -221,8 +221,8 @@
         .recommend-btn {
             margin: 0 24px 16px;
             padding: 10px 20px;
-            background: linear-gradient(135deg, rgba(51,102,204,0.15), rgba(51,102,204,0.08));
-            border: 1px solid rgba(51,102,204,0.3);
+            background: linear-gradient(135deg, rgba(var(--space-accent-rgb, 51,102,204),0.15), rgba(var(--space-accent-rgb, 51,102,204),0.08));
+            border: 1px solid rgba(var(--space-accent-rgb, 51,102,204),0.3);
             border-radius: 8px;
             color: #58a6ff;
             font-size: 14px;
@@ -230,7 +230,7 @@
             transition: all 0.2s;
             text-align: center;
         }
-        .recommend-btn:hover { background: rgba(51,102,204,0.25); }
+        .recommend-btn:hover { background: rgba(var(--space-accent-rgb, 51,102,204),0.25); }
         .recommend-btn.loading { opacity: 0.6; pointer-events: none; }
 
         /* Page counter */
@@ -238,31 +238,34 @@
             text-align: center;
             padding: 8px;
             font-size: 12px;
-            color: #8b949e;
+            color: var(--vm-text-secondary, #8b949e);
         }
     </style>
 </head>
 <body>
     <div class="journal-header">
-        <span class="journal-title"><span class="rose">&#127801;</span>Blue Rose — Journal</span>
+        <span class="journal-title"><span class="rose">&#127801;</span>Blue Rose — Tagebuch</span>
         <div class="journal-stats">
             <div class="stat">
-                <div class="stat-label">Time</div>
+                <div class="stat-label">Zeit</div>
                 <div class="stat-value" id="stat-time">—</div>
             </div>
             <div class="stat">
-                <div class="stat-label">Mood</div>
+                <div class="stat-label">Stimmung</div>
                 <div class="stat-value" id="stat-mood">—</div>
             </div>
             <div class="stat">
-                <div class="stat-label">Category</div>
+                <div class="stat-label">Kategorie</div>
                 <div class="stat-value" id="stat-category">—</div>
             </div>
-            <span class="state-badge" id="state-badge">idle</span>
+            <span class="state-badge" id="state-badge">ruhig</span>
         </div>
     </div>
 
-    <button class="recommend-btn" id="recommend-btn">What should I do next?</button>
+    <!-- Back to the personal space (blue-rose.html); the journal is one view of the tab Blue Rose. -->
+    <button class="recommend-btn" id="home-btn" style="margin-bottom:0">&#8249; Dein Bereich</button>
+    <button class="recommend-btn" id="recommend-btn" style="margin-bottom:0">Was soll ich als Nächstes tun?</button>
+    <div id="recommend-answer" role="status" aria-live="polite" style="min-height:20px;margin:6px auto 10px;text-align:center;font-size:13px;color:var(--vm-text-primary, #e0e0e0)"></div>
 
     <div class="book-container">
         <div class="book">
@@ -284,9 +287,15 @@
         var container = document.getElementById('pages-container');
 
         var WINDOW_NAMES = {
-            early_morning: 'Early Morning', morning: 'Morning', midday: 'Midday',
-            afternoon: 'Afternoon', evening: 'Evening', night: 'Night'
+            early_morning: 'Früher Morgen', morning: 'Morgen', midday: 'Mittag',
+            afternoon: 'Nachmittag', evening: 'Abend', night: 'Nacht'
         };
+        // Lauf 39: moods and states come from Flowzen in English; the page names them in German, unknown ones as sent.
+        var MOOD_NAMES = {
+            energized: 'energiegeladen', focused: 'fokussiert', calm: 'ruhig', tired: 'müde', anxious: 'unruhig'
+        };
+        var STATE_NAMES = { idle: 'ruhig', thinking: 'denkt nach', active: 'aktiv' };
+        function moodName(mood) { return MOOD_NAMES[mood] || mood || ''; }
         var MOOD_EMOJI = {
             energized: '\u26A1', focused: '\uD83C\uDFAF', calm: '\uD83C\uDF3F', tired: '\uD83D\uDCA4', anxious: '\u26A0\uFE0F'
         };
@@ -316,7 +325,7 @@
 
             var emoji = MOOD_EMOJI[entry.mood] || '';
             var windowName = WINDOW_NAMES[entry.time_window] || entry.time_window || '';
-            var source = entry.source === 'manual' ? '\uD83C\uDF39 On request' : '\u23F0 Every 30 min';
+            var source = entry.source === 'manual' ? '\uD83C\uDF39 Auf Wunsch' : '\u23F0 Alle 30 Minuten';
 
             // Build DOM safely using textContent
             var header = document.createElement('div');
@@ -334,7 +343,7 @@
 
             var moodLine = document.createElement('div');
             moodLine.className = 'page-mood-line';
-            moodLine.textContent = emoji + ' ' + (entry.mood || '') + ' \u00B7 Energy ' + (entry.energy || '?') + '/10 \u00B7 ' + (entry.intent_count || 0) + ' activities \u00B7 ' + (entry.category || '');
+            moodLine.textContent = emoji + ' ' + moodName(entry.mood) + ' \u00B7 Energie ' + (entry.energy || '?') + '/10 \u00B7 ' + (entry.intent_count || 0) + ' Aktivitäten \u00B7 ' + (entry.category || '');
 
             var textDiv = document.createElement('div');
             textDiv.className = 'page-text';
@@ -365,20 +374,20 @@
                 if (logId) {
                     var acceptBtn = document.createElement('button');
                     acceptBtn.className = 'accept-btn';
-                    acceptBtn.textContent = '\u2713 I did this';
+                    acceptBtn.textContent = '\u2713 Erledigt';
                     acceptBtn.onclick = function() {
                         if (window.flowzenBridge) {
                             window.flowzenBridge.sendToPython({ type: 'flowzen_accept', recommendation_log_id: logId });
                         }
                         acceptBtn.disabled = true;
-                        acceptBtn.textContent = '\u2713 Accepted';
+                        acceptBtn.textContent = '\u2713 Angenommen';
                         acceptBtn.classList.add('accepted');
                         if (skipBtn) skipBtn.style.display = 'none';
                     };
 
                     var skipBtn = document.createElement('button');
                     skipBtn.className = 'skip-btn';
-                    skipBtn.textContent = '\u2192 Skip';
+                    skipBtn.textContent = '\u2192 Überspringen';
                     skipBtn.onclick = function() {
                         acceptDiv.style.display = 'none';
                     };
@@ -415,12 +424,12 @@
                 emptyState.appendChild(iconSpan);
 
                 var line1 = document.createElement('span');
-                line1.textContent = 'No journal entries yet...';
+                line1.textContent = 'Noch keine Tagebucheinträge …';
                 emptyState.appendChild(line1);
 
                 var line2 = document.createElement('span');
                 line2.style.fontSize = '13px';
-                line2.textContent = 'Press the button above to create your first entry';
+                line2.textContent = 'Drück den Knopf oben, um den ersten Eintrag anzulegen';
                 emptyState.appendChild(line2);
 
                 empty.appendChild(emptyState);
@@ -468,7 +477,7 @@
             document.getElementById('prev-btn').disabled = currentPage <= 0;
             document.getElementById('next-btn').disabled = currentPage >= pageElements.length - 1;
             if (entries.length > 0) {
-                document.getElementById('page-counter').textContent = (currentPage + 1) + ' of ' + entries.length;
+                document.getElementById('page-counter').textContent = (currentPage + 1) + ' von ' + entries.length;
             }
         }
 
@@ -483,11 +492,23 @@
         });
 
         // Recommend button
+        document.getElementById('home-btn').addEventListener('click', function() {
+            if (window.blueRose) window.blueRose.page('bereich');
+        });
         document.getElementById('recommend-btn').addEventListener('click', function() {
             var btn = this;
+            var answer = document.getElementById('recommend-answer');
+            function done(text) {
+                btn.classList.remove('loading'); btn.textContent = 'Was soll ich als Nächstes tun?';
+                answer.textContent = text;
+            }
+            if (!window.blueRose || !window.blueRose.recommend) { done('Die Empfehlung ist hier nicht verfügbar.'); return; }
             btn.classList.add('loading');
-            btn.textContent = 'Thinking...';
-            if (window.flowzenDiary) window.flowzenDiary.recommend();
+            btn.textContent = 'Denke nach …';
+            answer.textContent = '';
+            window.blueRose.recommend({ stunde: new Date().getHours() }).then(function(result) {
+                done((result && result.text) || 'Das hat nicht geklappt.');
+            }, function() { done('Das hat nicht geklappt.'); });
         });
 
         // Register handlers via contextBridge (contextIsolation-safe)
@@ -508,13 +529,13 @@
                     var badge = document.getElementById('state-badge');
 
                     if (timeEl && data.current_time_window) timeEl.textContent = WINDOW_NAMES[data.current_time_window] || data.current_time_window;
-                    if (moodEl && data.mood) moodEl.textContent = data.mood;
+                    if (moodEl && data.mood) moodEl.textContent = moodName(data.mood);
                     if (catEl && data.category) catEl.textContent = data.category;
-                    if (badge && data.state) { badge.textContent = data.state; badge.className = 'state-badge ' + data.state; }
+                    if (badge && data.state) { badge.textContent = STATE_NAMES[data.state] || data.state; badge.className = 'state-badge ' + data.state; }
                 },
                 recommendDone: function(data) {
                     var btn = document.getElementById('recommend-btn');
-                    if (btn) { btn.classList.remove('loading'); btn.textContent = 'What should I do next?'; }
+                    if (btn) { btn.classList.remove('loading'); btn.textContent = 'Was soll ich als Nächstes tun?'; }
                     if (data && data.recommendation) {
                         this.updateStatus({
                             mood: data.recommendation.mood,
