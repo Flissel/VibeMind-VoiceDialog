@@ -325,6 +325,68 @@ test('info.zusatzArgumente traegt das Haken-Argument fuer webPreferences.additio
   assert.deepEqual(ohne.client.info.zusatzArgumente, []);
 });
 
+// ---------- Faehigkeiten (P5a) ----------
+
+test('faehigkeiten: Haken laeuft vor verbindung.start(), sendePush geht als push an die Ansichten, stop raeumt ab', { timeout: 5000 }, (t) => {
+  const reihenfolge = [];
+  let hilfen = null;
+  const { client, verbindung } = neu(t, {
+    faehigkeiten: (v, h) => {
+      reihenfolge.push(['haken', v.aufrufe.length]);
+      hilfen = h;
+      return { stop: () => reihenfolge.push(['griff.stop']) };
+    },
+  });
+  client.start();
+  assert.deepEqual(reihenfolge, [['haken', 0]], 'vor start(): noch kein Aufruf an der Verbindung');
+  assert.deepEqual(verbindung.aufrufe, [['start']]);
+  const pushes = [];
+  client.on('push', (k, p) => pushes.push([k, p]));
+  hilfen.sendePush('app:openUrl', { url: 'rowboat://chat/x' });
+  assert.deepEqual(pushes, [['app:openUrl', { url: 'rowboat://chat/x' }]]);
+  client.stop();
+  assert.deepEqual(reihenfolge, [['haken', 0], ['griff.stop']]);
+});
+
+test('faehigkeiten: wirft der Haken, verbindet die Fassade trotzdem (ohne Rueckrufe) und warnt', { timeout: 5000 }, (t) => {
+  const warnungen = [];
+  const { client, verbindung } = neu(t, {
+    logger: { ...stillerLogger, warn: (x) => warnungen.push(x) },
+    faehigkeiten: () => { throw new Error(`kaputt ${TOKEN}`); },
+  });
+  client.start();
+  assert.deepEqual(verbindung.aufrufe, [['start']]);
+  assert.ok(warnungen.some((w) => /Faehigkeiten/.test(w)), warnungen.join('|'));
+  ohneToken(warnungen, 'Warnung');
+  client.stop();
+});
+
+test('faehigkeiten: mit registriereFaehigkeiten an einer echten P3-Verbindung stehen sie im hello', { timeout: 5000 }, (t) => {
+  const { createRowboatDirektVerbindung } = require('./rowboat-direkt-verbindung');
+  const { registriereFaehigkeiten, ANGEBOTEN } = require('./rowboat-direkt-faehigkeiten');
+  const gesendet = [];
+  class FalscherSocket extends EventEmitter {
+    constructor() { super(); this.readyState = 1; setImmediate(() => this.emit('open')); }
+    send(x) { gesendet.push(JSON.parse(x)); }
+    terminate() { this.readyState = 3; }
+  }
+  let echte;
+  const client = new RowboatDirektClient({
+    ladeKonfig: () => ({ baseUrl: BASIS, token: TOKEN }),
+    rendererDist: tempDist(t),
+    erzeugeVerbindung: (opts) => { echte = createRowboatDirektVerbindung({ ...opts, WebSocket: FalscherSocket, welcomeTimeoutMs: 999999 }); return echte; },
+    faehigkeiten: (v, h) => registriereFaehigkeiten(v, { ...h, shell: { openExternal: async () => {} }, logger: stillerLogger }),
+    logger: stillerLogger,
+  });
+  client.start();
+  return new Promise((resolve) => setImmediate(() => {
+    assert.equal(gesendet[0].type, 'hello');
+    assert.deepEqual([...gesendet[0].capabilities].sort(), [...ANGEBOTEN].sort());
+    client.stop();
+    resolve();
+  }));
+});
+
 // ---------- Freigabeliste fuer den Preload (P5a) ----------
 
 function falscheAnsicht() {

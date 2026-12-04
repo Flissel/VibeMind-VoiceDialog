@@ -16,6 +16,8 @@
  *                        schmale P4-Fassung (nur kern und turns).
  *   Ereignisse           'connected' ({ invokeChannels, preloadPath }), 'disconnected' (reason), 'push' (kanal, payload)
  *   showApp()            false (es gibt kein eigenes Rowboat-Fenster)
+ *   deps.faehigkeiten    (verbindung, { sendePush }) => { stop() }: richtet die Rueckrufe des Kerns ein, vor
+ *                        verbindung.start(); P6 uebergibt registriereFaehigkeiten mit den Electron-Teilen.
  *   kanalListe()         Freigabeliste { invoke, push, send } fuer den Preload (P5a)
  *   ansichtAnmelden(wc)  meldet den sendSync-Zuhoerer fuer diese Liste auf wc.ipc an (vor dem Laden!)
  *   workspaceZugang()    { baseUrl, token } fuer den app://workspace-Proxy (rowboat-direkt-protokoll.js);
@@ -100,6 +102,8 @@ class RowboatDirektClient extends EventEmitter {
   #ladeKonfig;
   #erzeugeVerbindung;
   #router;
+  #faehigkeiten;
+  #faehigkeitenGriff = null;
   #serverKanaele = new Set(manifest.server);
   #ctx;
 
@@ -108,6 +112,7 @@ class RowboatDirektClient extends EventEmitter {
     this.#ladeKonfig = deps.ladeKonfig || (() => ladeFernKonfig());
     this.#erzeugeVerbindung = deps.erzeugeVerbindung || createRowboatDirektVerbindung;
     this.#router = deps.router || erzeugeRouter(deps.routerOptionen || {});
+    this.#faehigkeiten = deps.faehigkeiten || null;
     this.rendererDist = deps.rendererDist !== undefined ? deps.rendererDist : rendererDistPfad();
     this.preloadPath = deps.preloadPath || PRELOAD_PFAD;
     this.clientVersion = deps.clientVersion;
@@ -169,6 +174,7 @@ class RowboatDirektClient extends EventEmitter {
     }
     this.#konfig = { baseUrl: konfig.baseUrl, token: konfig.token };
     this.#verbindung = verbindung;
+    this.#faehigkeitenEinrichten(verbindung);
     this.#ctx = Object.freeze({
       verbindung,
       serverKanaele: this.#serverKanaele,
@@ -190,8 +196,30 @@ class RowboatDirektClient extends EventEmitter {
   stop() {
     const verbindung = this.#verbindung;
     this._gestartet = false;
+    const griff = this.#faehigkeitenGriff;
+    this.#faehigkeitenGriff = null;
+    if (griff && typeof griff.stop === 'function') {
+      try {
+        griff.stop();
+      } catch {
+        // Aufraeumen darf stop() nicht verhindern
+      }
+    }
     if (verbindung) verbindung.stop();
     this._unten(GRUND.GESTOPPT);
+  }
+
+  /** Rueckrufe des Kerns (rowboat-direkt-faehigkeiten.js) vor verbindung.start(), damit sie im hello stehen. */
+  #faehigkeitenEinrichten(verbindung) {
+    if (typeof this.#faehigkeiten !== 'function') return;
+    try {
+      this.#faehigkeitenGriff = this.#faehigkeiten(verbindung, {
+        sendePush: (kanal, payload) => this.emit('push', kanal, payload),
+      }) || null;
+    } catch {
+      this.#faehigkeitenGriff = null;
+      this._warn('Faehigkeiten nicht eingerichtet; der Kern sieht VibeMind ohne Rueckrufe');
+    }
   }
 
   invoke(kanal, args) {
