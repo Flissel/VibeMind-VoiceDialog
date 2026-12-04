@@ -8,7 +8,7 @@ const util = require('node:util');
 const vm = require('node:vm');
 
 const {
-  GRUND, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
+  GRUND, KANAL_LISTE_KANAL, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
 } = require('./rowboat-direkt-client');
 const { RowboatDirektFehler } = require('./rowboat-direkt-verbindung');
 const { RowboatFernKonfigFehler } = require('./rowboat-direkt-konfig');
@@ -323,6 +323,93 @@ test('info.zusatzArgumente traegt das Haken-Argument fuer webPreferences.additio
   ohne.client.start();
   ohne.verbindung.melde();
   assert.deepEqual(ohne.client.info.zusatzArgumente, []);
+});
+
+// ---------- Freigabeliste fuer den Preload (P5a) ----------
+
+function falscheAnsicht() {
+  const zuhoerer = new Map();
+  const wc = {
+    mainFrame: { name: 'haupt' },
+    ipc: {
+      on: (k, fn) => zuhoerer.set(k, fn),
+      removeListener: (k, fn) => { if (zuhoerer.get(k) === fn) zuhoerer.delete(k); },
+    },
+  };
+  return { wc, zuhoerer };
+}
+
+test('kanalListe: invoke = Manifest-invoke, push = Manifest-push plus eigene Pushes, send leer', { timeout: 5000 }, (t) => {
+  const { EIGENE_PUSHES } = require('./rowboat-direkt-router');
+  const { client } = neu(t);
+  const liste = client.kanalListe();
+  assert.deepEqual(liste.invoke, manifest.invoke);
+  for (const k of [...manifest.push, ...EIGENE_PUSHES]) assert.ok(liste.push.includes(k), k);
+  assert.equal(new Set(liste.push).size, liste.push.length);
+  assert.deepEqual(liste.send, []);
+  const mitExtra = neu(t, { router: Object.assign(async () => null, { pushKanaele: ['vibemind:extraPush'] }) });
+  assert.ok(mitExtra.client.kanalListe().push.includes('vibemind:extraPush'));
+  const ohne = neu(t, { router: async () => null });
+  assert.deepEqual(ohne.client.kanalListe().push, manifest.push);
+});
+
+test('ansichtAnmelden: Zuhoerer nur auf dieser Ansicht, Liste nur fuer den Hauptrahmen, Abmeldung', { timeout: 5000 }, (t) => {
+  const { client } = neu(t);
+  const { wc, zuhoerer } = falscheAnsicht();
+  const ab = client.ansichtAnmelden(wc);
+  assert.deepEqual([...zuhoerer.keys()], [KANAL_LISTE_KANAL]);
+  const haupt = { senderFrame: wc.mainFrame };
+  zuhoerer.get(KANAL_LISTE_KANAL)(haupt);
+  assert.deepEqual(haupt.returnValue, client.kanalListe());
+  const unter = { senderFrame: { name: 'unterrahmen' } };
+  zuhoerer.get(KANAL_LISTE_KANAL)(unter);
+  assert.deepEqual(unter.returnValue, { invoke: [], push: [], send: [] });
+  ohneToken(haupt.returnValue, 'Freigabeliste');
+  ab();
+  assert.equal(zuhoerer.size, 0);
+  assert.ok(fs.readFileSync(path.join(__dirname, 'rowboat-direkt-preload.js'), 'utf8').includes(`'${KANAL_LISTE_KANAL}'`), 'Preload nutzt denselben Kanal');
+});
+
+test('Ende-zu-Ende: Preload holt die Liste der Fassade; Manifest-Kanal geht durch, fremder erreicht ipcRenderer nie', { timeout: 5000 }, async (t) => {
+  const { client } = neu(t);
+  const { wc, zuhoerer } = falscheAnsicht();
+  client.ansichtAnmelden(wc);
+  const aufrufe = [];
+  const freigaben = {};
+  const kontext = vm.createContext({
+    require: (n) => {
+      if (n !== 'electron') throw new Error('nur electron');
+      return {
+        contextBridge: { exposeInMainWorld: (name, api) => { freigaben[name] = api; } },
+        ipcRenderer: {
+          sendSync: (k) => { const ev = { senderFrame: wc.mainFrame }; const fn = zuhoerer.get(k); if (fn) fn(ev); return ev.returnValue; },
+          invoke: async (k, a) => { aufrufe.push(['invoke', k, a]); return { ok: k }; },
+          send: (k) => aufrufe.push(['send', k]),
+          on: (k) => aufrufe.push(['on', k]),
+          removeListener() {},
+        },
+        webUtils: {}, webFrame: {},
+      };
+    },
+    process: { argv: [] }, atob, TextDecoder,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'rowboat-direkt-preload.js'), 'utf8'), kontext);
+  const { ipc } = freigaben;
+  assert.deepEqual(await ipc.invoke('workspace:stat', { path: 'a' }), { ok: 'workspace:stat' });
+  assert.deepEqual(await ipc.invoke('konzept:gezeichnetZeigen', { path: 'b' }), { ok: 'konzept:gezeichnetZeigen' });
+  for (const fremd of ['vibemind:interneSache', 'rowboat-status', 'ptt:start']) {
+    await assert.rejects(ipc.invoke(fremd, {}), /nicht freigegeben/);
+    assert.throws(() => ipc.on(fremd, () => {}), /nicht freigegeben/);
+    assert.throws(() => ipc.send(fremd, {}), /nicht freigegeben/);
+  }
+  ipc.on('menu:command', () => {});
+  ipc.on('runs:events', () => {});
+  assert.deepEqual(aufrufe, [
+    ['invoke', 'workspace:stat', { path: 'a' }],
+    ['invoke', 'konzept:gezeichnetZeigen', { path: 'b' }],
+    ['on', 'menu:command'],
+    ['on', 'runs:events'],
+  ]);
 });
 
 test('passt an attachEmbedIpc: Handler je Manifest-Kanal, Aufruf und Push laufen durch die Fassade', async (t) => {

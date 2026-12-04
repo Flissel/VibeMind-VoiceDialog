@@ -16,13 +16,22 @@ function hakenArg(objekt) {
   return `--vibemind-haken=${b64url(JSON.stringify(objekt))}`;
 }
 
-function fakeElectron() {
+const KANAL_LISTE = 'rowboat-direkt:kanaele';
+// Erfundene Freigabeliste, wie sie der Hauptprozess je Ansicht per sendSync liefert.
+const LISTE = { invoke: ['workspace:stat', 'analytics:bootstrap'], push: ['runs:events', 'app:openUrl'], send: [] };
+
+function fakeElectron(liste = LISTE) {
   const aufrufe = [];
   const zuhoerer = new Map();
   const freigaben = [];
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => freigaben.push({ name, api }) },
     ipcRenderer: {
+      sendSync: (ch, ...rest) => {
+        aufrufe.push(['sendSync', ch, ...rest]);
+        if (typeof liste === 'function') return liste(ch);
+        return ch === KANAL_LISTE ? liste : undefined;
+      },
       invoke: (ch, args) => { aufrufe.push(['invoke', ch, args]); return Promise.resolve({ antwort: ch }); },
       send: (ch, args) => { aufrufe.push(['send', ch, args]); },
       on: (ch, fn) => { aufrufe.push(['on', ch]); zuhoerer.set(ch, fn); },
@@ -35,8 +44,8 @@ function fakeElectron() {
 }
 
 // Wie Electrons Sandbox: nur 'electron' ist ladbar; process.env darf nicht gelesen werden.
-function lade(argv) {
-  const f = fakeElectron();
+function lade(argv, liste) {
+  const f = fakeElectron(liste);
   const code = fs.readFileSync(path.join(__dirname, DATEI), 'utf8');
   const kontext = vm.createContext({
     require: (name) => {
@@ -76,8 +85,8 @@ test('ohne Haken: ipc, featureFlags, electronUtils – kein vibemind', () => {
   assert.deepEqual({ ...nachName.featureFlags }, { spaces: false, konzeptGast: false });
 });
 
-test('ipc spiegelt Rowboats Preload: invoke, send, on mit Abmeldung; Handler bekommt nur die Daten', async () => {
-  const { nachName, aufrufe, zuhoerer } = lade([]);
+test('ipc spiegelt Rowboats Preload: invoke, send, on mit Abmeldung; Handler bekommt nur die Daten', { timeout: 5000 }, async () => {
+  const { nachName, aufrufe, zuhoerer } = lade([], { ...LISTE, send: ['x:y'] });
   const { ipc } = nachName;
   assert.deepEqual(await ipc.invoke('workspace:stat', { path: 'a.md' }), { antwort: 'workspace:stat' });
   ipc.send('x:y', { a: 1 });
@@ -89,11 +98,87 @@ test('ipc spiegelt Rowboats Preload: invoke, send, on mit Abmeldung; Handler bek
   ab();
   assert.equal(zuhoerer.has('runs:events'), false);
   assert.deepEqual(aufrufe, [
+    ['sendSync', KANAL_LISTE],
     ['invoke', 'workspace:stat', { path: 'a.md' }],
     ['send', 'x:y', { a: 1 }],
     ['on', 'runs:events'],
     ['removeListener', 'runs:events'],
   ]);
+});
+
+// ---------- Freigabeliste ----------
+
+const SCHRAEG = ['gibt:esnicht', 'ptt:start', '__proto__', 'constructor', 'toString', KANAL_LISTE, '', 42, null, undefined, { toString: () => 'workspace:stat' }];
+
+test('Freigabe: invoke ausserhalb der Liste wird abgelehnt und erreicht ipcRenderer.invoke nie', { timeout: 5000 }, async () => {
+  const { nachName, aufrufe } = lade([]);
+  for (const kanal of SCHRAEG) {
+    const err = await nachName.ipc.invoke(kanal, { a: 1 }).then(() => null, (e) => e);
+    assert.ok(err && typeof err.message === 'string', String(kanal)); // Error aus dem vm-Kontext
+    assert.match(err.message, /nicht freigegeben/, String(kanal));
+  }
+  assert.equal(aufrufe.filter((a) => a[0] === 'invoke').length, 0);
+  assert.deepEqual(await nachName.ipc.invoke('analytics:bootstrap', null), { antwort: 'analytics:bootstrap' });
+});
+
+test('Freigabe: on nur fuer Push-Kanaele der Liste, sonst Fehler ohne ipcRenderer.on', { timeout: 5000 }, () => {
+  const { nachName, aufrufe } = lade([]);
+  for (const kanal of SCHRAEG) {
+    assert.throws(() => nachName.ipc.on(kanal, () => {}), /nicht freigegeben/, String(kanal));
+  }
+  assert.throws(() => nachName.ipc.on('workspace:stat', () => {}), /nicht freigegeben/, 'invoke-Kanal ist kein Push');
+  assert.equal(typeof nachName.ipc.on('app:openUrl', () => {}), 'function');
+  assert.deepEqual(aufrufe.filter((a) => a[0] === 'on'), [['on', 'app:openUrl']]);
+});
+
+test('Freigabe: send mit leerer send-Liste immer Fehler, ipcRenderer.send nie', { timeout: 5000 }, () => {
+  const { nachName, aufrufe } = lade([]);
+  for (const kanal of [...SCHRAEG, 'workspace:stat', 'runs:events']) {
+    assert.throws(() => nachName.ipc.send(kanal, {}), /nicht freigegeben/, String(kanal));
+  }
+  assert.equal(aufrufe.filter((a) => a[0] === 'send').length, 0);
+});
+
+test('Freigabe: Liste genau einmal beim Laden geholt; spaetere Aenderung im Hauptprozess wirkt nicht', { timeout: 5000 }, async () => {
+  const liste = { invoke: ['workspace:stat'], push: [], send: [] };
+  const { nachName, aufrufe } = lade([], liste);
+  liste.invoke.push('server:rotateKey');
+  await assert.rejects(nachName.ipc.invoke('server:rotateKey', null), /nicht freigegeben/);
+  await nachName.ipc.invoke('workspace:stat', null);
+  assert.deepEqual(aufrufe.filter((a) => a[0] === 'sendSync'), [['sendSync', KANAL_LISTE]]);
+});
+
+test('Freigabe: kaputte oder fehlende Liste sperrt alles (fail closed), Preload laedt trotzdem', { timeout: 5000 }, async () => {
+  const faelle = [
+    () => { throw new Error('kein Zuhoerer'); },
+    () => undefined,
+    () => null,
+    () => 'workspace:stat',
+    () => ({ invoke: 'workspace:stat', push: { 0: 'runs:events' } }),
+    () => ['workspace:stat'],
+  ];
+  for (const liefere of faelle) {
+    const { nachName, freigaben, aufrufe } = lade([], liefere);
+    assert.deepEqual(freigaben.map((x) => x.name), ['ipc', 'featureFlags', 'electronUtils']);
+    await assert.rejects(nachName.ipc.invoke('workspace:stat', null), /nicht freigegeben/);
+    assert.throws(() => nachName.ipc.on('runs:events', () => {}), /nicht freigegeben/);
+    assert.equal(aufrufe.filter((a) => a[0] !== 'sendSync').length, 0);
+  }
+});
+
+test('Freigabe: nur Texte in den Listen zaehlen; der Listen-Kanal selbst ist nie freigegeben', { timeout: 5000 }, async () => {
+  const { nachName, aufrufe } = lade([], { invoke: ['workspace:stat', 7, null, { a: 1 }, KANAL_LISTE], push: [KANAL_LISTE], send: [KANAL_LISTE] });
+  await nachName.ipc.invoke('workspace:stat', null);
+  await assert.rejects(nachName.ipc.invoke(KANAL_LISTE, null), /nicht freigegeben/);
+  assert.throws(() => nachName.ipc.on(KANAL_LISTE, () => {}), /nicht freigegeben/);
+  assert.throws(() => nachName.ipc.send(KANAL_LISTE, null), /nicht freigegeben/);
+  assert.deepEqual(aufrufe.map((a) => a[0]), ['sendSync', 'invoke']);
+});
+
+test('Freigabe: Fehlermeldung kuerzt den Kanalnamen', { timeout: 5000 }, async () => {
+  const { nachName } = lade([]);
+  const err = await nachName.ipc.invoke('x'.repeat(5000), null).then(() => null, (e) => e);
+  assert.ok(err.message.length < 200, err.message.length);
 });
 
 test('electronUtils: getPathForFile ueber webUtils, getZoomFactor ueber webFrame', () => {

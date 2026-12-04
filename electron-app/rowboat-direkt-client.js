@@ -16,6 +16,8 @@
  *                        schmale P4-Fassung (nur kern und turns).
  *   Ereignisse           'connected' ({ invokeChannels, preloadPath }), 'disconnected' (reason), 'push' (kanal, payload)
  *   showApp()            false (es gibt kein eigenes Rowboat-Fenster)
+ *   kanalListe()         Freigabeliste { invoke, push, send } fuer den Preload (P5a)
+ *   ansichtAnmelden(wc)  meldet den sendSync-Zuhoerer fuer diese Liste auf wc.ipc an (vor dem Laden!)
  *   workspaceZugang()    { baseUrl, token } fuer den app://workspace-Proxy (rowboat-direkt-protokoll.js);
  *                        nur im Hauptprozess benutzen, nie an eine Ansicht geben.
  */
@@ -40,6 +42,8 @@ const GRUND = Object.freeze({
 });
 
 const PRELOAD_PFAD = path.join(__dirname, 'rowboat-direkt-preload.js');
+/** Synchroner Kanal, ueber den der Preload seine Freigabeliste holt (gleicher Text in rowboat-direkt-preload.js). */
+const KANAL_LISTE_KANAL = 'rowboat-direkt:kanaele';
 const HAKEN_ARG = '--vibemind-haken=';
 const KANAL_ANZEIGE_MAX = 80;
 
@@ -203,6 +207,34 @@ class RowboatDirektClient extends EventEmitter {
     return false;
   }
 
+  /**
+   * Freigabeliste fuer den Preload: invoke = Manifest-invoke, push = Manifest-push plus die Pushes, die
+   * VibeMind selbst schickt (router.pushKanaele), send = leer (Rowboats Oberflaeche sendet nie).
+   */
+  kanalListe() {
+    const eigene = Array.isArray(this.#router.pushKanaele) ? this.#router.pushKanaele : [];
+    return {
+      invoke: [...this.invokeChannels],
+      push: [...new Set([...manifest.push, ...eigene])],
+      send: [],
+    };
+  }
+
+  /**
+   * Meldet den synchronen Zuhoerer fuer die Freigabeliste auf genau dieser Ansicht an (webContents.ipc, nicht
+   * global). Muss vor dem Laden der Seite stehen, sonst bekommt der Preload keine Liste und sperrt alles.
+   * Unterrahmen bekommen leere Listen. Liefert die Abmeldung.
+   */
+  ansichtAnmelden(webContents) {
+    const zuhoerer = (event) => {
+      event.returnValue = event && event.senderFrame === webContents.mainFrame
+        ? this.kanalListe()
+        : { invoke: [], push: [], send: [] };
+    };
+    webContents.ipc.on(KANAL_LISTE_KANAL, zuhoerer);
+    return () => webContents.ipc.removeListener(KANAL_LISTE_KANAL, zuhoerer);
+  }
+
   _oben() {
     this.state = 'connected';
     this.reason = '';
@@ -231,4 +263,6 @@ class RowboatDirektClient extends EventEmitter {
   }
 }
 
-module.exports = { GRUND, PRELOAD_PFAD, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter };
+module.exports = {
+  GRUND, KANAL_LISTE_KANAL, PRELOAD_PFAD, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
+};

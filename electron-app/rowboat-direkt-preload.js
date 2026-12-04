@@ -6,7 +6,9 @@
  * (apps/x/apps/preload/src/preload.ts im Fork):
  *   window.ipc           invoke / send / on (on liefert die Abmeldung). invoke landet bei den Handlern, die
  *                        attachEmbedIpc (rowboat-embed-view.js) je Kanal auf genau dieser Ansicht anmeldet;
- *                        dahinter steht die Direkt-Fassade (rowboat-direkt-client.js).
+ *                        dahinter steht die Direkt-Fassade (rowboat-direkt-client.js). Nur Kanaele aus der
+ *                        Freigabeliste (P5a) kommen bis ipcRenderer: invoke = Manifest-invoke, on = Manifest-push
+ *                        plus VibeMinds eigene Pushes, send = leer. Alles andere: Fehler `kanal_nicht_freigegeben`.
  *   window.featureFlags  { spaces:false, konzeptGast:false }
  *   window.electronUtils { getPathForFile, getZoomFactor }
  *   window.vibemind      nur wenn der Hauptprozess `--vibemind-haken=<base64url JSON>` mitgibt
@@ -62,14 +64,60 @@ function liesHaken(argv) {
   }
 }
 
+// Freigabeliste (P5a): ohne sie fielen unbekannte Kanaele zu den globalen ipcMain-Handlern von VibeMind durch.
+// Die Liste kommt einmal beim Laden per sendSync von genau dieser Ansicht (RowboatDirektClient.ansichtAnmelden
+// meldet den Zuhoerer auf webContents.ipc an). Fehlt sie oder ist sie kaputt, ist nichts freigegeben.
+const KANAL_LISTE = 'rowboat-direkt:kanaele';
+const KANAL_ANZEIGE_MAX = 80;
+
+function freigabeSet(roh, name) {
+  const liste = roh && typeof roh === 'object' && !Array.isArray(roh) ? roh[name] : undefined;
+  const set = new Set();
+  if (!Array.isArray(liste)) return set;
+  for (const k of liste) {
+    if (typeof k === 'string' && k && k !== KANAL_LISTE) set.add(k);
+  }
+  return set;
+}
+
+function holeFreigaben() {
+  let roh = null;
+  try {
+    roh = ipcRenderer.sendSync(KANAL_LISTE);
+  } catch {
+    roh = null;
+  }
+  return Object.freeze({
+    invoke: freigabeSet(roh, 'invoke'),
+    push: freigabeSet(roh, 'push'),
+    send: freigabeSet(roh, 'send'),
+  });
+}
+
+const freigaben = holeFreigaben();
+
+function erlaubt(art, channel) {
+  return typeof channel === 'string' && freigaben[art].has(channel);
+}
+
+function nichtFreigegeben(art, channel) {
+  const name = typeof channel === 'string' ? channel.slice(0, KANAL_ANZEIGE_MAX) : `(${typeof channel})`;
+  const err = new Error(`kanal_nicht_freigegeben: ${art} ${name} ist in VibeMind nicht freigegeben`);
+  err.code = 'kanal_nicht_freigegeben';
+  return err;
+}
+
 const ipc = {
   invoke(channel, args) {
+    if (!erlaubt('invoke', channel)) return Promise.reject(nichtFreigegeben('invoke', channel));
     return ipcRenderer.invoke(channel, args);
   },
   send(channel, args) {
+    if (!erlaubt('send', channel)) throw nichtFreigegeben('send', channel);
     ipcRenderer.send(channel, args);
   },
   on(channel, handler) {
+    if (!erlaubt('push', channel)) throw nichtFreigegeben('on', channel);
     const listener = (_event, data) => {
       handler(data);
     };
