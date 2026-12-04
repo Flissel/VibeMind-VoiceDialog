@@ -22,22 +22,40 @@
  *      ihr (onBeforeSendHeaders, nur beobachtend) kommt keine Netzanfrage mehr an
  *   j  ENOENT aus dem Kern (workspace:readFile auf eine fehlende Datei): die Seite sieht keinen absoluten Pfad des
  *      Test-Workdirs (Pfadschutz, rowboat-direkt-pfadschutz.js); Gegenprobe direkt am Kern, ob die rohe Meldung ihn hat
- * Exit 0 nur, wenn alle Pruefungen gelingen; 1 sonst, 2 bei Zeitlimit (120 s). Schliesst alles.
+ * Exit 0 nur, wenn alle Pruefungen gelingen; 1 sonst, 2 bei Zeitlimit (120 s), 3 bei falschem Electron. Schliesst alles.
  *
  * Start: `npm run test:rowboat-direkt-e2e` (Electron direkt) oder `node tests-electron/rowboat-direkt-e2e.js`
  * (startet Electron ueber $ELECTRON_BIN bzw. require('electron')). `ws` muss aufloesbar sein (node_modules oder
  * NODE_PATH). Den Testkern samt Aufraeumen startet tests-electron/rowboat-direkt-e2e-lauf.js.
+ * Electron muss die Hauptversion aus electron-app/package.json haben (rowboat-direkt-laufpruefung.js): geprueft vor
+ * dem Start (Version neben dem Programm) und im Electron selbst (process.versions.electron); sonst Exit 3, kein Lauf.
  */
 const path = require('node:path');
 
+const LAUFPRUEFUNG = require(path.join(__dirname, '..', 'rowboat-direkt-laufpruefung'));
+
 if (!process.versions.electron) {
+  // Mit Node gestartet: Electron waehlen und VOR dem Start die Hauptversion pruefen (electron-app/package.json).
   const { spawn } = require('node:child_process');
-  const electronProgramm = process.env.ELECTRON_BIN || require('electron');
+  const wahl = LAUFPRUEFUNG.waehleElectron({ appOrdner: path.join(__dirname, '..'), env: process.env });
+  if (!wahl.ok) {
+    LAUFPRUEFUNG.schreibeAbbruch(wahl.meldung);
+    process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
+  }
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const kind = spawn(electronProgramm, [__filename, ...process.argv.slice(2)], { stdio: 'inherit', env, windowsHide: true });
+  const kind = spawn(wahl.programm, [__filename, ...process.argv.slice(2)], { stdio: 'inherit', env, windowsHide: true });
   kind.on('exit', (code) => process.exit(code === null ? 1 : code));
   return;
+}
+
+{
+  // Im Electron: die tatsaechliche Version zaehlt; falsche Hauptversion -> sofort Schluss, kein Fenster, kein Lauf.
+  const pruefung = LAUFPRUEFUNG.pruefeElectronImKind({ appOrdner: path.join(__dirname, '..'), versions: process.versions });
+  if (!pruefung.ok) {
+    LAUFPRUEFUNG.schreibeAbbruch(pruefung.meldung);
+    process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
+  }
 }
 
 const fs = require('node:fs');

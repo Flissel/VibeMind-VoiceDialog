@@ -18,13 +18,21 @@
  *   - zur Sicherheit zeigt jeder Proxy-faehige Abruf nach aussen ins Leere (NODE_USE_ENV_PROXY, Proxy 127.0.0.1:9)
  *   - das Owner-Token erzeugt der Kern selbst in <workdir>/server-key; es wird nie ausgegeben
  * Vor dem Electron-Lauf muessen bei laufendem Kern mindestens 3,5 GB frei sein, sonst bricht der Lauf ab.
- * Exit-Code = Exit-Code des Beweises (oder 1, wenn der Kern nicht startet).
+ *
+ * Laufumgebung (rowboat-direkt-laufpruefung.js), geprueft BEVOR der Kern startet:
+ *   - dieser Lauf selbst unter Node >= 22 (der Kern laeuft mit demselben Programm und braucht fs.glob), nicht unter
+ *     Electron (auch nicht mit ELECTRON_RUN_AS_NODE)
+ *   - das Electron-Programm (ELECTRON_BIN, sonst require('electron')) hat die Hauptversion aus electron-app/package.json;
+ *     der Beweis bekommt genau dieses Programm als ELECTRON_BIN und prueft im Electron noch einmal
+ * Exit-Code = Exit-Code des Beweises (oder 1, wenn der Kern nicht startet; 3 bei falscher Laufumgebung).
  */
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+
+const LAUFPRUEFUNG = require(path.join(__dirname, '..', 'rowboat-direkt-laufpruefung'));
 
 const MIN_FREI_BYTES = 3.5 * 1024 ** 3;
 const KERN_START_MS = 90_000;
@@ -95,6 +103,18 @@ async function gesund(url) {
 }
 
 async function main() {
+  const umgebung = LAUFPRUEFUNG.pruefeLaufUmgebung(process.versions);
+  if (!umgebung.ok) {
+    zeile(`ABBRUCH: ${umgebung.meldung}`);
+    return LAUFPRUEFUNG.ABBRUCH_CODE;
+  }
+  const wahl = LAUFPRUEFUNG.waehleElectron({ appOrdner: path.join(__dirname, '..'), env: process.env });
+  if (!wahl.ok) {
+    zeile(`ABBRUCH: ${wahl.meldung}`);
+    return LAUFPRUEFUNG.ABBRUCH_CODE;
+  }
+  zeile(`UMGEBUNG: ${umgebung.meldung}; Electron ${wahl.version || '(Version vorab nicht lesbar)'} ueber ${wahl.quelle}, `
+    + `erwartet ${wahl.erwartet}.x`);
   if (!SERVER || !DIST) {
     zeile('FEHLER: es fehlen --server=<apps/x/apps/server> und --dist=<Renderer-Build> (oder die Umgebungsvariablen)');
     return 1;
@@ -161,6 +181,7 @@ async function main() {
     const beweis = path.join(__dirname, 'rowboat-direkt-e2e.js');
     const kindEnv = {
       ...process.env,
+      ELECTRON_BIN: wahl.programm,
       ROWBOAT_E2E_URL: url,
       ROWBOAT_E2E_TOKEN_DATEI: tokenDatei,
       VIBEMIND_ROWBOAT_RENDERER_DIST: path.resolve(DIST),
