@@ -108,6 +108,7 @@ const MiroFishManager = require('./mirofish-manager');
 const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward } = require('./external-spaces');
 const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
+const { installReloadKeys } = require('./space-reload');
 const { registerDesktopKlicks } = require('./desktop-klicks');
 
 // Flowzen Diary (Blue Rose Journal) Integration
@@ -3052,6 +3053,23 @@ function registerShortcuts() {
 }
 
 // ============================================================================
+
+// Ctrl+R / F5 reload the space view in front of the scene (space-reload.js). A manager that can
+// check its target again reloads its own view; any other view is reloaded plainly.
+installReloadKeys({
+    app,
+    getMainWindow: () => mainWindow,
+    logger: console,
+    owners: () => [
+        externalSpaces && { name: 'Externe Spaces', owns: (v) => externalSpaces.ownsView(v), reload: () => externalSpaces.reloadVisible() },
+        dashboardManager && { name: 'Coding', owns: (v) => v === dashboardManager.dashboardView, reload: () => dashboardManager.reload() },
+        clawportManager && { name: 'ClawPort', owns: (v) => v === clawportManager.clawportView, reload: () => clawportManager.reload() },
+        agentfarmManager && { name: 'Agent Farm', owns: (v) => v === agentfarmManager.agentfarmView, reload: () => agentfarmManager.reload() },
+        flowzenManager && { name: 'Flowzen', owns: (v) => v === flowzenManager.flowzenView, reload: () => flowzenManager.reload() },
+        mirofishManager && { name: 'MiroFish', owns: (v) => v === mirofishManager.mirofishView, reload: () => mirofishManager.reload() },
+        rowboatManager && { name: 'Rowboat', owns: (v) => v === rowboatManager.rowboatView, reload: () => rowboatManager.reload() },
+    ].filter(Boolean),
+});
 
 app.whenReady().then(async () => {
     startupPolicy.logStartupProfile();

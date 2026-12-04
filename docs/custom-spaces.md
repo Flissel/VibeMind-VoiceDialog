@@ -29,6 +29,9 @@ the spaces by itself; no restart is needed. Code: `electron-app/custom-spaces.js
 - A new entry: tab and gate appear; its view is made when it is opened first.
 - A removed entry: tab and gate go, its view is closed. Whoever is in that space is first taken
   to Ideas; whoever is on the way to it (gate, voice, task) is taken on to Ideas on arrival.
+- Ctrl+R or F5 reloads the space in front (any space view, not only custom ones), checked again
+  like on first opening; with no space view in front the keys do nothing new. A view that broke
+  after it had loaded (page process gone, a later load failed) is loaded afresh when shown next.
 - The same id with another `url` or `fassung`: its view is closed; if it is on screen, the new
   version is loaded and shown at once, otherwise when it is opened next.
 - The same id with another `label`, `icon` or `color`: tab and gate are replaced (the tab keeps
