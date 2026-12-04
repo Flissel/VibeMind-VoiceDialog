@@ -36,21 +36,21 @@ test('a missing, empty, broken or oversized file gives no spaces and never throw
     assert.deepEqual(read({ app: 'text' }).result, []);
     assert.deepEqual(read({ app: { id: 'custom-a' } }).result, []);
     const big = JSON.stringify({ app: [entry()], notiz: 'x'.repeat(MAX_BYTES) });
-    assert.ok(Buffer.byteLength(big) > 65536);
+    assert.ok(Buffer.byteLength(big) > 262144);
     assert.deepEqual(read(big).result, []);
     const exact = JSON.stringify({ app: [entry()] });
-    const padded = exact.slice(0, -1) + ' '.repeat(65536 - Buffer.byteLength(exact)) + '}';
-    assert.equal(Buffer.byteLength(padded), 65536);
-    assert.equal(read(padded).result.length, 1, 'exactly 64 KB still counts');
+    const padded = exact.slice(0, -1) + ' '.repeat(262144 - Buffer.byteLength(exact)) + '}';
+    assert.equal(Buffer.byteLength(padded), 262144);
+    assert.equal(read(padded).result.length, 1, 'exactly 256 KB still counts');
 });
 
-test('the default reader takes a real file, and refuses one over 64 KB without reading it all', () => {
+test('the default reader takes a real file, and refuses one over 256 KB without reading it all', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
     try {
         const file = path.join(dir, 'a.json');
         fs.writeFileSync(file, JSON.stringify(list(entry())));
         assert.equal(readCustomSpaces(file, [], { env: {}, logger: quiet() }).length, 1);
-        fs.writeFileSync(file, JSON.stringify({ app: [entry()], pad: 'x'.repeat(70000) }));
+        fs.writeFileSync(file, JSON.stringify({ app: [entry()], pad: 'x'.repeat(270000) }));
         assert.deepEqual(readCustomSpaces(file, [], { env: {}, logger: quiet() }), []);
         assert.deepEqual(readCustomSpaces(path.join(dir, 'gibt-es-nicht.json'), [], { env: {}, logger: quiet() }), []);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -60,7 +60,7 @@ test('a valid entry comes through with the fixed place of its port and the colou
     const { result } = read({ app: [entry()], anderes: { egal: true } });
     assert.deepEqual(result, [{
         id: 'custom-eins', label: 'Eins', icon: '\u{1F9EA}', color: 0x7c3aed, position: [...CUSTOM_PLACES[6201]],
-        url: 'http://127.0.0.1:6201/', file: '', paths: [], custom: true, hint: 'Dieser Space läuft gerade nicht.',
+        url: 'http://127.0.0.1:6201/', fassung: '', file: '', paths: [], custom: true, hint: 'Dieser Space läuft gerade nicht.',
         agent: { name: 'Eins', slug: 'custom-eins', role: 'Custom Space' },
     }]);
     assert.equal(typeof result[0].color, 'number');
@@ -192,7 +192,7 @@ test('nothing but the five checked fields reaches the space; the fixed place is 
     const { result } = read(text);
     assert.equal(result.length, 1);
     const space = result[0];
-    assert.deepEqual(Object.keys(space).sort(), ['agent', 'color', 'custom', 'file', 'hint', 'icon', 'id', 'label', 'paths', 'position', 'url'].sort());
+    assert.deepEqual(Object.keys(space).sort(), ['agent', 'color', 'custom', 'fassung', 'file', 'hint', 'icon', 'id', 'label', 'paths', 'position', 'url'].sort());
     for (const name of ['preload', 'bearerEnv', 'access', 'localPage', 'look', 'pathsEnv', 'urlEnv', 'defaultUrl', 'expectTitle']) {
         assert.equal(Object.hasOwn(space, name), false, name);
     }
@@ -256,7 +256,7 @@ test('a file with a UTF-8 BOM is read, as text and as bytes', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the default reader reads at most 64 KB + 1 byte and takes only a regular file', (t) => {
+test('the default reader reads at most 256 KB + 1 byte and takes only a regular file', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
     try {
         const file = path.join(dir, 'gross.json');
@@ -300,4 +300,45 @@ test('at most ten dropped entries are logged one by one, then one line counts th
     assert.equal(logger.lines[9], '[CustomSpaces] Eintrag 9 verworfen: label');
     assert.equal(logger.lines[10], '[CustomSpaces] 15 weitere Eintraege verworfen');
     assert.equal(read(list(...bad.slice(0, 10))).logger.lines.length, 10, 'ten: no extra line');
+});
+
+test('fassung: missing gives an empty text, a plain short text is taken, anything else drops the entry', () => {
+    assert.equal(read(list(entry())).result[0].fassung, '');
+    for (const good of ['v5', 'V-5.1_b', 'a', 'x'.repeat(32)]) {
+        assert.equal(read(list(entry({ fassung: good }))).result[0].fassung, good, good);
+    }
+    const second = entry({ id: 'custom-zwei', url: 'http://127.0.0.1:6202/' });
+    for (const bad of ['v 5', 'x'.repeat(33), 5, '', null, 'v5/', 'vä5', 'v5\n', ['v5'], { v: 5 }]) {
+        const { result, logger } = read(list(entry({ fassung: bad }), second));
+        assert.deepEqual(result.map((s) => s.id), ['custom-zwei'], JSON.stringify(bad));
+        assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 0 verworfen: fassung'], JSON.stringify(bad));
+    }
+});
+
+test('fassung stays in the main process: the renderer list does not carry it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
+    try {
+        const file = path.join(dir, 'f.json');
+        fs.writeFileSync(file, JSON.stringify(list(entry({ fassung: 'v7' }))));
+        const mine = describeForRenderer({ CUSTOM_SPACES_DATEI: file }).find((s) => s.id === 'custom-eins');
+        assert.equal(Object.hasOwn(mine, 'fassung'), false);
+        assert.doesNotMatch(JSON.stringify(mine), /v7/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the limit is 256 KB: a 210 KB file is read, a 300 KB file is ignored with one line and no content', () => {
+    assert.equal(MAX_BYTES, 262144);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
+    try {
+        const file = path.join(dir, 'gross.json');
+        fs.writeFileSync(file, JSON.stringify({ app: [entry()], notiz: 'x'.repeat(210 * 1024) }));
+        assert.ok(fs.statSync(file).size > 200 * 1024);
+        const fine = quiet();
+        assert.deepEqual(readCustomSpaces(file, [], { env: {}, logger: fine }).map((s) => s.id), ['custom-eins']);
+        assert.deepEqual(fine.lines, []);
+        fs.writeFileSync(file, JSON.stringify({ app: [entry({ label: 'Geheimname' })], notiz: 'x'.repeat(300 * 1024) }));
+        const logger = quiet();
+        assert.deepEqual(readCustomSpaces(file, [], { env: {}, logger }), []);
+        assert.deepEqual(logger.lines, ['[CustomSpaces] Datei zu gross, ignoriert']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
