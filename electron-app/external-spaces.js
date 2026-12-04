@@ -21,6 +21,7 @@ const { readCustomSpaces, customSpacesFile } = require('./custom-spaces');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
+// Only reloadCustomSpaces replaces the list, when the file has changed (custom-spaces-watch.js).
 const customCache = new WeakMap();
 
 // Keys of the spaces the scene builds itself (renderer/multiverse.js); a custom space may not reuse them.
@@ -101,9 +102,37 @@ function resolveSpaces(env = process.env, logger = console) {
     file: space.localPage ? path.join(__dirname, space.localPage) : '', // a page shipped with the app
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
   }));
-  const existing = [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
-  if (!customCache.has(env)) customCache.set(env, readCustomSpaces(customSpacesFile(env), existing, { env, logger }));
+  if (!customCache.has(env)) customCache.set(env, readCustom(env, logger));
   return [...listed, ...structuredClone(customCache.get(env))];
+}
+
+function readCustom(env, logger) {
+  const existing = [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
+  return readCustomSpaces(customSpacesFile(env), existing, { env, logger });
+}
+
+/** The fields whose change makes a custom space "changed" (see reloadCustomSpaces). */
+const CUSTOM_FIELDS = ['url', 'fassung', 'label', 'icon', 'color'];
+
+/**
+ * Reads the custom spaces file again and makes it the list of this env object (resolveSpaces then
+ * gives the new list). Returns the ids added, removed and changed (same id, another url, fassung,
+ * label, icon or color). When nothing differs all three are empty.
+ */
+function reloadCustomSpaces(env = process.env, logger = console) {
+  const before = new Map((customCache.get(env) || []).map((space) => [space.id, space]));
+  const after = readCustom(env, logger);
+  const now = new Set(after.map((space) => space.id));
+  const added = [];
+  const changed = [];
+  for (const space of after) {
+    const old = before.get(space.id);
+    if (!old) added.push(space.id);
+    else if (CUSTOM_FIELDS.some((name) => old[name] !== space[name])) changed.push(space.id);
+  }
+  const removed = [...before.keys()].filter((id) => !now.has(id));
+  customCache.set(env, after);
+  return { added, removed, changed };
 }
 
 /** What the renderer needs to draw the entry; no addresses, no key names. */
@@ -565,6 +594,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };

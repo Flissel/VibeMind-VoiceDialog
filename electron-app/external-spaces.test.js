@@ -339,7 +339,7 @@ test('the key goes only with requests of the space\'s own page; a view with a ke
 
 const os = require('node:os');
 const { CUSTOM_PLACES } = require('./custom-spaces');
-const { BUILT_IN_SPACE_IDS, cleanUrl } = require('./external-spaces');
+const { BUILT_IN_SPACE_IDS, cleanUrl, reloadCustomSpaces } = require('./external-spaces');
 
 function withCustomFile(content, run) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-custom-'));
@@ -517,6 +517,52 @@ test('the custom list is read once per env object: a changed file changes nothin
         const first = resolveSpaces(env).find((s) => s.custom);
         first.label = 'veraendert';
         assert.equal(resolveSpaces(env).find((s) => s.custom).label, 'Eins', 'callers get copies');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reloadCustomSpaces reads the file again and names the ids added, removed and changed', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-custom-'));
+    try {
+        const file = path.join(dir, 'custom-spaces.json');
+        const write = (...entries) => fs.writeFileSync(file, JSON.stringify({ app: entries }));
+        const zwei = customEntry({ id: 'custom-zwei', label: 'Zwei', url: 'http://127.0.0.1:6202/' });
+        write(customEntry());
+        const env = { CUSTOM_SPACES_DATEI: file };
+        const other = { CUSTOM_SPACES_DATEI: file };
+        const ids = (e) => resolveSpaces(e).filter((s) => s.custom).map((s) => s.id);
+        assert.deepEqual(ids(env), ['custom-eins']);
+        assert.deepEqual(ids(other), ['custom-eins']);
+        const quietLog = { log() {} };
+
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: [] }, 'nothing differs');
+
+        write(customEntry(), zwei);
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: ['custom-zwei'], removed: [], changed: [] });
+        assert.deepEqual(ids(env), ['custom-eins', 'custom-zwei'], 'resolveSpaces gives the new list');
+        assert.deepEqual(describeForRenderer(env).filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-eins', 'custom-zwei']);
+        assert.deepEqual(ids(other), ['custom-eins'], 'another env object keeps its own list');
+
+        write(customEntry({ fassung: 'v5' }), zwei);
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-eins'] }, 'a new fassung');
+        assert.equal(resolveSpaces(env).find((s) => s.id === 'custom-eins').fassung, 'v5');
+
+        write(customEntry({ fassung: 'v5' }), { ...zwei, label: 'Zwei neu' });
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-zwei'] }, 'a new label');
+        for (const change of [{ icon: 'B' }, { color: '#00ff7f' }, { url: 'http://localhost:6201/' }]) {
+            write(customEntry({ fassung: 'v5', ...change }), { ...zwei, label: 'Zwei neu' });
+            assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-eins'] }, JSON.stringify(change));
+        }
+
+        write({ ...zwei, label: 'Zwei neu' });
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: ['custom-eins'], changed: [] });
+        assert.deepEqual(ids(env), ['custom-zwei']);
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: [] }, 'read again, same content');
+
+        fs.rmSync(file);
+        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: ['custom-zwei'], changed: [] }, 'the file is gone');
+        assert.deepEqual(ids(env), []);
+        assert.deepEqual(ids(other), ['custom-eins']);
+        assert.deepEqual(resolveSpaces(env).map((s) => s.id), EXTERNAL_SPACES.map((s) => s.id), 'the listed spaces stay');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
