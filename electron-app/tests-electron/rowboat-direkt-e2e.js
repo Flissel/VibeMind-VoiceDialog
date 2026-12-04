@@ -17,12 +17,15 @@
  *   ROWBOAT_E2E_BILD          / --e2e-bild=          Ziel des Bildschirmfotos (Vorgabe: <tmp>/rowboat-direkt-e2e.png)
  * Das Token wird nie ausgegeben; jede Zeile wird vor der Ausgabe geschwaerzt.
  *
- * Prueft und druckt je eine Zeile (a bis j), dazu die Konsolenfehler und abgelehnten Kanaele:
+ * Prueft und druckt je eine Zeile (a bis k), dazu die Konsolenfehler und abgelehnten Kanaele:
  *   i  die ECHTE Netzsperre des Stapels (rowboat-direkt-netzsperre.js) hat fonts.googleapis.com gesperrt, und hinter
  *      ihr (onBeforeSendHeaders, nur beobachtend) kommt keine Netzanfrage mehr an
  *   j  ENOENT aus dem Kern (workspace:readFile auf eine fehlende Datei): die Seite sieht keinen absoluten Pfad des
  *      Test-Workdirs (Pfadschutz, rowboat-direkt-pfadschutz.js); Gegenprobe direkt am Kern, ob die rohe Meldung ihn hat
- * Exit 0 nur, wenn alle Pruefungen gelingen; 1 sonst, 2 bei Zeitlimit (120 s), 3 bei falschem Electron. Schliesst alles.
+ *   k  eine winzige, hier erzeugte PDF im Workspace laedt ueber app://workspace in einem iframe (wie pdf-file-viewer.tsx)
+ *      im eingebauten PDF-Betrachter (Rahmen bzw. Ansicht der Erweiterung PDF_ERWEITERUNG); die Netzsperre sperrt
+ *      dabei nichts ausser Netz-Herkuenften, und keine Netzanfrage rutscht durch
+ * Exit 0 nur, wenn alle Pruefungen gelingen; 1 sonst, 2 bei Zeitlimit (150 s), 3 bei falschem Electron. Schliesst alles.
  *
  * Start: `npm run test:rowboat-direkt-e2e` (Electron direkt) oder `node tests-electron/rowboat-direkt-e2e.js`
  * (startet Electron ueber $ELECTRON_BIN bzw. require('electron')). `ws` muss aufloesbar sein (node_modules oder
@@ -60,7 +63,7 @@ if (!process.versions.electron) {
 
 const fs = require('node:fs');
 const os = require('node:os');
-const { app, BrowserWindow, protocol, session } = require('electron');
+const { app, BrowserWindow, protocol, session, webContents } = require('electron');
 
 // Zuerst: frisches Profil, das echte bleibt unberuehrt. Keine Single-Instance-Sperre.
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-rowboat-e2e-'));
@@ -80,15 +83,17 @@ const { createRowboatDirektVerbindung } = require(path.join(APP, 'rowboat-direkt
 const { FERN_DATEI_ENV } = require(path.join(APP, 'rowboat-direkt-konfig'));
 const { RENDERER_DIST_ENV } = require(path.join(APP, 'rowboat-direkt-protokoll'));
 const { MODUS, baueRowboatStapel } = require(path.join(APP, 'rowboat-modus'));
+const { PDF_ERWEITERUNG, herkunftFuerLog } = require(path.join(APP, 'rowboat-direkt-netzsperre'));
 
 protocol.registerSchemesAsPrivileged([APP_SCHEME_PRIVILEGES]);
 
-const ZEITLIMIT_MS = 120_000;
+const ZEITLIMIT_MS = 150_000;
 const RUHE_MS = 10_000;
 const NOTIZ = 'knowledge/Testnotiz-Lesenacht.md';
 const NOTIZ_TEXT = '# Testnotiz Lesenacht\n\nErfundene Notiz fuer den Ende-zu-Ende-Beweis: Lesenacht im Gemeindesaal, '
   + 'drei Kapitel, Kakao fuer alle.\n';
 const ERWARTETER_TITEL = 'Ideen – VibeMind';
+const PDF = 'knowledge/Testblatt-Lesenacht.pdf';
 const still = { info() {}, warn() {}, error() {}, log() {}, debug() {} };
 
 // ---------- Eingaben ----------
@@ -142,7 +147,7 @@ async function ende(code, grund) {
   app.quit();
 }
 
-const zeitlimit = setTimeout(() => { ende(2, 'FEHLER: Zeitlimit 120 s'); }, ZEITLIMIT_MS);
+const zeitlimit = setTimeout(() => { ende(2, 'FEHLER: Zeitlimit 150 s'); }, ZEITLIMIT_MS);
 zeitlimit.unref();
 process.on('uncaughtException', (err) => { ende(1, `FEHLER: ${err && err.message}`); });
 process.on('unhandledRejection', (err) => { ende(1, `FEHLER: ${err && err.message}`); });
@@ -216,6 +221,122 @@ async function warteAufSeite(wc, ausdruck, ms) {
   return false;
 }
 
+// ---------- PDF (Pruefung k) ----------
+
+const PDF_ERWEITERUNG_ADRESSE = `chrome-extension://${PDF_ERWEITERUNG}/`;
+const NETZ_HERKUNFT_RE = /^(https?|wss?|ftp):\/\//;
+
+/** Kleinste gueltige PDF (eine Seite, ein Satz, Helvetica), mit korrekter xref; nur ASCII. */
+function winzigesPdf(text) {
+  const inhalt = `BT /F1 12 Tf 20 50 Td (${text}) Tj ET`;
+  const objekte = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${inhalt.length} >>\nstream\n${inhalt}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const stellen = [];
+  objekte.forEach((o, i) => {
+    stellen.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objekte.length + 1}\n0000000000 65535 f \n`;
+  for (const s of stellen) pdf += `${String(s).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objekte.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+/** Herkuenfte aller Rahmen und Ansichten (nur Schema://Host, nie Pfade); true, wenn der PDF-Betrachter dabei ist. */
+function pdfBetrachterSichtbar(wc) {
+  const adressen = [];
+  try {
+    for (const f of wc.mainFrame.framesInSubtree) adressen.push(String(f.url || ''));
+  } catch {
+    // Rahmen gerade im Umbau
+  }
+  for (const w of webContents.getAllWebContents()) {
+    try {
+      adressen.push(String(w.getURL() || ''));
+      for (const f of w.mainFrame.framesInSubtree) adressen.push(String(f.url || ''));
+    } catch {
+      // Ansicht schon zu
+    }
+  }
+  const herkuenfte = [...new Set(adressen.filter(Boolean).map((a) => {
+    try { const u = new URL(a); return u.host ? `${u.protocol}//${u.host}` : u.protocol; } catch { return 'unlesbar'; }
+  }))];
+  return { gefunden: adressen.some((a) => a.startsWith(PDF_ERWEITERUNG_ADRESSE)), herkuenfte };
+}
+
+async function pruefePdf(wc, stapel, durchgerutscht) {
+  const sperreVorher = new Map((stapel.netzSperre ? stapel.netzSperre.gesperrt() : []).map((x) => [x.herkunft, x.anzahl]));
+  const durchVorher = durchgerutscht.length;
+  const daten = winzigesPdf('Testblatt Lesenacht').toString('base64');
+  const adresse = `app://workspace/${PDF.split('/').map(encodeURIComponent).join('/')}`;
+
+  const k = await wc.executeJavaScript(`(async () => {
+    const aus = {};
+    try {
+      await window.ipc.invoke('workspace:writeFile', { path: ${JSON.stringify(PDF)}, data: ${JSON.stringify(daten)}, opts: { encoding: 'base64', mkdirp: true } });
+      aus.schreiben = { ok: true };
+    } catch (e) { aus.schreiben = { ok: false, meldung: String(e && e.message) }; return aus; }
+    try {
+      const r = await fetch(${JSON.stringify(adresse)});
+      const b = await r.arrayBuffer();
+      aus.abruf = { ok: true, status: r.status, typ: r.headers.get('content-type'), bytes: b.byteLength };
+    } catch (e) { aus.abruf = { ok: false, meldung: String(e && e.message) }; }
+    const f = document.createElement('iframe');
+    f.id = 'vibemind-e2e-pdf';
+    f.title = 'PDF preview';
+    f.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:400px;border:0;z-index:2147483647;background:#fff';
+    aus.geladen = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve('zeitlimit'), 15000);
+      f.addEventListener('load', () => { clearTimeout(t); resolve('load'); }, { once: true });
+      f.addEventListener('error', () => { clearTimeout(t); resolve('error'); }, { once: true });
+      f.src = ${JSON.stringify(adresse)};
+      document.body.appendChild(f);
+    });
+    return aus;
+  })()`, true);
+
+  let betrachter = { gefunden: false, herkuenfte: [] };
+  if (k.schreiben && k.schreiben.ok) {
+    const bis = Date.now() + 15_000;
+    while (Date.now() < bis && !(betrachter = pdfBetrachterSichtbar(wc)).gefunden) await warte(250);
+    await warte(1500); // Betrachter laedt seine eigenen Teile nach; erst dann die Sperre lesen
+  }
+  try {
+    await wc.executeJavaScript(`(() => { const f = document.getElementById('vibemind-e2e-pdf'); if (f) f.remove(); return true; })()`, true);
+  } catch {
+    // Seite evtl. weg
+  }
+
+  const neuGesperrt = (stapel.netzSperre ? stapel.netzSperre.gesperrt() : [])
+    .filter((x) => x.anzahl > (sperreVorher.get(x.herkunft) || 0))
+    .map((x) => ({ herkunft: x.herkunft, anzahl: x.anzahl - (sperreVorher.get(x.herkunft) || 0) }));
+  const noetigGesperrt = neuGesperrt.filter((x) => !NETZ_HERKUNFT_RE.test(x.herkunft));
+  const neuDurch = [...new Set(durchgerutscht.slice(durchVorher))];
+  const netzDurch = neuDurch.filter((h) => NETZ_HERKUNFT_RE.test(h));
+
+  const abrufOk = Boolean(k.abruf && k.abruf.ok && k.abruf.status === 200 && /application\/pdf/i.test(k.abruf.typ || ''));
+  const ok = Boolean(k.schreiben && k.schreiben.ok) && abrufOk && k.geladen === 'load' && betrachter.gefunden
+    && noetigGesperrt.length === 0 && netzDurch.length === 0;
+  const abrufText = !k.abruf ? 'nicht versucht'
+    : k.abruf.ok ? `Status ${k.abruf.status}, ${k.abruf.typ || 'ohne content-type'}, ${k.abruf.bytes} Bytes`
+      : `FEHLER ${kuerze(k.abruf.meldung, 120)}`;
+  return [ok,
+    `workspace:writeFile ${PDF} (base64): ${k.schreiben && k.schreiben.ok ? 'ok' : `FEHLER ${kuerze(k.schreiben && k.schreiben.meldung, 120)}`}; `
+    + `fetch app://workspace: ${abrufText}; iframe: ${k.geladen || 'nicht geladen'}; `
+    + `PDF-Betrachter (${PDF_ERWEITERUNG.slice(0, 8)}…): ${betrachter.gefunden ? 'geladen' : 'NICHT gefunden'} `
+    + `(Herkuenfte: ${betrachter.herkuenfte.join(', ') || 'keine'}); `
+    + `dabei gesperrt: ${neuGesperrt.length ? neuGesperrt.map((x) => `${x.herkunft} (${x.anzahl}x)`).join(', ') : 'nichts'}`
+    + `${noetigGesperrt.length ? ' – davon NOETIG (kein Netz)' : ''}; `
+    + `durchgerutscht: ${neuDurch.length ? neuDurch.join(', ') : 'nichts'}`];
+}
+
 // ---------- Beweis ----------
 
 async function beweis() {
@@ -252,9 +373,8 @@ async function beweis() {
   const durchgerutscht = [];
   sitzung.webRequest.onBeforeSendHeaders((details, callback) => {
     const url = String(details.url);
-    if (!url.startsWith('app:')) {
-      try { durchgerutscht.push(new URL(url).origin.slice(0, 100)); } catch { durchgerutscht.push('unlesbar'); }
-    }
+    // Herkunft wie im Log der Sperre (Schema://Host bei Netz-Schemas, sonst nur das Schema; URL.origin waere „null“)
+    if (!url.startsWith('app:')) durchgerutscht.push(herkunftFuerLog(url));
     callback({});
   });
 
@@ -506,6 +626,9 @@ async function beweis() {
     `ENOENT ${FEHLT}: rohe Kern-Meldung mit Workdir-Pfad: ${rohMitPfad === null ? 'unbekannt' : rohMitPfad ? 'ja' : 'nein'}; `
     + `Seite: ${j.ok ? 'KEIN Fehler' : `„${kuerze(seiteMitPfad ? schwaerzePfad(j.meldung, workdir) : j.meldung, 220)}“`}; `
     + `absoluter Pfad sichtbar: ${seiteMitPfad ? 'JA' : 'nein'}`));
+
+  // k) PDF aus dem Workspace im eingebauten PDF-Betrachter; die Netzsperre sperrt dabei nichts Noetiges
+  ergebnisse.push(pruefe('k', ...await pruefePdf(wc, stapel, durchgerutscht)));
 
   // Zusammenfassung: alle Konsolenfehler und Ablehnungen des ganzen Laufs (nach dem Start)
   const spaeter = konsole.filter((k) => k.t > ladeStart + RUHE_MS + 500 && k.level >= 3);
