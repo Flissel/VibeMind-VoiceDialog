@@ -18,6 +18,7 @@ const path = require('node:path');
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('./custom-spaces');
+const { erlaubteExterne } = require('./zugang-bereiche');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -108,6 +109,9 @@ function resolveSpaces(env = process.env, logger = console) {
 
 const takenIds = () => [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
 
+/** Every space the app knows right now: the scene's own, the listed and the custom ones. */
+const allSpaceIds = (env = process.env) => [...BUILT_IN_SPACE_IDS, ...resolveSpaces(env).map((space) => space.id)];
+
 function readCustom(env, logger) {
   return readCustomSpaces(customSpacesFile(env), takenIds(), { env, logger });
 }
@@ -152,16 +156,18 @@ function reloadCustomSpaces(env = process.env, logger = console, { whenMissing =
  * What main.js does when the custom spaces file changed: read it again, let the manager take the
  * new list and send the renderer the new list (describeForRenderer, nothing more). When nothing
  * differs nothing happens. The renderer is told even when the manager fails, so both sides show the
- * current list. Returns the diff of reloadCustomSpaces.
+ * current list. Returns the diff of reloadCustomSpaces. `erlaubt` (optional) gives the spaces the
+ * signed-in person may use, or null when the sign-in is off (zugang-bereiche.js).
  */
-function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null, whenMissing = 'empty' } = {}) {
+function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null, whenMissing = 'empty', erlaubt = null } = {}) {
   const diff = reloadCustomSpaces(env, logger, { whenMissing });
   if (!diff.added.length && !diff.removed.length && !diff.changed.length) return diff;
   try {
     if (manager) manager.refreshCustom(diff);
   } finally {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env) });
+      // with the sign-in on, a custom space the person does not get is not even named to the page
+      mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env, erlaubt ? erlaubt() : null) });
     }
   }
   return diff;
@@ -176,12 +182,12 @@ const MISSING_RECHECK_MS = 1000;
  * Every new change cancels a waiting look; close() stops it. onChange never throws.
  */
 function followCustomSpaces({ env = process.env, logger = console, manager = null, mainWindow = null, recheckMs = MISSING_RECHECK_MS,
-  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout } = {}) {
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, erlaubt = null } = {}) {
   let recheck = null;
   let closed = false;
   const run = (whenMissing) => {
     try {
-      return applyCustomSpacesChange({ env, logger, manager, mainWindow, whenMissing });
+      return applyCustomSpacesChange({ env, logger, manager, mainWindow, whenMissing, erlaubt });
     } catch (error) {
       logger.log(`[CustomSpaces] Aenderung nicht uebernommen (${(error && error.name) || 'Fehler'})`);
       return null;
@@ -206,16 +212,19 @@ function followCustomSpaces({ env = process.env, logger = console, manager = nul
 }
 
 // Messages only the main process sends; a line of the Python backend must not pass for one.
-const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status']);
+const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status', 'space_switches_changed']);
 
 /** False for a message of the Python backend that claims a type only the main process may send. */
 function pythonMayForward(message) {
   return !(message && MAIN_OWNED_TYPES.has(message.type));
 }
 
-/** What the renderer needs to draw the entry; no addresses, no key names. */
-function describeForRenderer(env = process.env) {
-  return resolveSpaces(env).map(({ id, label, icon, color, position, agent, url, file }) => ({
+/**
+ * What the renderer needs to draw the entry; no addresses, no key names. With the sign-in on
+ * (`erlaubt` is a list) only the spaces the person may use are named.
+ */
+function describeForRenderer(env = process.env, erlaubt = null) {
+  return erlaubteExterne(resolveSpaces(env), erlaubt).map(({ id, label, icon, color, position, agent, url, file }) => ({
     id, label, icon, color, position, agent, configured: Boolean(url || file),
   }));
 }
@@ -362,6 +371,8 @@ class ExternalSpaceManager {
     this._places = new Map();     // id -> [place per history index], see _remember and backTarget
     this._landing = new Map();    // id -> { until, places } where the page went by itself after a load
     this._now = dependencies.now || Date.now;
+    // () => the spaces the signed-in person may use, or null when the sign-in is off
+    this._erlaubt = dependencies.erlaubt || (() => null);
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
@@ -369,7 +380,21 @@ class ExternalSpaceManager {
     if (mainWindow) mainWindow.on('resize', () => this._updateBounds());
   }
 
-  has(id) { return this.spaces.has(id); }
+  /** True when the space exists and the signed-in person may use it. Every way in asks this. */
+  has(id) { return this.spaces.has(id) && this._allowed(id); }
+
+  _allowed(id) {
+    const erlaubt = this._erlaubt();
+    return erlaubt === null || erlaubt === undefined || erlaubt.includes(id);
+  }
+
+  /** A space taken away while it is on screen leaves the screen. Returns its id or null. */
+  closeDisallowed() {
+    const id = this.visibleId;
+    if (!id || this._allowed(id)) return null;
+    this._takeOff(id);
+    return id;
+  }
 
   /** True when `sender` is the page the app ships for this space (its own view, a local file). */
   ownsPage(id, sender) {
@@ -526,7 +551,7 @@ class ExternalSpaceManager {
   }
 
   show(id) {
-    if (!this.mainWindow || !this.spaces.has(id)) return false;
+    if (!this.mainWindow || !this.has(id)) return false;
     let entry = this.views.get(id);
     const space = this.spaces.get(id);
     if (!entry) {
@@ -832,6 +857,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };

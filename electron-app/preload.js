@@ -437,6 +437,8 @@ contextBridge.exposeInMainWorld('vibemind', {
     // External spaces (Sales, Marketing, Lernen, Events): one overlay manager for all
     getExternalSpaces: () => ipcRenderer.invoke('get-external-spaces'),
     getSpaceSwitches: () => ipcRenderer.invoke('get-space-switches'),
+    // where the app opens when the usual start space is hidden (zugang-bereiche.js)
+    getStartSpace: () => ipcRenderer.invoke('get-start-space'),
     // Blue Rose panel: "Was soll ich als Nächstes tun?" -> { ok, text } (blue-rose-data.js)
     blueRoseRecommend: (place) => ipcRenderer.invoke('blue-rose:recommend', place),
     showExternalSpace: (id) => ipcRenderer.send('show-external-space', id),
