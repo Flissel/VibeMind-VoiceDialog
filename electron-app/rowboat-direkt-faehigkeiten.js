@@ -10,6 +10,8 @@
  *                  loopbackTimeoutMs, logger. Alles einspritzbar, damit Tests nichts Echtes oeffnen.
  *
  * Angeboten: open-url, notifications, focus-client, loopback-bind, loopback-close.
+ * loopback-bind lauscht auf 127.0.0.1 (danach richtet sich die Portwahl) und zusaetzlich auf ::1 desselben
+ * Ports, wenn das geht (P5b, wie loopback-server.ts des Forks).
  * Absichtlich NICHT angeboten: browser-control, screen-pointer, text-insert. So sieht der Kern VibeMind als
  * nicht faehig und nimmt seinen eigenen Rueckweg (bzw. meldet „nicht verfuegbar“).
  */
@@ -25,6 +27,9 @@ const STARTFRIST_MS = 60_000; // wie STARTUP_GRACE_MS in core/application/notifi
 const ROWBOAT_URL = /^rowboat:\/\//i;
 
 const LOOPBACK_HOST = '127.0.0.1';
+// Wie loopback-server.ts: der Browser waehlt fuer localhost die Familie selbst (Happy Eyeballs). ::1 ist ein
+// Zusatz auf dem schon gewaehlten Port; scheitert er (IPv6 aus, Port dort belegt), bleibt es bei IPv4.
+const LOOPBACK_HOST_V6 = '::1';
 const LOOPBACK_TIMEOUT_MS = 10 * 60_000;
 const PORT_BEREICH = 10; // wie PORT_RANGE_SIZE in core/auth/loopback-server.ts
 const BINDUNG_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -145,7 +150,7 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
 
   // ---------- loopback-bind / loopback-close ----------
 
-  const bindungen = new Map(); // bindingId -> { server, timer }
+  const bindungen = new Map(); // bindingId -> { server, zwilling (::1 oder null), timer }
 
   function schliesseServer(server) {
     try {
@@ -175,6 +180,7 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
     bindungen.delete(bindingId);
     timers.clearTimeout(eintrag.timer);
     schliesseServer(eintrag.server);
+    if (eintrag.zwilling) schliesseServer(eintrag.zwilling);
   }
 
   function handlerFuer(bindingId, port, callbackPath) {
@@ -209,7 +215,7 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
     };
   }
 
-  function lausche(port, handler) {
+  function lausche(port, handler, host = LOOPBACK_HOST) {
     return new Promise((resolve, reject) => {
       const server = http.createServer(handler);
       const beiFehler = (err) => {
@@ -223,13 +229,23 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
       };
       const beiBereit = () => {
         server.removeListener('error', beiFehler);
-        server.on('error', (err) => warn(`Anmelde-Rueckkehrport ${port}: ${(err && err.code) || 'Fehler'}`));
+        server.on('error', (err) => warn(`Anmelde-Rueckkehrport ${host} ${port}: ${(err && err.code) || 'Fehler'}`));
         resolve(server);
       };
       server.once('error', beiFehler);
       server.once('listening', beiBereit);
-      server.listen(port, LOOPBACK_HOST);
+      server.listen(port, host);
     });
+  }
+
+  /** ::1 auf demselben Port, nach bestem Bemuehen: null, wenn es nicht geht (kein Fehler). */
+  async function lauscheV6(port, handler) {
+    try {
+      return await lausche(port, handler, LOOPBACK_HOST_V6);
+    } catch (err) {
+      warn(`Anmelde-Rueckkehrport ::1 ${port} nicht gebunden (${(err && err.code) || 'Fehler'}); weiter nur mit IPv4`);
+      return null;
+    }
   }
 
   async function binde(payload) {
@@ -244,8 +260,9 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
     const grenze = fallback ? Math.min(65535, port + PORT_BEREICH - 1) : port;
     for (let versuch = port; versuch <= grenze; versuch += 1) {
       let server;
+      const handler = handlerFuer(bindingId, versuch, callbackPath);
       try {
-        server = await lausche(versuch, handlerFuer(bindingId, versuch, callbackPath));
+        server = await lausche(versuch, handler);
       } catch (err) {
         const code = err && err.code;
         const belegt = code === 'EADDRINUSE' || code === 'EACCES';
@@ -253,10 +270,11 @@ function registriereFaehigkeiten(verbindung, deps = {}) {
         if (belegt && versuch < grenze) continue;
         throw new Error(`loopback-bind: kein freier Port von ${port} bis ${grenze}`);
       }
+      const zwilling = await lauscheV6(versuch, handler);
       schliesse(bindingId); // falls waehrend des Wartens dieselbe Kennung neu gebunden wurde
       const timer = timers.setTimeout(() => schliesse(bindingId), loopbackTimeoutMs);
       if (timer && typeof timer.unref === 'function') timer.unref();
-      bindungen.set(bindingId, { server, timer });
+      bindungen.set(bindingId, { server, zwilling, timer });
       return { port: versuch };
     }
     throw new Error(`loopback-bind: kein freier Port von ${port} bis ${grenze}`);

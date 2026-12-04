@@ -241,11 +241,16 @@ test('loopback: bindet 127.0.0.1, leitet den Rueckruf mit voller URL an oauth:de
   assert.deepEqual(await rufe('loopback-close', { bindingId: 'b-1' }), { ok: true }, 'zweites Schliessen ist harmlos');
 });
 
-/** Falsches http: listen(port) schlaegt fuer belegte Ports mit code fehl. */
-function falschesHttp(belegt = new Set(), code = 'EADDRINUSE') {
+/**
+ * Falsches http: listen(port) schlaegt fuer belegte Ports mit code fehl (beide Familien);
+ * v6Fehler laesst nur ::1 scheitern (IPv6 aus).
+ */
+function falschesHttp(belegt = new Set(), code = 'EADDRINUSE', { v6Fehler = null } = {}) {
   const server = [];
   return {
     server,
+    v4: () => server.filter((s) => s.lauscht && s.lauscht.host === '127.0.0.1'),
+    v6: () => server.filter((s) => s.lauscht && s.lauscht.host === '::1'),
     createServer(handler) {
       const s = new EventEmitter();
       s.handler = handler;
@@ -253,7 +258,8 @@ function falschesHttp(belegt = new Set(), code = 'EADDRINUSE') {
       s.listen = (port, host) => {
         s.lauscht = { port, host };
         setImmediate(() => {
-          if (belegt.has(port)) s.emit('error', Object.assign(new Error(code), { code }));
+          if (host === '::1' && v6Fehler) s.emit('error', Object.assign(new Error(v6Fehler), { code: v6Fehler }));
+          else if (belegt.has(port)) s.emit('error', Object.assign(new Error(code), { code }));
           else s.emit('listening');
         });
         return s;
@@ -267,12 +273,13 @@ function falschesHttp(belegt = new Set(), code = 'EADDRINUSE') {
   };
 }
 
-test('loopback: immer nur 127.0.0.1; belegter Port mit fallback -> naechster, ohne fallback -> Fehler', T, async () => {
+test('loopback: Portwahl auf 127.0.0.1, ::1 nur auf dem gewaehlten Port; belegter Port mit fallback -> naechster, ohne fallback -> Fehler', T, async () => {
   const h = falschesHttp(new Set([47200, 47201]));
   const { rufe, griff } = neu({ http: h });
   assert.deepEqual(await rufe('loopback-bind', { bindingId: 'a', port: 47200, fallback: true, callbackPath: '/oauth/callback' }), { port: 47202 });
   assert.deepEqual(h.server.map((s) => s.lauscht), [
     { port: 47200, host: '127.0.0.1' }, { port: 47201, host: '127.0.0.1' }, { port: 47202, host: '127.0.0.1' },
+    { port: 47202, host: '::1' },
   ]);
   await assert.rejects(rufe('loopback-bind', { bindingId: 'b', port: 47200, fallback: false, callbackPath: '/oauth/callback' }), /47200/);
   griff.stop();
@@ -299,13 +306,66 @@ test('loopback: mehrere Bindungen, gleiche Kennung ersetzt die alte, stop schlie
   assert.deepEqual(griff.bindungen().sort(), ['a', 'b']);
   await rufe('loopback-close', { bindingId: 'a' });
   assert.deepEqual(griff.bindungen(), ['b']);
-  assert.equal(h.server[0].geschlossen, true);
-  assert.equal(h.server[1].geschlossen, false);
+  const [v4a, v4b] = h.v4();
+  const [v6a, v6b] = h.v6();
+  assert.equal(v4a.geschlossen, true);
+  assert.equal(v6a.geschlossen, true, '::1-Zwilling von a mit geschlossen');
+  assert.equal(v4b.geschlossen, false);
+  assert.equal(v6b.geschlossen, false);
   await rufe('loopback-bind', { bindingId: 'b', port: 47502, fallback: false, callbackPath: '/cb' });
-  assert.equal(h.server[1].geschlossen, true, 'alte Bindung b geschlossen');
+  assert.equal(v4b.geschlossen, true, 'alte Bindung b geschlossen');
+  assert.equal(v6b.geschlossen, true);
   griff.stop();
   assert.deepEqual(griff.bindungen(), []);
-  assert.equal(h.server[2].geschlossen, true);
+  assert.ok(h.server.every((s) => s.geschlossen), 'stop schliesst beide Familien');
+});
+
+test('loopback: ::1 auf demselben Port mit demselben Handler; IPv6 aus ist kein Fehler', T, async () => {
+  const h = falschesHttp();
+  const a = neu({ http: h });
+  assert.deepEqual(await a.rufe('loopback-bind', { bindingId: 'a', port: 47800, fallback: false, callbackPath: '/cb' }), { port: 47800 });
+  assert.deepEqual(h.v6().map((s) => s.lauscht), [{ port: 47800, host: '::1' }]);
+  assert.equal(h.v6()[0].handler, h.v4()[0].handler);
+  a.griff.stop();
+
+  for (const code of ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EADDRINUSE']) {
+    const ohne = falschesHttp(new Set(), 'EADDRINUSE', { v6Fehler: code });
+    const warnungen = [];
+    const b = neu({ http: ohne, logger: { warn: (t) => warnungen.push(t) } });
+    assert.deepEqual(await b.rufe('loopback-bind', { bindingId: 'b', port: 47801, fallback: false, callbackPath: '/cb' }), { port: 47801 }, code);
+    assert.deepEqual(b.griff.bindungen(), ['b']);
+    assert.ok(warnungen.some((t) => t.includes('::1') && t.includes(code)), warnungen.join('|'));
+    await b.rufe('loopback-close', { bindingId: 'b' });
+    assert.equal(ohne.v4()[0].geschlossen, true);
+  }
+});
+
+test('loopback: echter Rueckruf ueber ::1 (wenn IPv6-Loopback verfuegbar)', T, async (t) => {
+  const v6frei = await new Promise((resolve) => {
+    const s = http.createServer();
+    s.once('error', () => resolve(false));
+    s.listen(0, '::1', () => s.close(() => resolve(true)));
+  });
+  if (!v6frei) {
+    t.skip('kein IPv6-Loopback auf diesem Rechner');
+    return;
+  }
+  const verbindung = falscheVerbindung(async () => ({ accepted: true }));
+  const { rufe, griff } = neu({}, verbindung);
+  t.after(() => griff.stop());
+  const port = await freierPort();
+  await rufe('loopback-bind', { bindingId: 'v6', port, fallback: false, callbackPath: '/cb' });
+  const antwort = await new Promise((resolve, reject) => {
+    const req = http.get({ host: '::1', family: 6, port, path: '/cb?code=x', agent: false, timeout: 3000 }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('timeout', () => req.destroy(new Error('Zeit')));
+    req.on('error', reject);
+  });
+  assert.equal(antwort, 200);
+  assert.equal(verbindung.rpcAufrufe.length, 1);
+  await rufe('loopback-close', { bindingId: 'v6' });
 });
 
 test('loopback: nach der Zeitgrenze geschlossen', T, async () => {
