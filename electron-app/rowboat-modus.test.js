@@ -444,3 +444,32 @@ test('Versionen: Renderer-Build und Kern verschieden -> nur Warnung (einmal), gl
   assert.equal((await lauf(null, '2.0.0')).warnungen.length, 0);
   assert.equal((await lauf('1.0.0', null)).warnungen.length, 0);
 });
+
+// ---------- show-rowboat mit optionaler Space-Id (Verdrahtung in main.js) ----------
+
+test('rowboatSpaceWaehlen: ohne Id nichts; anderer Space baut die Ansicht neu; Fehler nur ins Log; ohne Stapel still', T, () => {
+  const { rowboatSpaceWaehlen } = require('./rowboat-modus');
+  const t = falscheTeile();
+  const stapel = baueRowboatStapel(waehleModus({ VIBEMIND_ROWBOAT_MODUS: 'direkt' }), t.deps);
+  let neu = 0;
+  const manager = { neuAufbauen: () => { neu += 1; return true; } };
+  const warnungen = [];
+  const logger = { ...stillerLogger, warn: (x) => warnungen.push(x) };
+  assert.deepEqual(rowboatSpaceWaehlen({ stapel, manager, spaceId: undefined, logger }), { space: 'rowboat', neuLaden: false });
+  assert.equal(neu, 0);
+  assert.equal(rowboatSpaceWaehlen({ stapel, manager, spaceId: 'research', logger }).neuLaden, true);
+  assert.equal(neu, 1);
+  assert.equal(rowboatSpaceWaehlen({ stapel, manager, spaceId: 'research', logger }).neuLaden, false);
+  assert.equal(neu, 1);
+  assert.equal(rowboatSpaceWaehlen({ stapel, manager, spaceId: 'roarboot', logger }).space, 'rowboat');
+  assert.equal(neu, 2);
+  rowboatSpaceWaehlen({ stapel, manager, spaceId: 'video', logger });
+  assert.equal(neu, 2);
+  assert.equal(warnungen.length, 1);
+  // Embed: Space-Wahl gibt es nicht, nur Log
+  const e = baueRowboatStapel(waehleModus({}), falscheTeile().deps);
+  rowboatSpaceWaehlen({ stapel: e, manager, spaceId: 'ideas', logger });
+  assert.equal(neu, 2);
+  assert.equal(warnungen.length, 2);
+  assert.equal(rowboatSpaceWaehlen({ stapel: null, manager, spaceId: 'ideas', logger }), null);
+});

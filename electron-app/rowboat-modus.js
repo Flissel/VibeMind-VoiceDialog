@@ -262,6 +262,21 @@ function baueRowboatStapel(wahl, deps = {}) {
   };
 }
 
+/**
+ * show-rowboat(spaceId?) in main.js: ohne Id bleibt der Space; ein anderer bekannter Space setzt den Haken neu und
+ * baut die Ansicht neu (der Renderer liest window.vibemind nur einmal). Unbekanntes und Embed: nur Log.
+ */
+function rowboatSpaceWaehlen({ stapel, manager, spaceId, logger = console } = {}) {
+  if (!stapel || typeof stapel.wechsleSpace !== 'function') return null;
+  const entscheidung = stapel.wechsleSpace(spaceId);
+  if (entscheidung.fehler) {
+    if (logger && typeof logger.warn === 'function') logger.warn(`[Rowboat] ${entscheidung.fehler}`);
+  } else if (entscheidung.neuLaden && manager && typeof manager.neuAufbauen === 'function') {
+    manager.neuAufbauen();
+  }
+  return entscheidung;
+}
+
 // ---------- Startpruefungen (Stufe 3) ----------
 
 const EMBED_PROZESS = /^rowboat(\.exe)?$/i;
@@ -410,6 +425,7 @@ module.exports = {
   leseModus,
   leseRendererVersion,
   parseProzessListe,
+  rowboatSpaceWaehlen,
   standardProzessListe,
   standardPruefungen,
   starteDirektPruefungen,
