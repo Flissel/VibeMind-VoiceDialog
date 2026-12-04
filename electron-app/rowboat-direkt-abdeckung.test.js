@@ -78,6 +78,17 @@ test('Zaehlung je Klasse (fuer den Bericht) und Summe = invoke', T, (t) => {
   assert.equal(Object.values(push).reduce((a, b) => a + b, 0), manifest.push.length);
   assert.equal(zaehlung.kern, manifest.server.length);
   assert.equal(zaehlung.turns, 2);
+  assert.equal(manifest.invoke.length, 449);
+  assert.deepEqual(zaehlung, { kern: 315, turns: 2, stummel: 11, voice: 11, abgelehnt: 110 });
+});
+
+test('P5b: die Datei-Kanaele zaehlen als voice, spreadsheet und dialog:openFiles bleiben abgelehnt', T, () => {
+  const { VOICE_HANDLER, KERN_VORSTUFE_HANDLER } = require('./rowboat-direkt-dateien');
+  for (const k of VOICE_HANDLER) assert.equal(router.klassifiziere(k), 'voice', k);
+  assert.deepEqual([...router.VOICE_KANAELE].sort(), [...VOICE_HANDLER].sort());
+  for (const k of ['spreadsheet:load', 'spreadsheet:find', 'dialog:openFiles']) assert.equal(router.klassifiziere(k), 'abgelehnt', k);
+  // die Sende-Kanaele mit Anhang-Vorstufe bleiben Kern-Kanaele
+  for (const k of KERN_VORSTUFE_HANDLER) assert.equal(router.klassifiziere(k), 'kern', k);
 });
 
 test('neuer, nicht eingeordneter invoke-Kanal laesst die Pruefung scheitern', T, () => {

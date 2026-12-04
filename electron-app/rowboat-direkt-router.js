@@ -6,7 +6,8 @@
  *   turns      turns:subscribe / turns:unsubscribe -> Abo der Turn-Deltas auf der WS-Verbindung
  *   stummel    feste Antworten fuer den Start der Oberflaeche (jede erfuellt das zod-Schema des Forks,
  *              packages/shared/src/ipc.ts)
- *   voice      beantwortet VibeMind selbst (Dateidialoge, Downloads usw.). In P5a leer, P5b fuellt es.
+ *   voice      beantwortet VibeMind selbst (Dateidialoge, Downloads usw., P5b: rowboat-direkt-dateien.js)
+ *   (kern mit Vorstufe: sessions:sendMessage/sendOrQueueMessage laden lokale Anhaenge vorher hoch)
  *   abgelehnt  ausdruecklich nicht verfuegbar; Fehler wie im Embed-Weg (`embed_unsupported`)
  * Was in keiner Liste steht, liefert klassifiziere() als null; der Router lehnt es genauso ab, aber der
  * Abdeckungstest (rowboat-direkt-abdeckung.test.js) schlaegt fehl, bis der Kanal eingeordnet ist.
@@ -21,8 +22,29 @@ const KLASSEN = Object.freeze(['kern', 'turns', 'stummel', 'voice', 'abgelehnt']
 
 const TURNS_KANAELE = Object.freeze(['turns:subscribe', 'turns:unsubscribe']);
 
-/** P5b: Datei-Kanaele fuer Chat und Notizen (siehe Plan 3.3 B und 12.3). */
-const VOICE_KANAELE = Object.freeze([]);
+/**
+ * P5b: Datei-Kanaele fuer Chat und Notizen im Fern-Modus (Plan 3.3 B, 11.4 und 12.3). Die Handler kommen aus
+ * rowboat-direkt-dateien.js (erzeugeDateiKanaele) ueber erzeugeRouter({ voice }).
+ */
+const VOICE_KANAELE = Object.freeze([
+  'dialog:openDirectory', // Fern: klarer Fehler „nicht verfuegbar“
+  'export:note',
+  'runs:downloadLog',
+  'sessions:downloadLog',
+  'shell:openPath', // Fern: Download in den Temp-Ordner, ausfuehrbare Typen gesperrt
+  'shell:previewFile', // Fern: app://workspace-Adresse
+  'shell:readFileBase64',
+  'shell:releaseFilePreview',
+  'shell:showItemInFolder', // Fern: klarer Fehler „nicht verfuegbar“
+  'workspace:exportCopy',
+  'workspace:pickImage',
+]);
+
+/**
+ * Kern-Kanaele mit Vorstufe: die Klasse bleibt kern, aber vor dem rpc laeuft kernVorstufe[kanal](args, ctx) und
+ * liefert die Argumente, die wirklich gesendet werden (P5b: lokale Anhaenge hochladen, Pfade umschreiben).
+ */
+const KERN_VORSTUFE_KANAELE = Object.freeze(['sessions:sendMessage', 'sessions:sendOrQueueMessage']);
 
 const STUMMEL_KANAELE = Object.freeze([
   'analytics:bootstrap',
@@ -51,10 +73,8 @@ const ABGELEHNT = Object.freeze([
   'browser:setVisible', 'browser:switchTab',
   // codeMode
   'codeMode:provisionEngine',
-  // dialog (P5b: dialog:openDirectory)
-  'dialog:openDirectory', 'dialog:openFiles',
-  // export (P5b)
-  'export:note',
+  // dialog (openFiles ruft die Oberflaeche nicht auf; openDirectory ist voice)
+  'dialog:openFiles',
   // integrations
   'integrations:abmelden', 'integrations:add', 'integrations:anmelden', 'integrations:entfernen',
   'integrations:freigabenOeffnen', 'integrations:neuVerbinden', 'integrations:schluessel', 'integrations:status',
@@ -77,16 +97,11 @@ const ABGELEHNT = Object.freeze([
   'quickAsk:setShortcutCaptureActive', 'quickAsk:submit', 'quickAsk:tuck', 'quickAsk:tuckAck',
   // referral
   'referral:claim',
-  // runs, sessions (P5b: Log speichern)
-  'runs:downloadLog',
-  'sessions:downloadLog',
   // screenPointer
   'screenPointer:getState', 'screenPointer:setShareActive',
   // server (Server-Verwaltung bleibt dem Betreiber)
   'server:connectRemote', 'server:disconnectRemote', 'server:getConnection', 'server:getPairingInfo', 'server:rotateKey',
   'server:setLanEnabled',
-  // shell (P5b: openPath, previewFile, releaseFilePreview, readFileBase64; showItemInFolder ausgegraut)
-  'shell:openPath', 'shell:previewFile', 'shell:readFileBase64', 'shell:releaseFilePreview', 'shell:showItemInFolder',
   // slack
   'slack:importDesktopAuth', 'slack:quitAndImportDesktop',
   // spaces (Rowboat-Spaces sind aus, featureFlags.spaces false)
@@ -96,7 +111,7 @@ const ABGELEHNT = Object.freeze([
   'spaces:listOrgMembers', 'spaces:markActivitySeen', 'spaces:readAll', 'spaces:renameAgent', 'spaces:renameSpace',
   'spaces:revokeAgentKey', 'spaces:saveAsset', 'spaces:saveBlob', 'spaces:saveImageUrl', 'spaces:setAgentCredential',
   'spaces:setAgentHook', 'spaces:setAgentOptionDefaults', 'spaces:signInRowboat',
-  // spreadsheet (P5b)
+  // spreadsheet: das Original liest mit SheetJS (xlsx), das in voice keine Abhaengigkeit ist
   'spreadsheet:find', 'spreadsheet:load',
   // theme
   'theme:set',
@@ -107,8 +122,6 @@ const ABGELEHNT = Object.freeze([
   'video:setPopout',
   // voice (Rowboats Kamera/Mikrofon-Freigaben unter macOS)
   'voice:ensureCameraAccess', 'voice:ensureMicAccess', 'voice:setCallActive',
-  // workspace (P5b: exportCopy, pickImage)
-  'workspace:exportCopy', 'workspace:pickImage',
 ]);
 
 /** Pushes, die VibeMind selbst an die Ansicht schickt (nicht ueber die WS). */
@@ -131,6 +144,7 @@ const KERN = new Set(manifest.server);
 const TURNS = new Set(TURNS_KANAELE);
 const STUMMEL = new Set(STUMMEL_KANAELE);
 const VOICE = new Set(VOICE_KANAELE);
+const KERN_VORSTUFE = new Set(KERN_VORSTUFE_KANAELE);
 const ABGELEHNT_SET = new Set(ABGELEHNT);
 const KERN_PUSH = new Set(manifest.serverPush);
 const EIGENE_PUSH_SET = new Set(EIGENE_PUSHES);
@@ -181,21 +195,31 @@ function text(wert) {
 }
 
 /**
- * erzeugeRouter({ vibemindVersion?, rendererVersion?, deepLink?, voice?, prozessVersionen? })
+ * erzeugeRouter({ vibemindVersion?, rendererVersion?, deepLink?, voice?, kernVorstufe?, aufraeumen?, prozessVersionen? })
  *   deepLink          () => string|null; nur rowboat://-Verweise kommen durch (P6: Space-Auswahl, Plan 5.3)
  *   voice             { kanal: (args, ctx) => Promise } nur fuer Kanaele aus VOICE_KANAELE
- * Liefert router(kanal, args, ctx) fuer RowboatDirektClient; router.pushKanaele = EIGENE_PUSHES.
+ *   kernVorstufe      { kanal: (args, ctx) => Promise<args> } nur fuer KERN_VORSTUFE_KANAELE
+ *   aufraeumen        () => Promise, laeuft bei router.stop() (Temp-Ordner der Datei-Kanaele)
+ * Passt zu erzeugeRouter({ ...erzeugeDateiKanaele(deps) }) aus rowboat-direkt-dateien.js.
+ * Liefert router(kanal, args, ctx) fuer RowboatDirektClient; router.pushKanaele = EIGENE_PUSHES, router.stop().
  */
 function erzeugeRouter(opts = {}) {
   const vibemind = typeof opts.vibemindVersion === 'string' && opts.vibemindVersion ? opts.vibemindVersion : paketVersion;
   const renderer = typeof opts.rendererVersion === 'string' && opts.rendererVersion ? opts.rendererVersion : null;
   const deepLink = typeof opts.deepLink === 'function' ? opts.deepLink : () => null;
   const prozess = opts.prozessVersionen || process.versions;
+  const aufraeumen = typeof opts.aufraeumen === 'function' ? opts.aufraeumen : async () => {};
   const voice = new Map();
   for (const [kanal, handler] of Object.entries(opts.voice || {})) {
     if (!VOICE.has(kanal)) throw new Error(`voice-Handler fuer ${kanal}: Kanal steht nicht in VOICE_KANAELE`);
     if (typeof handler !== 'function') throw new Error(`voice-Handler fuer ${kanal} ist keine Funktion`);
     voice.set(kanal, handler);
+  }
+  const vorstufe = new Map();
+  for (const [kanal, handler] of Object.entries(opts.kernVorstufe || {})) {
+    if (!KERN_VORSTUFE.has(kanal)) throw new Error(`Vorstufe fuer ${kanal}: Kanal steht nicht in KERN_VORSTUFE_KANAELE`);
+    if (typeof handler !== 'function') throw new Error(`Vorstufe fuer ${kanal} ist keine Funktion`);
+    vorstufe.set(kanal, handler);
   }
 
   const stummel = {
@@ -236,8 +260,11 @@ function erzeugeRouter(opts = {}) {
 
   async function router(kanal, args, ctx) {
     switch (klassifiziere(kanal)) {
-      case 'kern':
-        return ctx.verbindung.rpc(kanal, args === undefined ? null : args);
+      case 'kern': {
+        const stufe = vorstufe.get(kanal);
+        const gesendet = stufe ? await stufe(args, ctx) : args;
+        return ctx.verbindung.rpc(kanal, gesendet === undefined ? null : gesendet);
+      }
       case 'turns':
         if (kanal === 'turns:subscribe') ctx.verbindung.abonniereTurn(turnId(kanal, args));
         else ctx.verbindung.kuendigeTurn(turnId(kanal, args));
@@ -254,12 +281,21 @@ function erzeugeRouter(opts = {}) {
     }
   }
   router.pushKanaele = EIGENE_PUSHES;
+  // beginnt sofort (beim Beenden der App zaehlt jeder Tick), Fehler kommen als verworfenes Versprechen
+  router.stop = () => {
+    try {
+      return Promise.resolve(aufraeumen());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  };
   return router;
 }
 
 module.exports = {
   ABGELEHNT,
   EIGENE_PUSHES,
+  KERN_VORSTUFE_KANAELE,
   KLASSEN,
   KOMMT_NICHT_PUSHES,
   STUMMEL_KANAELE,

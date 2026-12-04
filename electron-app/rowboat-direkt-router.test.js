@@ -2,9 +2,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {
-  ABGELEHNT, EIGENE_PUSHES, KLASSEN, KOMMT_NICHT_PUSHES, STUMMEL_KANAELE, TURNS_KANAELE, VOICE_KANAELE,
-  erzeugeRouter, klassifiziere, klassifizierePush,
+  ABGELEHNT, EIGENE_PUSHES, KERN_VORSTUFE_KANAELE, KLASSEN, KOMMT_NICHT_PUSHES, STUMMEL_KANAELE, TURNS_KANAELE,
+  VOICE_KANAELE, erzeugeRouter, klassifiziere, klassifizierePush,
 } = require('./rowboat-direkt-router');
+const { VOICE_HANDLER, KERN_VORSTUFE_HANDLER, erzeugeDateiKanaele } = require('./rowboat-direkt-dateien');
 const { nichtVerfuegbarFehler } = require('./rowboat-direkt-client');
 const manifest = require('./rowboat-kanal-manifest.json');
 
@@ -56,7 +57,11 @@ test('klassifiziere: fuenf Klassen, Beispiele je Klasse, Unbekanntes ist null', 
   assert.equal(klassifiziere('turns:subscribe'), 'turns');
   assert.equal(klassifiziere('turns:unsubscribe'), 'turns');
   assert.equal(klassifiziere('analytics:bootstrap'), 'stummel');
-  assert.equal(klassifiziere('dialog:openDirectory'), 'abgelehnt');
+  assert.equal(klassifiziere('dialog:openDirectory'), 'voice');
+  assert.equal(klassifiziere('shell:openPath'), 'voice');
+  assert.equal(klassifiziere('sessions:sendMessage'), 'kern', 'Vorstufe aendert die Klasse nicht');
+  assert.equal(klassifiziere('dialog:openFiles'), 'abgelehnt');
+  assert.equal(klassifiziere('spreadsheet:load'), 'abgelehnt');
   assert.equal(klassifiziere('server:rotateKey'), 'abgelehnt');
   for (const k of ['gibt:esnicht', '__proto__', 'constructor', 'toString', '', null, undefined, 42]) {
     assert.equal(klassifiziere(k), null, String(k));
@@ -74,10 +79,13 @@ test('klassifizierePush: kern (WS), eigen, kommtNicht, sonst null', T, () => {
 });
 
 test('Listen sind eingefroren', T, () => {
-  for (const liste of [ABGELEHNT, EIGENE_PUSHES, KLASSEN, KOMMT_NICHT_PUSHES, STUMMEL_KANAELE, TURNS_KANAELE, VOICE_KANAELE]) {
+  for (const liste of [ABGELEHNT, EIGENE_PUSHES, KERN_VORSTUFE_KANAELE, KLASSEN, KOMMT_NICHT_PUSHES, STUMMEL_KANAELE,
+    TURNS_KANAELE, VOICE_KANAELE]) {
     assert.ok(Object.isFrozen(liste));
   }
-  assert.equal(VOICE_KANAELE.length, 0, 'P5a: voice ist noch leer, P5b fuellt es');
+  assert.deepEqual([...VOICE_KANAELE].sort(), [...VOICE_HANDLER].sort(), 'P5b: voice = die Datei-Kanaele');
+  assert.deepEqual([...KERN_VORSTUFE_KANAELE].sort(), [...KERN_VORSTUFE_HANDLER].sort());
+  for (const k of KERN_VORSTUFE_KANAELE) assert.ok(manifest.server.includes(k), k);
 });
 
 // ---------- Routing ----------
@@ -102,7 +110,9 @@ test('kern -> verbindung.rpc (undefined wird null), turns -> Abo', T, async () =
 test('abgelehnt und Unbekanntes -> embed_unsupported, nie rpc', T, async () => {
   const v = falscheVerbindung();
   const router = erzeugeRouter();
-  for (const kanal of ['dialog:openDirectory', 'shell:openPath', 'server:rotateKey', 'browser:navigate', 'gibt:esnicht', '__proto__']) {
+  // voice-Kanaele ohne eingerichteten Handler verhalten sich wie abgelehnt
+  for (const kanal of ['dialog:openDirectory', 'shell:openPath', 'dialog:openFiles', 'spreadsheet:load', 'spreadsheet:find',
+    'server:rotateKey', 'browser:navigate', 'gibt:esnicht', '__proto__']) {
     const err = await router(kanal, {}, ctxMit(v)).then(() => null, (e) => e);
     assert.ok(err instanceof Error, kanal);
     assert.equal(err.code, 'embed_unsupported', kanal);
@@ -166,9 +176,66 @@ test('app:consumePendingDeepLink: Anbieter liefert rowboat://-Verweis; anderes w
   assert.deepEqual(await kaputt('app:consumePendingDeepLink', null, ctx), { url: null });
 });
 
-test('voice: Handler nur fuer Kanaele der voice-Liste; in P5a ist die Liste leer', T, () => {
-  assert.throws(() => erzeugeRouter({ voice: { 'shell:openPath': async () => ({}) } }), /voice/);
+test('voice: Handler nur fuer Kanaele der voice-Liste, bekommt (args, ctx), nie rpc durch den Router', T, async () => {
+  assert.throws(() => erzeugeRouter({ voice: { 'server:rotateKey': async () => ({}) } }), /voice/);
+  assert.throws(() => erzeugeRouter({ voice: { 'sessions:sendMessage': async () => ({}) } }), /voice/);
+  assert.throws(() => erzeugeRouter({ voice: { 'shell:openPath': 'kein Handler' } }), /Funktion/);
   assert.doesNotThrow(() => erzeugeRouter({ voice: {} }));
+  const gesehen = [];
+  const v = falscheVerbindung();
+  const ctx = ctxMit(v);
+  const router = erzeugeRouter({ voice: { 'shell:openPath': async (args, c) => { gesehen.push([args, c === ctx]); return {}; } } });
+  assert.deepEqual(await router('shell:openPath', { path: 'a/b.pdf' }, ctx), {});
+  assert.deepEqual(gesehen, [[{ path: 'a/b.pdf' }, true]]);
+  assert.equal(v.aufrufe.length, 0);
+});
+
+test('Kern-Vorstufe: nur fuer die Sende-Kanaele; ihr Ergebnis geht an rpc, ihr Fehler verhindert das Senden', T, async () => {
+  assert.throws(() => erzeugeRouter({ kernVorstufe: { 'workspace:stat': async (a) => a } }), /Vorstufe/);
+  assert.throws(() => erzeugeRouter({ kernVorstufe: { 'shell:openPath': async (a) => a } }), /Vorstufe/);
+  assert.throws(() => erzeugeRouter({ kernVorstufe: { 'sessions:sendMessage': 42 } }), /Funktion/);
+  const v = falscheVerbindung();
+  const router = erzeugeRouter({
+    kernVorstufe: {
+      'sessions:sendMessage': async (args) => ({ ...args, umgeschrieben: true }),
+      'sessions:sendOrQueueMessage': async () => { throw Object.assign(new Error('Upload gescheitert'), { code: 'anhang_upload' }); },
+    },
+  });
+  assert.deepEqual(await router('sessions:sendMessage', { sessionId: 's' }, ctxMit(v)), { kanal: 'sessions:sendMessage' });
+  assert.deepEqual(v.aufrufe, [['rpc', 'sessions:sendMessage', { sessionId: 's', umgeschrieben: true }]]);
+  const err = await router('sessions:sendOrQueueMessage', { sessionId: 's' }, ctxMit(v)).then(() => null, (e) => e);
+  assert.equal(err.code, 'anhang_upload');
+  assert.equal(v.aufrufe.length, 1, 'nichts gesendet');
+  // ohne Vorstufe unveraendert
+  const ohne = falscheVerbindung();
+  await erzeugeRouter()('sessions:sendMessage', { sessionId: 's' }, ctxMit(ohne));
+  assert.deepEqual(ohne.aufrufe, [['rpc', 'sessions:sendMessage', { sessionId: 's' }]]);
+});
+
+test('router.stop ruft aufraeumen; ohne aufraeumen harmlos', T, async () => {
+  let n = 0;
+  await erzeugeRouter({ aufraeumen: async () => { n += 1; } }).stop();
+  assert.equal(n, 1);
+  await erzeugeRouter().stop();
+});
+
+test('erzeugeRouter({ ...erzeugeDateiKanaele() }): Datei-Kanaele laufen ueber den Router', T, async () => {
+  const geoeffnet = [];
+  const router = erzeugeRouter({
+    vibemindVersion: '1.0.0',
+    ...erzeugeDateiKanaele({ shell: { openPath: async (p) => { geoeffnet.push(p); return ''; } }, logger: { warn() {} } }),
+  });
+  const v = falscheVerbindung();
+  const err = await router('shell:showItemInFolder', { path: 'a.pdf' }, ctxMit(v)).then(() => null, (e) => e);
+  assert.equal(err.code, 'fern_nicht_verfuegbar');
+  const gesperrt = await router('shell:openPath', { path: 'werkzeuge/setup.exe' }, ctxMit(v)).then(() => null, (e) => e);
+  assert.equal(gesperrt.code, 'typ_gesperrt');
+  assert.deepEqual(geoeffnet, []);
+  assert.equal(v.aufrufe.length, 0);
+  // Text-Nachricht ohne Anhaenge geht unveraendert an den Kern
+  await router('sessions:sendMessage', { sessionId: 's', input: { role: 'user', content: 'hallo' } }, ctxMit(v));
+  assert.deepEqual(v.aufrufe, [['rpc', 'sessions:sendMessage', { sessionId: 's', input: { role: 'user', content: 'hallo' } }]]);
+  await router.stop();
 });
 
 test('router.pushKanaele = die Pushes, die VibeMind selbst an die Ansicht schickt', T, () => {

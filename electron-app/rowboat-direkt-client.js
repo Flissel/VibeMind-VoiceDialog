@@ -13,7 +13,9 @@
  *   invoke(kanal, args)  ueber einen Router (kanal, args, ctx) => Promise. Vorgabe ist die Tabelle aus
  *                        rowboat-direkt-router.js (kern, turns, stummel, voice, abgelehnt), erzeugt mit
  *                        deps.routerOptionen; deps.router ersetzt sie ganz. standardRouter bleibt die
- *                        schmale P4-Fassung (nur kern und turns).
+ *                        schmale P4-Fassung (nur kern und turns). P6 uebergibt die Datei-Kanaele als
+ *                        routerOptionen = { ...erzeugeDateiKanaele(deps) } (rowboat-direkt-dateien.js); stop()
+ *                        ruft dann router.stop() und raeumt den Temp-Ordner ab.
  *   Ereignisse           'connected' ({ invokeChannels, preloadPath }), 'disconnected' (reason), 'push' (kanal, payload)
  *   showApp()            false (es gibt kein eigenes Rowboat-Fenster)
  *   deps.faehigkeiten    (verbindung, { sendePush }) => { stop() }: richtet die Rueckrufe des Kerns ein, vor
@@ -206,7 +208,19 @@ class RowboatDirektClient extends EventEmitter {
       }
     }
     if (verbindung) verbindung.stop();
+    this.#routerAufraeumen();
     this._unten(GRUND.GESTOPPT);
+  }
+
+  /** router.stop() (P5b: Temp-Ordner der Datei-Kanaele); Fehler darin halten stop() nicht auf. */
+  #routerAufraeumen() {
+    const stopp = this.#router && this.#router.stop;
+    if (typeof stopp !== 'function') return;
+    try {
+      Promise.resolve(stopp.call(this.#router)).catch(() => this._warn('Aufraeumen der Datei-Kanaele gescheitert'));
+    } catch {
+      this._warn('Aufraeumen der Datei-Kanaele gescheitert');
+    }
   }
 
   /** Rueckrufe des Kerns (rowboat-direkt-faehigkeiten.js) vor verbindung.start(), damit sie im hello stehen. */

@@ -273,6 +273,42 @@ test('Router-Fehler (z.B. RowboatDirektFehler) kommen unveraendert an', async (t
   assert.equal(err.art, 'verboten');
 });
 
+test('routerOptionen mit Datei-Kanaelen (P5b): Vorstufe vor dem Senden, stop raeumt ueber router.stop auf', { timeout: 5000 }, async (t) => {
+  let aufgeraeumt = 0;
+  const { client, verbindung } = neu(t, {
+    routerOptionen: {
+      kernVorstufe: { 'sessions:sendMessage': async (args) => ({ ...args, input: 'umgeschrieben' }) },
+      voice: { 'shell:releaseFilePreview': async () => ({ success: true }) },
+      aufraeumen: async () => { aufgeraeumt += 1; },
+    },
+  });
+  client.start();
+  verbindung.melde();
+  await client.invoke('sessions:sendMessage', { sessionId: 's', input: 'roh' });
+  assert.deepEqual(verbindung.aufrufe.filter((a) => a[0] === 'rpc'), [['rpc', 'sessions:sendMessage', { sessionId: 's', input: 'umgeschrieben' }]]);
+  assert.deepEqual(await client.invoke('shell:releaseFilePreview', { url: 'app://workspace/a' }), { success: true });
+  client.stop();
+  assert.equal(aufgeraeumt, 1);
+});
+
+test('stop: wirft oder verwirft router.stop, stoppt die Fassade trotzdem', { timeout: 5000 }, async (t) => {
+  const warnungen = [];
+  const kaputt = neu(t, {
+    logger: { ...stillerLogger, warn: (x) => warnungen.push(x) },
+    router: Object.assign(async () => null, { stop: () => { throw new Error('weg'); } }),
+  });
+  kaputt.client.start();
+  kaputt.verbindung.melde();
+  kaputt.client.stop();
+  assert.equal(kaputt.client.connected, false);
+  assert.ok(kaputt.verbindung.aufrufe.some((a) => a[0] === 'stop'));
+  const verworfen = neu(t, { logger: stillerLogger, router: Object.assign(async () => null, { stop: async () => { throw new Error('weg'); } }) });
+  verworfen.client.start();
+  verworfen.client.stop();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(verworfen.client.connected, false);
+});
+
 // ---------- Zugang und Token ----------
 
 test('workspaceZugang nur, wenn Fern-Datei und Build brauchbar; Token nirgends sonst sichtbar', (t) => {
