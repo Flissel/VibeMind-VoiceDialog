@@ -311,4 +311,7 @@ class RowboatManager {
   }
 }
 
+// Herkunft der Oberflaeche, in beiden Modi gleich (rowboat-modus.js, Rueckweg-Test)
+RowboatManager.APP_URL = APP_URL;
+
 module.exports = RowboatManager;
