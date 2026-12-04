@@ -384,7 +384,10 @@ class ExternalSpaceManager {
       if (target && (target.protocol === 'http:' || target.protocol === 'https:')) this.shell.openExternal(url);
       return { action: 'deny' };
     });
+    // A view closed by refreshCustom may still send late events; they must not touch its successor.
+    const current = () => { const entry = this.views.get(id); return Boolean(entry && entry.view === view); };
     view.webContents.on('did-finish-load', () => {
+      if (!current()) return;
       const entry = this.views.get(id);
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         this.mainWindow.webContents.send('python-message', {
@@ -392,8 +395,8 @@ class ExternalSpaceManager {
         });
       }
     });
-    view.webContents.on('did-navigate', (_event, url) => { this._remember(id); this._navigated(id, url); this._reportBar(id); });
-    view.webContents.on('did-navigate-in-page', () => { this._remember(id); this._reportBar(id); });
+    view.webContents.on('did-navigate', (_event, url) => { if (!current()) return; this._remember(id); this._navigated(id, url); this._reportBar(id); });
+    view.webContents.on('did-navigate-in-page', () => { if (!current()) return; this._remember(id); this._reportBar(id); });
     this.views.set(id, { view, result: null });
     if (space.access && space.url) {
       this._ready.set(id, this._signIn(space, view).then(() => { this._startLoad(id); }));
@@ -578,6 +581,61 @@ class ExternalSpaceManager {
   }
 
   getIsVisible() { return Boolean(this.visibleId); }
+
+  /**
+   * The custom spaces file changed (reloadCustomSpaces gave `diff`): takes the new list for the
+   * custom spaces only. A removed space is hidden if on screen, its view closed and forgotten; a
+   * space with another address or fassung gets a new view (at once if it is on screen); a new
+   * label, icon or colour changes nothing on screen; an added space gets its view on first show.
+   * The listed spaces (EXTERNAL_SPACES) never change. The log names ids only.
+   */
+  refreshCustom(diff) {
+    const fresh = new Map(resolveSpaces(this._env, this._log).filter((space) => space.custom).map((space) => [space.id, space]));
+    const ids = (name) => (diff && Array.isArray(diff[name]) ? diff[name].filter((id) => typeof id === 'string') : []);
+    const customNow = (id) => Boolean(this.spaces.has(id) && this.spaces.get(id).custom);
+
+    for (const id of ids('removed')) {
+      if (!customNow(id) || fresh.has(id)) continue;
+      if (this.visibleId === id) this.hideAll();
+      this._forgetView(id);
+      this.spaces.delete(id);
+      this._log.log(`[ExternalSpaces] ${id} entfernt`);
+    }
+    for (const id of ids('changed')) {
+      const space = fresh.get(id);
+      if (!customNow(id) || !space) continue;
+      const old = this.spaces.get(id);
+      this.spaces.set(id, space);
+      if (old.url === space.url && old.fassung === space.fassung) {
+        this._log.log(`[ExternalSpaces] ${id} geaendert`);
+        continue;
+      }
+      const shown = this.visibleId === id;
+      if (shown) this.hideAll();
+      this._forgetView(id);
+      if (shown) this.show(id); // the person sees the new version at once
+      this._log.log(`[ExternalSpaces] ${id} neu geladen`);
+    }
+    for (const id of ids('added')) {
+      const space = fresh.get(id);
+      if (!space || this.spaces.has(id)) continue;
+      this.spaces.set(id, space);
+      this._log.log(`[ExternalSpaces] ${id} hinzugefuegt`);
+    }
+  }
+
+  /** Closes the view of a space (if it has one) and forgets everything kept for it. */
+  _forgetView(id) {
+    const entry = this.views.get(id);
+    this.views.delete(id);
+    for (const map of [this._ready, this._issued, this._pathOnOpen, this._wanted, this._places, this._landing]) map.delete(id);
+    const contents = entry && entry.view && entry.view.webContents;
+    try {
+      if (contents && typeof contents.close === 'function' && !(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) contents.close();
+    } catch (error) {
+      this._log.log(`[ExternalSpaces] ${id}: Ansicht nicht geschlossen (${error && error.name})`);
+    }
+  }
 
   _updateBounds() {
     const entry = this.visibleId && this.views.get(this.visibleId);

@@ -66,7 +66,8 @@ function fakeElectron() {
             this.hooks = [];
             this.webContents = {
                 session: { webRequest: { onBeforeSendHeaders: (filter, handler) => this.hooks.push({ filter, handler }) } },
-                setWindowOpenHandler: (handler) => { this.windowOpen = handler; }, isDestroyed: () => false,
+                setWindowOpenHandler: (handler) => { this.windowOpen = handler; }, isDestroyed: () => this.closed === true,
+                close: () => { this.closed = true; },
                 handlers: {}, on(name, fn) { this.handlers[name] = fn; },
             };
             made.push(this);
@@ -564,6 +565,158 @@ test('reloadCustomSpaces reads the file again and names the ids added, removed a
         assert.deepEqual(ids(other), ['custom-eins']);
         assert.deepEqual(resolveSpaces(env).map((s) => s.id), EXTERNAL_SPACES.map((s) => s.id), 'the listed spaces stay');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** A manager on a real custom spaces file that a test rewrites; `change` rewrites and refreshes. */
+function liveManager(run) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-custom-'));
+    try {
+        const file = path.join(dir, 'custom-spaces.json');
+        const write = (...entries) => fs.writeFileSync(file, JSON.stringify({ app: entries }));
+        write(customEntry(), customEntry({ id: 'custom-zwei', label: 'Zwei', url: 'http://127.0.0.1:6202/' }));
+        const env = { CUSTOM_SPACES_DATEI: file, SALES_UI_URL: 'https://sales.example.test/' };
+        const electron = fakeElectron();
+        const lines = [];
+        const logger = { log: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)) };
+        const manager = new ExternalSpaceManager(electron.window, { BrowserView: electron.BrowserView, shell: electron.shell, logger, env });
+        const loads = [];
+        manager._load = (id) => { loads.push(id); manager.views.get(id).result = { ok: true }; };
+        const change = (...entries) => {
+            write(...entries);
+            const diff = reloadCustomSpaces(env, logger);
+            manager.refreshCustom(diff);
+            return diff;
+        };
+        return run({ manager, electron, change, lines, loads, env });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+const zweiEntry = (over = {}) => customEntry({ id: 'custom-zwei', label: 'Zwei', url: 'http://127.0.0.1:6202/', ...over });
+const PER_ID = ['_ready', '_issued', '_pathOnOpen', '_wanted', '_places', '_landing'];
+
+test('refreshCustom: a removed space on screen is hidden first, its view closed and every trace of it dropped', () => {
+    liveManager(({ manager, electron, change, lines }) => {
+        manager.show('custom-eins');
+        const view = electron.made[0];
+        for (const name of PER_ID) manager[name].set('custom-eins', {});
+        manager._ready.set('custom-zwei', Promise.resolve());
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        assert.deepEqual(change(zweiEntry()), { added: [], removed: ['custom-eins'], changed: [] });
+        assert.equal(electron.window.view, null, 'the view is taken off the window');
+        assert.equal(manager.visibleId, null);
+        assert.equal(manager.getIsVisible(), false);
+        assert.deepEqual(sent, [{ type: 'external_space_nav', space: null, verlassen: false, zurueck: false }]);
+        assert.equal(view.closed, true, 'its page is closed');
+        assert.equal(manager.has('custom-eins'), false);
+        assert.equal(manager.views.has('custom-eins'), false);
+        for (const name of PER_ID) assert.equal(manager[name].has('custom-eins'), false, name);
+        assert.equal(manager._ready.has('custom-zwei'), true, 'another space keeps its own');
+        assert.equal(manager.show('custom-eins'), false);
+        assert.equal(manager.has('custom-zwei'), true);
+        assert.match(lines.join('\n'), /custom-eins/);
+        assert.doesNotMatch(lines.join('\n'), /Eins\b|6201|127\.0\.0\.1/);
+    });
+});
+
+test('refreshCustom: a removed space not on screen loses its view; the space on screen stays', () => {
+    liveManager(({ manager, electron, change }) => {
+        manager.show('custom-eins');
+        manager.show('sales');
+        change(zweiEntry());
+        assert.equal(electron.made[0].closed, true);
+        assert.equal(manager.visibleId, 'sales', 'the space on screen is left alone');
+        assert.equal(electron.window.view, electron.made[1]);
+        assert.equal(manager.has('custom-eins'), false);
+        change();
+        assert.equal(manager.has('custom-zwei'), false, 'a space never opened is simply dropped');
+        assert.equal(manager.has('sales'), true);
+    });
+});
+
+test('refreshCustom: a new fassung of the space on screen shows a new view at once', () => {
+    liveManager(({ manager, electron, change, loads }) => {
+        manager.show('custom-eins');
+        assert.deepEqual(change(customEntry({ fassung: 'v5' }), zweiEntry()), { added: [], removed: [], changed: ['custom-eins'] });
+        assert.equal(electron.made.length, 2, 'a new view');
+        assert.equal(electron.made[0].closed, true, 'the old one is closed');
+        assert.equal(electron.window.view, electron.made[1], 'and the new one is on screen');
+        assert.equal(manager.visibleId, 'custom-eins');
+        assert.equal(manager.views.get('custom-eins').view, electron.made[1]);
+        assert.deepEqual(loads, ['custom-eins', 'custom-eins']);
+        assert.equal(manager.spaces.get('custom-eins').fassung, 'v5');
+    });
+});
+
+test('refreshCustom: a new address of a space not on screen closes its view; the next opening makes a new one', () => {
+    liveManager(({ manager, electron, change, loads }) => {
+        manager.show('custom-eins');
+        manager.hideAll();
+        change(customEntry({ url: 'http://localhost:6201/' }), zweiEntry());
+        assert.equal(electron.made[0].closed, true);
+        assert.equal(manager.views.has('custom-eins'), false);
+        assert.equal(electron.window.view, null, 'nothing is shown by itself');
+        assert.equal(electron.made.length, 1);
+        manager.show('custom-eins');
+        assert.equal(electron.made.length, 2);
+        assert.deepEqual(manager._targets(manager.spaces.get('custom-eins'))[0].url, 'http://localhost:6201/');
+        assert.deepEqual(loads, ['custom-eins', 'custom-eins']);
+    });
+});
+
+test('refreshCustom: a new label, icon or colour only updates the space; the page is not loaded again', () => {
+    liveManager(({ manager, electron, change, loads }) => {
+        manager.show('custom-eins');
+        change(customEntry({ label: 'Eins neu', icon: 'B', color: '#00ff7f' }), zweiEntry());
+        assert.equal(manager.spaces.get('custom-eins').label, 'Eins neu');
+        assert.equal(manager.spaces.get('custom-eins').color, 0x00ff7f);
+        assert.equal(electron.made.length, 1);
+        assert.equal(electron.made[0].closed, undefined);
+        assert.equal(electron.window.view, electron.made[0]);
+        assert.deepEqual(loads, ['custom-eins']);
+    });
+});
+
+test('refreshCustom: an added space is known at once; its view comes with the first opening', () => {
+    liveManager(({ manager, electron, change }) => {
+        assert.deepEqual(change(customEntry(), zweiEntry(), customEntry({ id: 'custom-drei', label: 'Drei', url: 'http://127.0.0.1:6203/' })),
+            { added: ['custom-drei'], removed: [], changed: [] });
+        assert.equal(manager.has('custom-drei'), true);
+        assert.equal(electron.made.length, 0);
+        assert.equal(manager.show('custom-drei'), true);
+        assert.equal(electron.made[0].options.webPreferences.partition, 'persist:space-custom-drei');
+    });
+});
+
+test('refreshCustom never touches a listed space, whatever the diff names', () => {
+    liveManager(({ manager, electron }) => {
+        manager.show('sales');
+        const before = manager.spaces.get('sales');
+        manager.refreshCustom({ added: ['sales', 'custom-gibt-es-nicht'], removed: ['sales', 'orders'], changed: ['sales', 'marketing'] });
+        assert.equal(manager.spaces.get('sales'), before);
+        assert.equal(manager.has('orders'), true);
+        assert.equal(manager.has('custom-gibt-es-nicht'), false);
+        assert.equal(electron.made[0].closed, undefined);
+        assert.equal(electron.window.view, electron.made[0]);
+        assert.doesNotThrow(() => manager.refreshCustom(undefined));
+        assert.doesNotThrow(() => manager.refreshCustom({ removed: 'custom-eins' }));
+        assert.equal(manager.has('custom-eins'), true);
+    });
+});
+
+test('late events of a closed view do not reach the new view of the same space', () => {
+    liveManager(({ manager, electron, change }) => {
+        manager.show('custom-eins');
+        const old = electron.made[0];
+        change(customEntry({ fassung: 'v2' }), zweiEntry());
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        old.webContents.getURL = () => 'http://127.0.0.1:6201/alt';
+        old.webContents.getActiveIndex = () => 3;
+        old.webContents.handlers['did-navigate']({}, 'http://127.0.0.1:6201/alt');
+        old.webContents.handlers['did-finish-load']();
+        assert.deepEqual(sent, []);
+        assert.equal(manager._places.has('custom-eins'), false);
+    });
 });
 
 test('custom spaces log their id only; an existing space logs as before', async () => {
