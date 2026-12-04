@@ -240,7 +240,7 @@ test('main process, preload, scene and page are wired to the one manager', () =>
     const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
     const main = read('main.js');
 
-    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow\)/);
+    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche \}\)/);
     assert.match(main, /ipcMain\.handle\('get-external-spaces'/);
     assert.match(main, /ipcMain\.on\('show-external-space'/);
     // Every other overlay hides the external ones when it opens.
@@ -742,8 +742,8 @@ test('applyCustomSpacesChange: reloads, refreshes the manager and tells the wind
 
 test('main.js watches the custom spaces file after the manager is made and closes the watch on shutdown', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-    const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow)');
-    const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow });');
+    const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche })');
+    const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });');
     const watch = main.indexOf('const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);');
     const first = main.indexOf('followCustom.onChange();', watch);
     assert.ok(made > 0 && follow > made && watch > follow, 'the watch starts after the manager');
@@ -752,7 +752,7 @@ test('main.js watches the custom spaces file after the manager is made and close
     assert.match(main, /require\('\.\/custom-spaces-watch'\)/);
     const shutdown = main.indexOf('closeAnliegen();', main.indexOf('closeTaskNavigation();'));
     assert.match(main.slice(shutdown - 200, shutdown + 200), /if \(customSpacesWatch\) customSpacesWatch\.close\(\);/);
-    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env\)\)/);
+    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\)\)\)/);
 });
 
 test('a file that cannot be read while the app runs keeps the last list: one line, the renderer is not told', () => {

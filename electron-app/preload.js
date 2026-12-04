@@ -439,6 +439,9 @@ contextBridge.exposeInMainWorld('vibemind', {
     getSpaceSwitches: () => ipcRenderer.invoke('get-space-switches'),
     // where the app opens when the usual start space is hidden (zugang-bereiche.js)
     getStartSpace: () => ipcRenderer.invoke('get-start-space'),
+    // the account button of the title bar, with the sign-in on (anmeldung-start.js): { an, mail, organisation }
+    getKonto: () => ipcRenderer.invoke('konto:zustand'),
+    kontoMenue: () => ipcRenderer.send('konto:menue'),
     // Blue Rose panel: "Was soll ich als Nächstes tun?" -> { ok, text } (blue-rose-data.js)
     blueRoseRecommend: (place) => ipcRenderer.invoke('blue-rose:recommend', place),
     showExternalSpace: (id) => ipcRenderer.send('show-external-space', id),

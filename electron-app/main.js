@@ -8,7 +8,7 @@
 // Sentry error tracking (lazy-init after app.whenReady)
 const sentry = require('./sentry');
 
-const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, globalShortcut, shell, protocol, net, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, globalShortcut, shell, protocol, net, session, safeStorage } = require('electron');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('node:url');
 
@@ -105,7 +105,9 @@ const AgentFarmManager = require('./agentfarm-manager');
 
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
-const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward } = require('./external-spaces');
+const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward, allSpaceIds } = require('./external-spaces');
+const { einrichten: anmeldungEinrichten, KEIN_KONTO } = require('./anmeldung-start');
+const { verborgeneBereiche, startBereich } = require('./zugang-bereiche');
 const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
 const { installReloadKeys } = require('./space-reload');
@@ -196,6 +198,11 @@ let mirofishManager = null;
 let externalSpaces = null;
 // Watch on the custom spaces file: a promoted, replaced or removed custom space shows without a restart
 let customSpacesWatch = null;
+// The sign-in (anmeldung-start.js); switched off by default, then nothing below changes anything
+let anmeldung = null;
+// the spaces the signed-in person may use, or null while the sign-in is off
+const erlaubteBereiche = () => (anmeldung ? anmeldung.erlaubt() : null);
+const vomHauptfenster = (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 
 // Flowzen Diary (Blue Rose Journal) manager
 let flowzenManager = null;
@@ -2183,10 +2190,21 @@ function setupIpcHandlers() {
 
     // ── External spaces (one manager for all of them, see external-spaces.js) ──
 
-    ipcMain.handle('get-external-spaces', () => describeForRenderer(process.env));
+    ipcMain.handle('get-external-spaces', () => describeForRenderer(process.env, erlaubteBereiche()));
 
-    // Spaces switched off (space-switches.js): their ids only.
-    ipcMain.handle('get-space-switches', () => require('./space-switches').hiddenSpaces(process.env));
+    // Spaces switched off (space-switches.js) or not granted to the signed-in person (zugang-bereiche.js): their ids only.
+    ipcMain.handle('get-space-switches', () => verborgeneBereiche(process.env, erlaubteBereiche(), allSpaceIds(process.env)));
+    // Where the app opens when the usual start space is hidden.
+    ipcMain.handle('get-start-space', () => {
+        const alle = allSpaceIds(process.env);
+        return startBereich(alle, verborgeneBereiche(process.env, erlaubteBereiche(), alle));
+    });
+
+    // The account button of the title bar (renderer/konto.js): names for the tooltip, and the menu.
+    ipcMain.handle('konto:zustand', (event) => (vomHauptfenster(event) && anmeldung ? anmeldung.konto() : KEIN_KONTO));
+    ipcMain.on('konto:menue', (event) => {
+        if (vomHauptfenster(event) && anmeldung) anmeldung.kontoMenue(mainWindow);
+    });
 
     // The local page "Auftraege" reads the project manager (pm-data.js) and Schedule, Research and
     // Minibook through the brain; it chats with the project manager. Only that page may ask; the
@@ -3076,6 +3094,16 @@ app.whenReady().then(async () => {
     // Initialize Sentry error tracking (requires app to be ready)
     await startupPolicy.runExternalStartup('Sentry', async () => sentry.initSentry());
 
+    // The sign-in comes first: while nobody is signed in, nothing else of the app starts.
+    // Switched off (VIBEMIND_ANMELDUNG, the default) this returns at once and changes nothing.
+    anmeldung = anmeldungEinrichten({ env: process.env, app, BrowserWindow, ipcMain, safeStorage, Menu, logger: console });
+    const anmeldungsStart = await anmeldung.vorDemStart();
+    if (anmeldungsStart.beenden) {
+        app.quit();
+        return;
+    }
+    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, alle: () => allSpaceIds(process.env) });
+
     // Register vibemind-video:// protocol handler for video playback
     protocol.handle('vibemind-video', (request) => {
         const url = new URL(request.url);
@@ -3126,6 +3154,8 @@ app.whenReady().then(async () => {
 
     setupIpcHandlers();
     createWindow();
+    // only now: closed earlier, the app would be without a window and quit
+    anmeldung.nachDemFenster();
 
     await startupPolicy.runExternalStartup('Dashboard manager', async () => {
         dashboardManager = new DashboardManager(mainWindow);
@@ -3238,9 +3268,9 @@ app.whenReady().then(async () => {
         mirofishManager = new MiroFishManager(mainWindow);
     });
     await startupPolicy.runExternalStartup('External spaces', async () => {
-        externalSpaces = new ExternalSpaceManager(mainWindow);
+        externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche });
         // The custom spaces file may change while the app runs (custom-spaces-watch.js)
-        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow });
+        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });
         const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);
         customSpacesWatch = { close() { customWatch.close(); followCustom.close(); } };
         // one look now: a change between the first read and the start of the watch is not missed
@@ -3373,6 +3403,7 @@ app.on('window-all-closed', () => {
 let dockerCleanupDone = false;
 app.on('before-quit', (event) => {
     startupPolicy.beginShutdown();
+    if (anmeldung) anmeldung.stoppen();
     const cleanedVideoBeforeQuit = startupPolicy.runIsolatedPreQuitCleanup(() => {
         if (videoManager) videoManager.destroy();
     });

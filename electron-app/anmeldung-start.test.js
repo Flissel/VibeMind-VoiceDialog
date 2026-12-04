@@ -1,0 +1,310 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { vorDemStart, nachDemFenster, beiAenderung, neuStarten, menue, erlaubnis, einrichten } = require('./anmeldung-start');
+const konto = require('./renderer/konto');
+
+const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
+const AN = { modus: 'an', adresse: new URL('http://127.0.0.1:8173'), fehler: '' };
+const ruhe = () => new Promise((resolve) => setImmediate(resolve));
+const stumm = { warn() {}, log() {} };
+
+function bild(stufe, bereiche = []) {
+    return { stufe, mail: 'ada@example.invalid', organisation: { slug: 'acme', name: 'Acme' }, organisationen: [], bereiche, meldung: '' };
+}
+
+function fakeSitzung(anfang) {
+    const s = { rufe: [], beobachter: [], jetzt: anfang };
+    s.starten = async () => { s.rufe.push('starten'); return s.jetzt; };
+    s.zustand = () => s.jetzt;
+    s.beobachten = (fn) => { s.beobachter.push(fn); return () => {}; };
+    s.melde = (neu) => { s.jetzt = neu; for (const fn of s.beobachter) fn(neu); };
+    s.abmelden = async () => { s.rufe.push('abmelden'); };
+    s.stoppen = () => s.rufe.push('stoppen');
+    return s;
+}
+
+function fakeFenster(ergebnis) {
+    const f = { rufe: [], auf: false };
+    f.zeigen = async (modus = 'anmelden', eltern = null) => { f.rufe.push(['zeigen', modus, eltern]); f.auf = true; return typeof ergebnis === 'function' ? ergebnis() : ergebnis; };
+    f.schliessen = () => { f.rufe.push(['schliessen']); f.auf = false; };
+    f.offen = () => f.auf;
+    return f;
+}
+
+function fakeApp() {
+    const a = { rufe: [] };
+    a.relaunch = () => a.rufe.push('relaunch');
+    a.quit = () => a.rufe.push('quit');
+    a.getPath = () => path.join(__dirname, 'gibt-es-nicht');
+    return a;
+}
+
+test('switched off: neither the session nor the window is touched', async () => {
+    const sitzung = fakeSitzung(bild('offen'));
+    const fenster = fakeFenster(bild('offen'));
+    const start = await vorDemStart({ einstellungen: { modus: 'aus', adresse: null, fehler: '' }, sitzung, fenster, logger: stumm });
+    assert.deepEqual(start, { erlaubt: null, beenden: false });
+    assert.deepEqual(sitzung.rufe, []);
+    assert.deepEqual(fenster.rufe, []);
+});
+
+test('switched on without an access service: the window says so and the app stays closed', async () => {
+    const sitzung = fakeSitzung(bild('offen'));
+    const fenster = fakeFenster(bild('offen'));
+    const start = await vorDemStart({ einstellungen: { modus: 'an', adresse: null, fehler: 'kein-ziel' }, sitzung, fenster, logger: stumm });
+    assert.deepEqual(start, { erlaubt: [], beenden: true });
+    assert.deepEqual(sitzung.rufe, []);
+    assert.deepEqual(fenster.rufe, [['zeigen', 'kein-ziel', null]]);
+});
+
+test('a stored sign-in that still holds: no window at all', async () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    const fenster = fakeFenster(bild('offen'));
+    const start = await vorDemStart({ einstellungen: AN, sitzung, fenster, logger: stumm });
+    assert.deepEqual(start, { erlaubt: ['ideas', 'sales'], beenden: false });
+    assert.deepEqual(fenster.rufe, []);
+});
+
+test('review focus 1: vorDemStart returns while the window is still open; only nachDemFenster closes it', async () => {
+    const sitzung = fakeSitzung(bild('offen'));
+    const fenster = fakeFenster(bild('angemeldet', ['ideas']));
+    const start = await vorDemStart({ einstellungen: AN, sitzung, fenster, logger: stumm });
+    assert.deepEqual(start, { erlaubt: ['ideas'], beenden: false });
+    assert.deepEqual(fenster.rufe, [['zeigen', 'anmelden', null]]);
+    assert.equal(fenster.offen(), true);
+    nachDemFenster({ fenster });
+    assert.equal(fenster.offen(), false);
+    nachDemFenster({ fenster: null }); // switched off: nothing to close
+});
+
+test('the window closed without a sign-in, in every stage: the app ends', async () => {
+    for (const stufe of ['offen', 'wahl', 'gesperrt', 'kein-bereich', 'nicht-erreichbar']) {
+        const start = await vorDemStart({ einstellungen: AN, sitzung: fakeSitzung(bild(stufe)), fenster: fakeFenster(bild(stufe)), logger: stumm });
+        assert.deepEqual(start, { erlaubt: [], beenden: true }, stufe);
+    }
+});
+
+test('a start that throws still leads to the window, never past it', async () => {
+    const sitzung = fakeSitzung(bild('offen'));
+    sitzung.starten = async () => { throw new Error('Datei kaputt'); };
+    const fenster = fakeFenster(bild('offen'));
+    const start = await vorDemStart({ einstellungen: AN, sitzung, fenster, logger: stumm });
+    assert.equal(start.beenden, true);
+    assert.deepEqual(fenster.rufe, [['zeigen', 'anmelden', null]]);
+});
+
+test('the granted spaces only ever shrink while the app runs', () => {
+    const aus = erlaubnis();
+    assert.equal(aus.liste(), null);
+    assert.equal(aus.einschraenken(['ideas']), false);
+    assert.equal(aus.liste(), null, 'sign-in off stays off');
+
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'sales', 'marketing']);
+    assert.equal(grenze.einschraenken(['ideas', 'sales', 'marketing', 'learning']), false, 'a new space waits for the next start');
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales', 'marketing']);
+    assert.equal(grenze.einschraenken(['ideas', 'learning']), true);
+    assert.deepEqual(grenze.liste(), ['ideas']);
+    assert.equal(grenze.einschraenken(['ideas', 'sales']), false, 'what was taken away does not come back either');
+    assert.deepEqual(grenze.liste(), ['ideas']);
+});
+
+test('no longer signed in: the app starts again, once', () => {
+    for (const stufe of ['gesperrt', 'offen', 'kein-bereich', 'wahl', 'nicht-erreichbar']) {
+        const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
+        const app = fakeApp();
+        const grenze = erlaubnis();
+        grenze.setzen(['ideas']);
+        beiAenderung({ sitzung, app, erlaubnis: grenze, env: {}, alle: () => ['ideas'] });
+        sitzung.melde(bild(stufe));
+        sitzung.melde(bild(stufe));
+        assert.deepEqual(app.rufe, ['relaunch', 'quit'], stufe);
+    }
+});
+
+test('a space taken away: the page is told, an open view of it closes, the app keeps running', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales', 'marketing']));
+    const app = fakeApp();
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'sales', 'marketing']);
+    const gesendet = [];
+    const fenster = { isDestroyed: () => false, webContents: { send: (...args) => gesendet.push(args) } };
+    const manager = { geschlossen: 0, closeDisallowed() { this.geschlossen += 1; } };
+    const alle = () => ['ideas', 'desktop', 'sales', 'marketing'];
+    beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster: () => fenster, externe: () => manager, env: {}, alle });
+
+    sitzung.melde(bild('angemeldet', ['ideas', 'sales', 'marketing', 'learning']));
+    assert.deepEqual(gesendet, [], 'more spaces: nothing happens before the next start');
+
+    sitzung.melde(bild('angemeldet', ['sales', 'marketing']));
+    // hidden is everything hidden: switched off by the environment (clawport) and not granted
+    assert.deepEqual(gesendet, [['python-message', { type: 'space_switches_changed', hidden: ['clawport', 'ideas', 'desktop'], start: 'sales' }]]);
+    assert.equal(manager.geschlossen, 1);
+    assert.deepEqual(app.rufe, []);
+
+    // review focus 4: the start space itself was taken away, the page gets another one to go to
+    assert.equal(gesendet[0][1].start, 'sales');
+});
+
+test('a space taken away before the main window exists: nothing breaks', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'sales']);
+    beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, hauptfenster: () => null, externe: () => null, env: {}, alle: () => ['ideas', 'sales'] });
+    sitzung.melde(bild('angemeldet', ['ideas']));
+    assert.deepEqual(grenze.liste(), ['ideas']);
+    const zerstoert = { isDestroyed: () => true, webContents: { send() { throw new Error('zerstoert'); } } };
+    const zweite = erlaubnis();
+    zweite.setzen(['ideas', 'sales']);
+    const s2 = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    beiAenderung({ sitzung: s2, app: fakeApp(), erlaubnis: zweite, hauptfenster: () => zerstoert, env: {}, alle: () => ['ideas', 'sales'] });
+    assert.doesNotThrow(() => s2.melde(bild('angemeldet', ['ideas'])));
+});
+
+test('neuStarten: relaunch and quit, once per app', () => {
+    const app = fakeApp();
+    neuStarten(app);
+    neuStarten(app);
+    assert.deepEqual(app.rufe, ['relaunch', 'quit']);
+});
+
+test('the account menu: who, where, and what can be done; never a token', () => {
+    const tun = { wechseln() {}, passwort() {}, abmelden() {} };
+    const eine = menue({ zustand: bild('angemeldet', ['ideas']), mehrereOrganisationen: false, tun });
+    assert.deepEqual(eine.map((z) => z.label || z.type), ['ada@example.invalid', 'Acme', 'separator', 'Passwort ändern…', 'Abmelden']);
+    assert.equal(eine[0].enabled, false);
+    assert.equal(eine[1].enabled, false);
+    assert.equal(eine[3].click, tun.passwort);
+    assert.equal(eine[4].click, tun.abmelden);
+
+    const mehrere = menue({ zustand: bild('angemeldet', ['ideas']), mehrereOrganisationen: true, tun });
+    assert.deepEqual(mehrere.map((z) => z.label || z.type), ['ada@example.invalid', 'Acme', 'separator', 'Organisation wechseln…', 'Passwort ändern…', 'Abmelden']);
+    assert.equal(mehrere[3].click, tun.wechseln);
+
+    const geheim = { ...bild('angemeldet'), access_token: 'aaa.bbb.ccc', refresh_token: 'rrrrrrrr' };
+    assert.doesNotMatch(JSON.stringify(menue({ zustand: geheim, mehrereOrganisationen: true, tun })), /aaa\.bbb\.ccc|rrrrrrrr/);
+    assert.deepEqual(menue({ zustand: { ...bild('angemeldet'), organisation: null }, mehrereOrganisationen: false, tun }).map((z) => z.label || z.type),
+        ['ada@example.invalid', 'separator', 'Passwort ändern…', 'Abmelden']);
+});
+
+test('einrichten, switched off: no part is built and the app behaves as before', async () => {
+    const gebaut = [];
+    const electron = { app: fakeApp(), BrowserWindow: class { constructor() { gebaut.push('fenster'); } }, ipcMain: { handle() { gebaut.push('handle'); }, on() { gebaut.push('on'); } }, safeStorage: {}, Menu: {} };
+    const a = einrichten({ env: {}, ...electron, logger: stumm });
+    assert.equal(a.an, false);
+    assert.deepEqual(await a.vorDemStart(), { erlaubt: null, beenden: false });
+    assert.equal(a.erlaubt(), null);
+    assert.deepEqual(a.konto(), { an: false, mail: '', organisation: '' });
+    assert.equal(a.bearer(), '');
+    a.nachDemFenster();
+    a.folgen({});
+    a.kontoMenue(null);
+    a.stoppen();
+    assert.deepEqual(gebaut, []);
+    assert.deepEqual(electron.app.rufe, []);
+});
+
+test('einrichten, switched on: the parts are handed over and the menu acts through them', async () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    sitzung.bearer = () => 'aaa.bbb.ccc';
+    sitzung.jetzt.organisationen = [{ slug: 'acme', name: 'Acme' }, { slug: 'zwei', name: 'Zwei' }];
+    const fenster = fakeFenster(bild('angemeldet', ['ideas', 'sales']));
+    const speicher = { wahl: 'acme', wahlSchreiben(slug) { this.wahl = slug; } };
+    const app = fakeApp();
+    const menues = [];
+    const Menu = { buildFromTemplate: (vorlage) => ({ vorlage, popup: (wo) => menues.push({ vorlage, wo }) }) };
+    const a = einrichten({ env: { VIBEMIND_ANMELDUNG: 'an', VIBEMIND_ZUGANG_URL: 'http://127.0.0.1:8173' }, app, Menu, logger: stumm, teile: { sitzung, fenster, speicher } });
+    assert.equal(a.an, true);
+    assert.deepEqual(await a.vorDemStart(), { erlaubt: ['ideas', 'sales'], beenden: false });
+    assert.deepEqual(a.erlaubt(), ['ideas', 'sales']);
+    assert.deepEqual(a.konto(), { an: true, mail: 'ada@example.invalid', organisation: 'Acme' });
+    assert.equal(a.bearer(), 'aaa.bbb.ccc');
+
+    const haupt = { isDestroyed: () => false, webContents: { send() {} } };
+    a.folgen({ hauptfenster: () => haupt, externe: () => null, alle: () => ['ideas', 'sales'] });
+    assert.equal(sitzung.beobachter.length, 1);
+
+    a.kontoMenue(haupt);
+    assert.equal(menues.length, 1);
+    assert.equal(menues[0].wo.window, haupt);
+    const zeile = (label) => menues[0].vorlage.find((z) => z.label === label);
+    zeile('Passwort ändern…').click();
+    assert.deepEqual(fenster.rufe.at(-1), ['zeigen', 'passwort', haupt]);
+    zeile('Abmelden').click();
+    await ruhe();
+    assert.deepEqual(sitzung.rufe.filter((r) => r === 'abmelden'), ['abmelden']);
+    zeile('Organisation wechseln…').click();
+    assert.equal(speicher.wahl, '');
+    assert.deepEqual(app.rufe, ['relaunch', 'quit']);
+
+    a.stoppen();
+    assert.equal(sitzung.rufe.at(-1), 'stoppen');
+});
+
+test('the account button shows itself only while the sign-in is on', async () => {
+    const knopf = { hidden: true, title: '', listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } };
+    const doc = { getElementById: (id) => (id === 'konto-btn' ? knopf : null) };
+    const rufe = [];
+    assert.equal(await konto.install(doc, { getKonto: async () => ({ an: false, mail: '', organisation: '' }), kontoMenue: () => rufe.push('menue') }), false);
+    assert.equal(knopf.hidden, true);
+    assert.equal(await konto.install(doc, {}), false, 'an older preload: the button stays away');
+    assert.equal(await konto.install(doc, { getKonto: async () => ({ an: true, mail: 'ada@example.invalid', organisation: 'Acme' }), kontoMenue: () => rufe.push('menue') }), true);
+    assert.equal(knopf.hidden, false);
+    assert.equal(knopf.title, 'ada@example.invalid · Acme');
+    knopf.listeners.click();
+    assert.deepEqual(rufe, ['menue']);
+});
+
+test('main.js: the sign-in comes before anything else of the app starts, the window closes after the main window exists', () => {
+    const main = read('main.js');
+    const bereit = main.indexOf('app.whenReady().then(async () => {');
+    const vor = main.indexOf('await anmeldung.vorDemStart()', bereit);
+    const ende = main.indexOf('if (anmeldungsStart.beenden)', vor);
+    assert.ok(bereit > 0 && vor > bereit && ende > vor, 'vorDemStart in app.whenReady, and the app ends when nobody signs in');
+    for (const spaeter of ["runExternalStartup('Docker bootstrap'", "runExternalStartup('media-compose'", 'setupIpcHandlers();', "runExternalStartup('Python backend'"]) {
+        const ort = main.indexOf(spaeter, bereit);
+        assert.ok(ort > ende, 'after the sign-in: ' + spaeter);
+    }
+    const fensterDa = main.indexOf('createWindow();', main.indexOf('setupIpcHandlers();', bereit));
+    const zu = main.indexOf('anmeldung.nachDemFenster();', bereit);
+    assert.ok(zu > fensterDa, 'review focus 1: the sign-in window closes only after createWindow()');
+    assert.match(main.slice(fensterDa, zu + 40), /^createWindow\(\);\s+(\/\/[^\n]*\n\s+)*anmeldung\.nachDemFenster\(\);/, 'directly after it');
+    assert.match(main, /anmeldung\.folgen\(\{ hauptfenster: \(\) => mainWindow, externe: \(\) => externalSpaces, alle: \(\) => allSpaceIds\(process\.env\) \}\)/);
+
+    // what the page and the external spaces get is bounded by the sign-in
+    assert.match(main, /ipcMain\.handle\('get-space-switches', \(\) => verborgeneBereiche\(process\.env, erlaubteBereiche\(\), allSpaceIds\(process\.env\)\)\)/);
+    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\)\)\)/);
+    assert.match(main, /ipcMain\.handle\('get-start-space'/);
+    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche \}\)/);
+    assert.match(main, /followCustomSpaces\(\{ env: process\.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche \}\)/);
+
+    // the timer of the session ends with the app
+    const quit = main.indexOf("app.on('before-quit'");
+    assert.match(main.slice(quit, quit + 400), /if \(anmeldung\) anmeldung\.stoppen\(\);/);
+});
+
+test('main.js: only the main window may ask for the account and open its menu', () => {
+    const main = read('main.js');
+    assert.match(main, /ipcMain\.handle\('konto:zustand', \(event\) => \(vomHauptfenster\(event\) && anmeldung \? anmeldung\.konto\(\) : KEIN_KONTO\)\)/);
+    assert.match(main, /ipcMain\.on\('konto:menue', \(event\) => \{\s+if \(vomHauptfenster\(event\) && anmeldung\) anmeldung\.kontoMenue\(mainWindow\);/);
+});
+
+test('preload and page: the account button is there, hidden until the sign-in is on', () => {
+    const preload = read('preload.js');
+    assert.match(preload, /getKonto: \(\) => ipcRenderer\.invoke\('konto:zustand'\)/);
+    assert.match(preload, /kontoMenue: \(\) => ipcRenderer\.send\('konto:menue'\)/);
+    const page = read('renderer', 'index.html');
+    assert.match(page, /<button class="titlebar-btn konto-btn" id="konto-btn" type="button" aria-label="Konto" hidden>[^<]*<\/button>\s+<button class="titlebar-btn" id="minimize-btn">/);
+    assert.match(page, /<script defer src="konto\.js"><\/script>/);
+    assert.match(read('renderer', 'styles', 'titlebar.css'), /\.konto-btn\[hidden\] \{ display: none; \}/);
+});
+
+test('every test file of the sign-in runs with the unit tests', () => {
+    const skript = JSON.parse(read('package.json')).scripts['test:unit'];
+    for (const datei of ['zugang-einstellungen', 'zugang-client', 'rechnerstart', 'zugang-speicher', 'zugang-sitzung', 'zugang-bereiche', 'anmeldefenster', 'anmeldung-start']) {
+        assert.ok(skript.split(/\s+/).includes(datei + '.test.js'), datei);
+    }
+});

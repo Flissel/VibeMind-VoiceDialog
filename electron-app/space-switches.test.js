@@ -147,7 +147,8 @@ test('the scene does not enter a space switched off, by any way; key cycling ski
 });
 
 test('main, preload and page are wired; the Dashboard code stays', () => {
-    assert.match(read('main.js'), /ipcMain\.handle\('get-space-switches', \(\) => require\('\.\/space-switches'\)\.hiddenSpaces\(process\.env\)\)/);
+    // with the sign-in off (erlaubteBereiche() is null) this is hiddenSpaces(process.env), see zugang-bereiche.test.js
+    assert.match(read('main.js'), /ipcMain\.handle\('get-space-switches', \(\) => verborgeneBereiche\(process\.env, erlaubteBereiche\(\), allSpaceIds\(process\.env\)\)\)/);
     assert.match(read('preload.js'), /getSpaceSwitches: \(\) => ipcRenderer\.invoke\('get-space-switches'\)/);
     const page = read('renderer', 'index.html');
     assert.match(page, /<script defer src="space-switches\.js"><\/script>/);
