@@ -16,23 +16,31 @@ the spaces by itself; no restart is needed. Code: `electron-app/custom-spaces.js
 - The file must be UTF-8 (a BOM is allowed).
 - The file is read at start, and again whenever it changes while the app runs. The list is shared
   by the tabs, the scene and the views.
-- A file larger than 256 KB (262144 bytes) is ignored as a whole; one log line says so
-  (`[CustomSpaces] Datei zu gross, ignoriert`), without any content.
+- A file larger than 256 KB (262144 bytes) is ignored as a whole. At start one log line says so
+  (`[CustomSpaces] Datei zu gross, ignoriert`), without any content; while the app runs it counts
+  as a file that cannot be read (see below).
 
 ## Changes while the app runs
 
 - The app watches the folder of the file (the writer writes a `.tmp` file and renames it over the
   old one). A change shows after a few hundred milliseconds. If the folder did not exist when the
-  app started, the file is checked every 5 seconds instead, so a change takes up to 5 s.
+  app started, the file is checked every 5 seconds instead, so a change takes up to 5 s. Right
+  after the watch starts the file is looked at once more, so a change in between is not missed.
 - A new entry: tab and gate appear; its view is made when it is opened first.
 - A removed entry: tab and gate go, its view is closed. Whoever is in that space is first taken
-  to Ideas.
+  to Ideas; whoever is on the way to it (gate, voice, task) is taken on to Ideas on arrival.
 - The same id with another `url` or `fassung`: its view is closed; if it is on screen, the new
   version is loaded and shown at once, otherwise when it is opened next.
-- The same id with another `label`, `icon` or `color`: tab and gate are replaced; the page is not
-  loaded again.
-- The whole file is read again each time, with the same rules as at start: a file that is gone,
-  broken or too large means no custom spaces. The listed external spaces never change.
+- The same id with another `label`, `icon` or `color`: tab and gate are replaced (the tab keeps
+  its place in the strip); the page is not loaded again.
+- The whole file is read again each time, with the same rules per entry as at start. A readable
+  file with an `app` array is the new list; `"app": []` removes all custom spaces.
+- A file that cannot be read, is not JSON, is too large or has no `app` array keeps the last list;
+  one log line says so (`[CustomSpaces] Datei nicht lesbar, letzte Liste bleibt`), without content.
+- A file that is gone keeps the list for now and is looked at once more after 1 s. Still gone: the
+  custom spaces go, as at a start without the file. Back by then: it is read as usual.
+- The listed external spaces never change. Only the main process tells the renderer about the
+  list; a message of that kind coming from the Python backend is dropped.
 
 ## Rules per entry
 

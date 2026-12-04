@@ -190,6 +190,42 @@
 
     const isHere = (app, id) => app.currentSpace === id || root.currentSpace === id;
 
+    function toIdeas(app) {
+        if (root.spaceNavigator) root.spaceNavigator.switchSpace('ideas', { quelle: 'space-entfernt' });
+        else if (app.navigateToSpace) app.navigateToSpace('ideas', { quelle: 'space-entfernt' });
+    }
+
+    /** How long a move to a removed space is waited for (a gate click, voice or a task started it). */
+    const ARRIVAL_WAIT_MS = 5000;
+
+    /**
+     * A move to the removed space may be under way: currentSpace changes only on arrival. Listens
+     * once, for at most ARRIVAL_WAIT_MS, and sends the person on to ideas if they arrive there and
+     * the space is still gone.
+     */
+    function watchArrival(app, id) {
+        if (typeof root.addEventListener !== 'function' || typeof root.removeEventListener !== 'function') return;
+        let timer = null;
+        const stop = () => {
+            root.removeEventListener('vibemind:space-arrived', onArrive);
+            if (timer !== null && typeof root.clearTimeout === 'function') root.clearTimeout(timer);
+            timer = null;
+        };
+        const onArrive = (event) => {
+            const space = event && event.detail ? event.detail.space : '';
+            if (space !== id) return;
+            stop();
+            if (!app.spaces[id]) toIdeas(app);
+        };
+        root.addEventListener('vibemind:space-arrived', onArrive);
+        if (typeof root.setTimeout === 'function') timer = root.setTimeout(stop, ARRIVAL_WAIT_MS);
+    }
+
+    const tabOf = (id) => {
+        for (const tab of root.document.querySelectorAll('.space-tab[data-space]')) if (tab.dataset.space === id) return tab;
+        return null;
+    };
+
     /** Brings the custom spaces of the scene to the list of the message; other ids stay as they are. */
     function applyChange(message) {
         const app = state.app;
@@ -202,22 +238,31 @@
         const known = new Map(state.list.filter((space) => CUSTOM_ID.test(space.id)).map((space) => [space.id, space]));
         for (const id of known.keys()) {
             if (next.has(id)) continue;
-            if (isHere(app, id)) {
-                // first away from it, so nobody is left in front of a space that is gone
-                if (root.spaceNavigator) root.spaceNavigator.switchSpace('ideas', { quelle: 'space-entfernt' });
-                else if (app.navigateToSpace) app.navigateToSpace('ideas', { quelle: 'space-entfernt' });
-            }
+            // first away from it, so nobody is left in front of a space that is gone
+            if (isHere(app, id)) toIdeas(app);
             removeSpace(app, id);
+            watchArrival(app, id);
             state.list = state.list.filter((space) => space.id !== id);
         }
         for (const [id, space] of next) {
             const old = known.get(id);
             if (old && sameSpace(old, space)) continue;
-            if (old) removeSpace(app, id);
             if (!old && app.spaces[id]) continue; // not ours to replace
+            // a rebuilt tab goes where the old one was, not to the end of the strip
+            const oldTab = old ? tabOf(id) : null;
+            const marker = oldTab ? root.document.createElement('span') : null;
+            if (marker) oldTab.after(marker);
+            if (old) removeSpace(app, id);
             addSpace(app, state.THREE, space);
-            const tab = root.document.getElementById('tab-' + id);
-            if (tab && isHere(app, id)) tab.classList.add('active');
+            const tab = tabOf(id);
+            if (marker) {
+                if (tab) marker.after(tab);
+                marker.remove();
+            }
+            if (tab && isHere(app, id)) {
+                tab.classList.add('active');
+                if (old && root.spaceNavigator && typeof root.spaceNavigator.syncSpace === 'function') root.spaceNavigator.syncSpace(id);
+            }
             state.list = state.list.filter((entry) => entry.id !== id).concat(space);
         }
     }

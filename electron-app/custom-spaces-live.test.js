@@ -28,6 +28,7 @@ function world({ list = [SALES, MARKETING, space('custom-eins')], current = 'ide
             get className() { return [...classes].join(' '); },
             append(...nodes) { for (const n of nodes) { el.children.push(n); n.parentNode = el; } },
             after(node) {
+                if (node.parentNode) node.parentNode.children.splice(node.parentNode.children.indexOf(node), 1); // a move, as in the DOM
                 const siblings = el.parentNode.children;
                 siblings.splice(siblings.indexOf(el) + 1, 0, node);
                 node.parentNode = el.parentNode;
@@ -71,11 +72,18 @@ function world({ list = [SALES, MARKETING, space('custom-eins')], current = 'ide
         navigateToSpace: (id, options) => { switches.push({ id, options, via: 'scene' }); app.currentSpace = id; },
     };
     const warnings = [];
+    const events = {};
+    let timers = [];
+    const synced = [];
     const window = {
         document, THREE, multiverseApp: app, currentSpace: current,
         requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
-        setTimeout: (fn) => fn(),
+        setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+        clearTimeout: (t) => { timers = timers.filter((x) => x !== t); },
+        addEventListener: (type, fn) => { (events[type] = events[type] || []).push(fn); },
+        removeEventListener: (type, fn) => { events[type] = (events[type] || []).filter((x) => x !== fn); },
         spaceNavigator: {
+            syncSpace: (id) => synced.push(id),
             switchSpace: (id, options) => {
                 switches.push({ id, options, via: 'navigator', stillThere: Object.keys(app.spaces).filter((k) => k.startsWith('custom-')) });
                 window.currentSpace = id;
@@ -95,7 +103,11 @@ function world({ list = [SALES, MARKETING, space('custom-eins')], current = 'ide
     const send = (message) => onMessage(message);
     const change = (...spaces) => send({ type: 'external_spaces_changed', spaces });
     const frame = () => { const due = frames.splice(0); for (const fn of due) fn(); };
-    return { window, app, scene, tabs, tab, send, change, settle, switches, frame, warnings, release: () => releaseList() };
+    const arrive = (id) => { app.currentSpace = id; window.currentSpace = id; for (const fn of (events['vibemind:space-arrived'] || []).slice()) fn({ detail: { space: id } }); };
+    const listeners = (type) => (events[type] || []).length;
+    const runTimers = () => { const due = timers; timers = []; for (const t of due) t.fn(); };
+    return { window, app, scene, tabs, tab, send, change, settle, switches, frame, warnings, release: () => releaseList(),
+        arrive, listeners, runTimers, timers: () => timers, synced };
 }
 
 test('a custom space in the change gets its tab and its place in the scene, and the gates turn it too', async () => {
@@ -219,4 +231,52 @@ test('a change that arrives before install has finished is applied once after it
     assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing', 'custom-eins', 'custom-zwei'], 'no double tab');
     assert.equal(w.scene.children.length, 4);
     assert.deepEqual(w.warnings, []);
+});
+
+test('a space removed while the person is on the way to it: on arrival they are sent on to ideas', async () => {
+    const w = world();
+    await w.settle();
+    // a gate click, voice or a task calls navigateToSpace directly; currentSpace changes only on arrival
+    w.change(SALES, MARKETING);
+    assert.deepEqual(w.switches, [], 'not there yet: nobody is moved');
+    assert.equal(w.listeners('vibemind:space-arrived'), 1);
+    w.arrive('sales');
+    assert.deepEqual(w.switches, [], 'arriving elsewhere is fine');
+    w.arrive('custom-eins');
+    assert.deepEqual(w.switches.map((s) => [s.id, s.options.quelle]), [['ideas', 'space-entfernt']]);
+    assert.equal(w.listeners('vibemind:space-arrived'), 0, 'listened once');
+    assert.deepEqual(w.timers(), [], 'its timer is gone too');
+});
+
+test('the wait for an arrival ends after 5 s, and a space back again by then is left alone', async () => {
+    const w = world();
+    await w.settle();
+    w.change(SALES, MARKETING);
+    assert.deepEqual(w.timers().map((t) => t.ms), [5000]);
+    w.runTimers();
+    assert.equal(w.listeners('vibemind:space-arrived'), 0, 'removed after 5 s');
+    w.arrive('custom-eins');
+    assert.deepEqual(w.switches, []);
+
+    const v = world();
+    await v.settle();
+    v.change(SALES, MARKETING);
+    v.change(SALES, MARKETING, space('custom-eins'));
+    v.arrive('custom-eins');
+    assert.deepEqual(v.switches, [], 'it is there again: nothing to do');
+    assert.equal(v.listeners('vibemind:space-arrived'), 0);
+});
+
+test('a rebuilt tab keeps its place in the strip, and the navigator is told when the person is in it', async () => {
+    const w = world({ current: 'custom-eins' });
+    await w.settle();
+    w.change(SALES, MARKETING, space('custom-eins'), space('custom-zwei', { position: [31, 0, -8] }));
+    assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing', 'custom-eins', 'custom-zwei']);
+    w.change(SALES, MARKETING, space('custom-eins', { label: 'Neu' }), space('custom-zwei', { position: [31, 0, -8] }));
+    assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing', 'custom-eins', 'custom-zwei'], 'at its old place');
+    assert.equal(w.tab('custom-eins').children[1].textContent, 'Neu');
+    assert.deepEqual(w.synced, ['custom-eins']);
+    w.change(SALES, MARKETING, space('custom-eins', { label: 'Neu' }), space('custom-zwei', { label: 'Auch neu', position: [31, 0, -8] }));
+    assert.deepEqual(w.synced, ['custom-eins'], 'not for a space the person is not in');
+    assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing', 'custom-eins', 'custom-zwei']);
 });
