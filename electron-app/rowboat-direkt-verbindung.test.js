@@ -567,3 +567,36 @@ test('Token taucht in keiner Meldung, keinem Ereignis und keinem Log auf', async
   assert.ok(logger.aufrufe.length > 0, 'es wurde ueberhaupt geloggt');
   assert.ok(ereignisse.length > 0 && e3.length > 0, 'es gab Ereignisse');
 });
+
+// P4-Nachtrag: lehnt der Kern (oder ein Proxy davor) schon den WS-Upgrade mit HTTP 401/403 ab, ist das
+// dieselbe Lage wie Close 4401: Anmeldung abgelehnt, keine Wiederverbindungs-Schleife.
+for (const status of [401, 403]) {
+  test(`ws: Upgrade mit HTTP ${status} abgelehnt -> getrennt(auth), fehler(auth), keine Wiederverbindung`, { timeout: 5000 }, async (t) => {
+    const upgrades = [];
+    const server = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+    server.on('upgrade', (req, socket) => {
+      upgrades.push(req.url);
+      socket.end(`HTTP/1.1 ${status} Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((r) => server.close(r)));
+    const logger = sammleLogger();
+    const v = createRowboatDirektVerbindung({
+      baseUrl: `http://127.0.0.1:${server.address().port}`, token: TOKEN, backoffMinMs: 10, backoffMaxMs: 20, logger,
+    });
+    t.after(() => v.stop());
+    const fehler = [];
+    v.on('fehler', (e) => fehler.push(e));
+    const getrennt = new Promise((r) => v.once('getrennt', r));
+    v.start();
+    const g = await getrennt;
+    assert.equal(g.grund, 'auth');
+    await warte(150);
+    assert.equal(upgrades.length, 1, 'kein weiterer Versuch');
+    const auth = fehler.find((e) => e.art === 'auth');
+    assert.ok(auth, 'fehler(auth) gemeldet');
+    assert.equal(auth.status, status);
+    assert.equal(v.verbunden, false);
+    assert.ok(!util.inspect({ fehler, g, log: logger.aufrufe }, { depth: 6 }).includes(TOKEN), 'Token geleakt');
+  });
+}

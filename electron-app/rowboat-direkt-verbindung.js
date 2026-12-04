@@ -23,7 +23,8 @@
  *   v.versionen()                      -> { serverVersion, apiVersion } (zuletzt bekannt, sonst null)
  *   v.setzeFaehigkeit(name, handler)   vor start(); nur so registrierte Faehigkeiten stehen im hello.
  *   v.start() / v.stop()               WS mit Wiederverbindung (exponentiell, gedeckelt, Zufallsanteil).
- *                                      Keine Wiederverbindung nach stop() oder 4401.
+ *                                      Keine Wiederverbindung nach stop(), 4401 oder einem
+ *                                      per HTTP 401/403 abgelehnten Upgrade (art auth).
  *   v.abonniereTurn(id) / v.kuendigeTurn(id)  Turn-Deltas; nach Wiederverbindung neu gesendet.
  *   v.verbunden                        true zwischen welcome und Trennung.
  *   Ereignisse: 'verbunden' ({ serverVersion, apiVersion, capabilities, wiederverbunden }),
@@ -318,8 +319,23 @@ function createRowboatDirektVerbindung(opts = {}) {
       }
     });
 
+    // Upgrade schon per HTTP abgelehnt (Kern oder Proxy davor). Mit diesem Zuhoerer bricht `ws` den
+    // Handschlag nicht selbst ab, darum terminate(); danach kommt close (1006). 401/403 = wie 4401.
+    sock.on('unexpected-response', (_req, res) => {
+      const status = res && res.statusCode;
+      if (res && typeof res.resume === 'function') res.resume();
+      if (ws === sock && (status === 401 || status === 403)) sock.authStatus = status;
+      else if (ws === sock) log('warn', `WebSocket-Upgrade abgelehnt (HTTP ${status})`);
+      try {
+        sock.terminate();
+      } catch {
+        // schon zu
+      }
+    });
+
     sock.on('error', (err) => {
       if (ws !== sock) return;
+      if (sock.authStatus) return; // Folge des Abbruchs oben, kein eigener Fehler
       log('warn', `WebSocket-Fehler (${(err && (err.code || err.message)) || 'Fehler'})`);
     });
 
@@ -330,13 +346,14 @@ function createRowboatDirektVerbindung(opts = {}) {
       welcomeTimer = null;
       const war = verbunden;
       verbunden = false;
-      const grund = sock.zeitUeberschritten ? 'zeit' : grundFuerClose(code);
+      const grund = sock.authStatus ? 'auth' : sock.zeitUeberschritten ? 'zeit' : grundFuerClose(code);
       if (grund === 'auth') {
         gesperrt = true;
         raeumeTimerAb();
-        log('warn', `${anzeige} lehnt das Token ab (4401); keine Wiederverbindung`);
+        const status = sock.authStatus || 401;
+        log('warn', `${anzeige} lehnt das Token ab (${sock.authStatus ? `HTTP ${status}` : code}); keine Wiederverbindung`);
         v.emit('getrennt', { grund, code });
-        v.emit('fehler', fehler('auth', `Anmeldung bei ${anzeige} abgelehnt`, { status: 401, code: 'unauthorized' }));
+        v.emit('fehler', fehler('auth', `Anmeldung bei ${anzeige} abgelehnt`, { status, code: status === 403 ? 'forbidden' : 'unauthorized' }));
         return;
       }
       const ms = plane();
