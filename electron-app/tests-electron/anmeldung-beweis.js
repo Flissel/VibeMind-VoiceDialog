@@ -7,6 +7,7 @@
  * VibeMind-App wird nicht beruehrt: anderes Profil, kein Debug-Port, keine .env.
  *
  * Prueft und druckt je Punkt eine Zeile (ok / FEHLER):
+ *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert
  *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
  *   2 falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer
  *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter
@@ -241,9 +242,9 @@ async function lauf() {
     ...(process.env.BEWEIS_PAKETE ? { BEWEIS_PAKETE: process.env.BEWEIS_PAKETE } : {}),
   });
 
-  function appStarten() {
+  function appStarten(mehr = {}) {
     // ohne Pipe: ein von der App neu gestarteter Prozess wuerde sie erben und den Lauf offen halten
-    spawn(wahl.programm, [__filename], { cwd: APP, env: umgebung, stdio: 'ignore', windowsHide: false }).unref();
+    spawn(wahl.programm, [__filename], { cwd: APP, env: { ...umgebung, ...mehr }, stdio: 'ignore', windowsHide: false }).unref();
   }
   async function appBeenden() {
     const s = await stand();
@@ -328,6 +329,20 @@ async function lauf() {
       if (vorschau.exitCode !== null) throw new Error('Vorschau beendet: ' + vorschauFehler.slice(-400));
       try { return (await fetch(`http://127.0.0.1:${zugangPort}/gesund`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
     }, 30_000);
+
+    // 0 ─ Schalter aus: die App wie vor der Anmeldung
+    appStarten({ VIBEMIND_ANMELDUNG: 'aus' });
+    const ohne = await warteAuf('Hauptfenster ohne Anmeldung', async () => {
+      const s = await stand();
+      if (!s || arten(s).join() !== 'haupt') return null;
+      const r = await reiter();
+      return r && r.szene && !r.sichtbar.includes('clawport') ? { s, r } : null;
+    }, 60_000);
+    const fehlen = ohne.r.alle.filter((id) => !ohne.r.sichtbar.includes(id));
+    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert',
+      !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && fehlen.join() === 'clawport' && !fs.existsSync(path.join(userData, 'zugang')),
+      `${ohne.r.sichtbar.length} von ${ohne.r.alle.length} Reitern, verborgen nur ${fehlen.join(',')}`);
+    await appBeenden();
 
     // 1 ─ Start ohne Anmeldung
     appStarten();
