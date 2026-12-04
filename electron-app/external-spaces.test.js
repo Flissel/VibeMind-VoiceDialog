@@ -381,7 +381,7 @@ test('with the file the custom spaces follow the listed ones, which stay as they
     const plain = resolveSpaces({ SALES_UI_URL: 'https://sales.example.test/' });
     withCustomFile({ app: [customEntry(), customEntry({ id: 'sales', url: 'http://127.0.0.1:6202/' }),
         customEntry({ id: 'custom-zwei', label: 'Zwei', url: 'http://localhost:6203/' })] }, (env) => {
-        const all = resolveSpaces({ ...env, SALES_UI_URL: 'https://sales.example.test/' });
+        const all = resolveSpaces({ ...env, SALES_UI_URL: 'https://sales.example.test/' }, { log() {} });
         assert.deepEqual(all.slice(0, plain.length), plain);
         assert.deepEqual(all.slice(plain.length).map((s) => s.id), ['custom-eins', 'custom-zwei'], 'the built-in id "sales" is refused');
         assert.deepEqual(all[plain.length].position, CUSTOM_PLACES[6201]);

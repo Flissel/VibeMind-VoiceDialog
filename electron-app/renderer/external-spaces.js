@@ -5,6 +5,9 @@
  * place in the 3D scene: a standing gate in the colour of the space with its sign.
  * Arriving there shows the overlay, leaving hides it (hooks in multiverse.js look at
  * `space.external`).
+ *
+ * Custom spaces (ids "custom-…") may come, change or go while the app runs: the main process sends
+ * `external_spaces_changed` with the new list, and only the custom entries of it are applied here.
  */
 (function (root) {
     'use strict';
@@ -110,6 +113,127 @@
         return tab;
     }
 
+    /** One space in the scene and the tab bar: scene entry, base model or gate, tab. */
+    function addSpace(app, THREE, space) {
+        if (app.spaces[space.id]) return null;
+        const entry = sceneEntry(THREE, space);
+        // A space with its own base model (space-models.js) shows it; the others keep the gate.
+        const model = root.VibeSpaceModels ? root.VibeSpaceModels.build(THREE, space) : null;
+        const gate = model ? null : buildGate(THREE, space);
+        entry.group = model ? model.group : gate.group;
+        entry.gate = gate;
+        entry.model = model;
+        entry.objects.push(entry.group);
+        app.spaces[space.id] = entry;
+        app.scene.add(entry.group);
+        if (root.VibeSceneKit) root.VibeSceneKit.polishObject(THREE, entry.group);
+        addTab(root.document, space, () => {
+            if (root.spaceNavigator) root.spaceNavigator.switchSpace(space.id, { quelle: 'tab' });
+            else app.navigateToSpace(space.id, { quelle: 'tab' });
+        });
+        return entry;
+    }
+
+    /** Frees what the GPU keeps for a group; never throws. */
+    function disposeGroup(entry) {
+        try {
+            if (entry.model && typeof entry.model.dispose === 'function') { entry.model.dispose(); return; }
+            if (!entry.group || typeof entry.group.traverse !== 'function') return;
+            entry.group.traverse((object) => {
+                try {
+                    if (object.geometry && object.geometry.dispose) object.geometry.dispose();
+                    const materials = Array.isArray(object.material) ? object.material : (object.material ? [object.material] : []);
+                    for (const material of materials) {
+                        if (material.map && material.map.dispose) material.map.dispose();
+                        if (material.dispose) material.dispose();
+                    }
+                } catch (_) { /* a part that cannot be freed stays to the garbage collector */ }
+            });
+        } catch (_) { /* as above */ }
+    }
+
+    /** Takes a space out again: its tab, its group in the scene (freed) and its scene entry. */
+    function removeSpace(app, id) {
+        for (const tab of root.document.querySelectorAll('.space-tab[data-space]')) {
+            if (tab.dataset.space === id) tab.remove();
+        }
+        const entry = app.spaces[id];
+        if (!entry) return;
+        if (entry.group && app.scene) app.scene.remove(entry.group);
+        disposeGroup(entry);
+        delete app.spaces[id];
+    }
+
+    // ---- custom spaces while the app runs (main process: external_spaces_changed) ----
+
+    const CUSTOM_ID = /^custom-[a-z0-9-]{1,33}$/;
+    const MAX_CUSTOM = 3;
+    const state = { app: null, THREE: null, list: [], installed: false, pending: null, listening: false };
+
+    const isText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+    const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+
+    /** A custom space from the message, rebuilt field by field, or null when anything is off. */
+    function checkCustom(raw) {
+        if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !CUSTOM_ID.test(raw.id)) return null;
+        if (!isText(raw.label, 80) || !isText(raw.icon, 8)) return null;
+        if (!Number.isInteger(raw.color) || raw.color < 0 || raw.color > 0xffffff) return null;
+        if (!Array.isArray(raw.position) || raw.position.length !== 3 || !raw.position.every(isNumber)) return null;
+        return {
+            id: raw.id, label: raw.label, icon: raw.icon, color: raw.color, position: raw.position.slice(),
+            agent: { name: raw.label, slug: raw.id, role: 'Custom Space' }, configured: raw.configured === true,
+        };
+    }
+
+    const sameSpace = (a, b) => a.label === b.label && a.icon === b.icon && a.color === b.color
+        && a.configured === b.configured && a.position.every((value, i) => value === b.position[i]);
+
+    const isHere = (app, id) => app.currentSpace === id || root.currentSpace === id;
+
+    /** Brings the custom spaces of the scene to the list of the message; other ids stay as they are. */
+    function applyChange(message) {
+        const app = state.app;
+        if (!app || !Array.isArray(message.spaces)) return;
+        const next = new Map();
+        for (const raw of message.spaces) {
+            const space = checkCustom(raw);
+            if (space && !next.has(space.id) && next.size < MAX_CUSTOM) next.set(space.id, space);
+        }
+        const known = new Map(state.list.filter((space) => CUSTOM_ID.test(space.id)).map((space) => [space.id, space]));
+        for (const id of known.keys()) {
+            if (next.has(id)) continue;
+            if (isHere(app, id)) {
+                // first away from it, so nobody is left in front of a space that is gone
+                if (root.spaceNavigator) root.spaceNavigator.switchSpace('ideas', { quelle: 'space-entfernt' });
+                else if (app.navigateToSpace) app.navigateToSpace('ideas', { quelle: 'space-entfernt' });
+            }
+            removeSpace(app, id);
+            state.list = state.list.filter((space) => space.id !== id);
+        }
+        for (const [id, space] of next) {
+            const old = known.get(id);
+            if (old && sameSpace(old, space)) continue;
+            if (old) removeSpace(app, id);
+            if (!old && app.spaces[id]) continue; // not ours to replace
+            addSpace(app, state.THREE, space);
+            const tab = root.document.getElementById('tab-' + id);
+            if (tab && isHere(app, id)) tab.classList.add('active');
+            state.list = state.list.filter((entry) => entry.id !== id).concat(space);
+        }
+    }
+
+    /** Listens once for changes of the custom spaces; one that comes before install waits for it. */
+    function listen() {
+        const bridge = root.vibemind;
+        if (state.listening || !bridge || typeof bridge.onPythonMessage !== 'function') return;
+        state.listening = true;
+        bridge.onPythonMessage((message) => {
+            if (!message || message.type !== 'external_spaces_changed') return;
+            if (state.installed) applyChange(message);
+            else state.pending = message; // the latest list is all that counts
+        });
+    }
+
     async function install() {
         const bridge = root.vibemind;
         if (!bridge || !bridge.getExternalSpaces) return [];
@@ -121,29 +245,22 @@
         const app = root.multiverseApp;
         if (!app || !app.scene) return [];
         const THREE = root.THREE;
-        for (const space of list) {
-            if (app.spaces[space.id]) continue;
-            const entry = sceneEntry(THREE, space);
-            // A space with its own base model (space-models.js) shows it; the others keep the gate.
-            const model = root.VibeSpaceModels ? root.VibeSpaceModels.build(THREE, space) : null;
-            const gate = model ? null : buildGate(THREE, space);
-            entry.group = model ? model.group : gate.group;
-            entry.gate = gate;
-            entry.model = model;
-            entry.objects.push(entry.group);
-            app.spaces[space.id] = entry;
-            app.scene.add(entry.group);
-            if (root.VibeSceneKit) root.VibeSceneKit.polishObject(THREE, entry.group);
-            addTab(root.document, space, () => {
-                if (root.spaceNavigator) root.spaceNavigator.switchSpace(space.id, { quelle: 'tab' });
-                else app.navigateToSpace(space.id, { quelle: 'tab' });
-            });
+        for (const space of list) addSpace(app, THREE, space);
+        state.app = app;
+        state.THREE = THREE;
+        state.list = list.slice();
+        state.installed = true;
+        if (state.pending) {
+            const message = state.pending;
+            state.pending = null;
+            applyChange(message);
         }
-        // The gates turn slowly towards nothing in particular; a small sign of life.
+        // The gates turn slowly towards nothing in particular; a small sign of life. The list is
+        // the current one: custom spaces come and go while the app runs.
         const turn = () => {
             root.requestAnimationFrame(turn);
             const t = app.clock ? app.clock.elapsedTime : 0;
-            for (const space of list) {
+            for (const space of state.list) {
                 const entry = app.spaces[space.id];
                 const gate = entry && entry.gate;
                 if (gate) gate.ring.rotation.y = gate.sign.rotation.y = Math.sin(t * 0.25 + space.position[0]) * 0.5;
@@ -154,11 +271,12 @@
         return list;
     }
 
-    const api = { sceneEntry, buildGate, addTab, install };
+    const api = { sceneEntry, buildGate, addTab, addSpace, removeSpace, install };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
     } else {
         root.VibeExternalSpaces = api;
+        listen();
         const start = () => install().catch((err) => console.warn('[ExternalSpaces]', err));
         if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', start);
         else start();
