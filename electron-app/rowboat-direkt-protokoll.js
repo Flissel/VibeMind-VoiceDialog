@@ -23,6 +23,7 @@ const path = require('node:path');
 
 const { configureEmbedSession } = require('./rowboat-embed-view');
 const { rueckhaltAnmelden } = require('./konzept-rahmen');
+const { erzeugeNetzSperre } = require('./rowboat-direkt-netzsperre');
 
 const RENDERER_DIST_ENV = 'VIBEMIND_ROWBOAT_RENDERER_DIST';
 const NICHT_VERFUEGBAR = 'Im Direkt-Modus nicht verfuegbar';
@@ -313,10 +314,17 @@ function erstelleDirektAppHandler(opts = {}) {
   };
 }
 
-/** Wie registerAppProtocol (rowboat-embed-view.js): gleiche Rechte, gleicher Rueckhalt, eigener app-Handler. */
+/**
+ * Wie registerAppProtocol (rowboat-embed-view.js): gleiche Rechte, gleicher Rueckhalt, eigener app-Handler.
+ * Dazu immer die Netzsperre (rowboat-direkt-netzsperre.js) als Vorfilter des Rueckhalts: opts.netzSperre oder eine
+ * eigene mit opts.logger. Der app://workspace-Proxy laeuft im Hauptprozess (Node-fetch) und ist davon nicht betroffen.
+ */
 function registriereDirektProtokoll(session, opts = {}) {
   configureEmbedSession(session);
-  rueckhaltAnmelden(session);
+  const sperre = opts.netzSperre && typeof opts.netzSperre.sperren === 'function'
+    ? opts.netzSperre
+    : erzeugeNetzSperre({ logger: opts.logger });
+  rueckhaltAnmelden(session, { vorfilter: (details) => sperre.sperren(details) });
   const handler = erstelleDirektAppHandler(opts);
   session.protocol.handle('app', handler);
   return handler;

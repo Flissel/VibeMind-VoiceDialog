@@ -242,9 +242,27 @@ function rahmenVerfolgen(webContents) {
 const LEER_IDS = new Set();
 const LEER_KUERZLICH = new Map();
 
-/** Rueckhalt in der Einbettungssitzung (R40, R44-R47). Fehler im Rueckhalt: abbrechen (ausser Hauptrahmen). */
-function rueckhaltAnmelden(session) {
+/**
+ * Rueckhalt in der Einbettungssitzung (R40, R44-R47). Fehler im Rueckhalt: abbrechen (ausser Hauptrahmen).
+ * opts.vorfilter(details) -> true = abbrechen, vor dem Rueckhalt gefragt (eine Sitzung hat nur EINEN
+ * onBeforeRequest-Hoerer). Nur der Direkt-Modus gibt ihn mit (Netzsperre, rowboat-direkt-netzsperre.js); wirft er,
+ * wird abgebrochen. Ohne vorfilter verhaelt sich alles wie bisher.
+ */
+function rueckhaltAnmelden(session, opts = {}) {
+  const vorfilter = opts && typeof opts.vorfilter === 'function' ? opts.vorfilter : null;
   session.webRequest.onBeforeRequest((details, callback) => {
+    if (vorfilter) {
+      let vorab = true;
+      try {
+        vorab = vorfilter(details) === true;
+      } catch {
+        vorab = true;
+      }
+      if (vorab) {
+        callback({ cancel: true });
+        return;
+      }
+    }
     let sperren = true;
     try {
       const jetzt = Date.now();

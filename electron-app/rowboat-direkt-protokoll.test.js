@@ -407,3 +407,42 @@ test('registriereDirektProtokoll: Rechte, Rueckhalt und app-Handler auf der Sitz
   const res = await s.handler(anfrage('app://-/index.html'));
   assert.equal(res.status, 200);
 });
+
+test('registriereDirektProtokoll: Netzsperre immer an – nichts verlaesst die Sitzung ausser app/data/blob/about', async (t) => {
+  const { dist } = tempDist(t);
+  const neueSitzung = () => {
+    const s = {
+      beforeRequest: null,
+      setPermissionCheckHandler() {},
+      setPermissionRequestHandler() {},
+      webRequest: { onBeforeRequest(fn) { s.beforeRequest = fn; } },
+      protocol: { handle() {} },
+    };
+    s.frage = (details) => {
+      let antwort;
+      s.beforeRequest(details, (a) => { antwort = a; });
+      return antwort;
+    };
+    return s;
+  };
+  const haupt = { url: 'app://-/index.html', parent: null, frameTreeNodeId: 1 };
+  // ohne eingespritzte Sperre: eigene Vorgabe
+  const s = neueSitzung();
+  registriereDirektProtokoll(s, { rendererDist: dist, zugang: () => null, logger: { warn() {}, info() {} } });
+  assert.deepEqual(s.frage({ url: 'https://fonts.googleapis.com/css2?family=Roboto', frame: haupt, resourceType: 'stylesheet' }), { cancel: true });
+  assert.deepEqual(s.frage({ url: 'wss://beispiel.invalid/x', frame: haupt, resourceType: 'webSocket' }), { cancel: true });
+  assert.deepEqual(s.frage({ url: 'file:///C:/erfunden/x.txt', frame: haupt, resourceType: 'xhr' }), { cancel: true });
+  assert.deepEqual(s.frage({ url: 'app://-/index.html', resourceType: 'mainFrame' }), {});
+  assert.deepEqual(s.frage({ url: 'app://workspace/knowledge/a.md', frame: haupt, resourceType: 'xhr' }), {});
+  assert.deepEqual(s.frage({ url: 'data:text/html,x', resourceType: 'mainFrame' }), {});
+  // eingespritzte Sperre wird gefragt
+  const gefragt = [];
+  const s2 = neueSitzung();
+  registriereDirektProtokoll(s2, {
+    rendererDist: dist,
+    zugang: () => null,
+    netzSperre: { sperren: (d) => { gefragt.push(d.url); return true; } },
+  });
+  assert.deepEqual(s2.frage({ url: 'app://-/index.html', resourceType: 'mainFrame' }), { cancel: true });
+  assert.deepEqual(gefragt, ['app://-/index.html']);
+});

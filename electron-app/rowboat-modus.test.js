@@ -190,6 +190,27 @@ test('Stapel direkt: Fassade mit Datei-Kanaelen, Faehigkeiten, Protokoll, start 
   assert.equal(stapel.wissensHtml.enthaelt('app://workspace/notizen/a.html'), true);
 });
 
+test('Netzsperre: direkt gibt sie dem Protokoll (gleiche Sperre am Stapel), embed bekommt keine', T, () => {
+  const t = falscheTeile();
+  const zeilen = [];
+  t.deps.logger = { ...stillerLogger, warn: (z) => zeilen.push(z) };
+  const stapel = baueRowboatStapel(waehleModus({ VIBEMIND_ROWBOAT_MODUS: 'direkt' }), t.deps);
+  const sperre = t.protokollOpts.netzSperre;
+  assert.ok(sperre && typeof sperre.sperren === 'function', 'Protokoll bekommt eine Netzsperre');
+  assert.equal(stapel.netzSperre, sperre);
+  assert.equal(sperre.sperren({ url: 'https://fonts.googleapis.com/css2?family=Roboto' }), true);
+  assert.equal(sperre.sperren({ url: 'app://-/index.html' }), false);
+  assert.equal(zeilen.length, 1, 'Log ueber den Logger des Stapels');
+
+  const e = falscheTeile();
+  const argumente = [];
+  e.deps.registerAppProtocol = (...a) => argumente.push(a);
+  const embed = baueRowboatStapel(waehleModus({}), e.deps);
+  assert.equal(argumente.length, 1);
+  assert.equal(argumente[0].length, 2, 'registerAppProtocol(session, client) wie bisher, ohne Sperre');
+  assert.equal(embed.netzSperre, undefined);
+});
+
 test('Stapel direkt: Space-Wechsel setzt den Haken nur bei anderem bekanntem Space; neuVerbinden = stop + start', T, () => {
   const t = falscheTeile();
   const stapel = baueRowboatStapel(waehleModus({ VIBEMIND_ROWBOAT_MODUS: 'direkt' }), t.deps);

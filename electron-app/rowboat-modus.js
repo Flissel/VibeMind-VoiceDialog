@@ -9,7 +9,8 @@
  *   baueRowboatStapel(wahl, deps) -> { modus, client, wissensHtml, space, wechsleSpace(), neuVerbinden(), stop() }
  *       embed:  RowboatEmbedClient + registerAppProtocol + start (wie bisher in main.js)
  *       direkt: RowboatDirektClient mit Datei-Kanaelen (dialog, shell, Temp, Fenster, PDF), Rueckrufen des Kerns,
- *               Space-Haken, registriereDirektProtokoll auf derselben Partition, start. Kein Embed-Teil.
+ *               Space-Haken, registriereDirektProtokoll auf derselben Partition (mit Netzsperre: nichts aus der
+ *               Ansicht verlaesst den Rechner, rowboat-direkt-netzsperre.js), start. Kein Embed-Teil.
  *   starteDirektPruefungen(...)   Startpruefungen der Stufe 3: laufende Embed-App (nur melden, nichts beenden),
  *                                 Gesundheit beim Start und alle 30 s, Versionsvergleich (nur Warnung).
  *
@@ -24,6 +25,7 @@ const path = require('node:path');
 const { APP_PARTITION } = require('./rowboat-embed-view');
 const { GRUND } = require('./rowboat-direkt-client');
 const { fernDateiPfad } = require('./rowboat-direkt-konfig');
+const { erzeugeNetzSperre } = require('./rowboat-direkt-netzsperre');
 const { rendererDistPfad } = require('./rowboat-direkt-protokoll');
 const {
   PRODUKT, ROWBOAT_SPACES, SPACE_AGENTEN, STANDARD_SPACE, hakenFuerSpace, istSpace, naechsterSpace,
@@ -228,10 +230,14 @@ function baueRowboatStapel(wahl, deps = {}) {
     logger,
   });
 
+  // Nichts aus der Rowboat-Ansicht verlaesst den Rechner (nur Direkt-Modus; der Embed-Weg oben bleibt unveraendert).
+  const netzSperre = (deps.erzeugeNetzSperre || erzeugeNetzSperre)({ logger });
   protokoll(deps.session, {
     rendererDist: client.rendererDist,
     zugang: () => client.workspaceZugang(),
     beiWissensHtml: (url) => wissensHtml.melden(url),
+    netzSperre,
+    logger,
   });
   client.start();
 
@@ -240,6 +246,7 @@ function baueRowboatStapel(wahl, deps = {}) {
     client,
     ...gemeinsam,
     wissensHtml,
+    netzSperre,
     rendererVersion,
     get space() {
       return space;

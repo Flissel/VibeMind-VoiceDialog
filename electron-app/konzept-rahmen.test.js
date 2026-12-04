@@ -164,6 +164,31 @@ function fakeAnsicht(id) {
   return ansicht;
 }
 
+test('Rueckhalt mit Vorfilter (nur Direkt-Modus): Vorfilter sperrt zuerst, wirft -> sperren; ohne Vorfilter wie bisher', () => {
+  const hoererFuer = (opts) => {
+    let hoerer = null;
+    rueckhaltAnmelden({ webRequest: { onBeforeRequest: (fn) => { hoerer = fn; } } }, opts);
+    return (details) => {
+      let antwort;
+      hoerer(details, (a) => { antwort = a; });
+      return antwort;
+    };
+  };
+  const haupt = { url: 'app://-/index.html', parent: null, frameTreeNodeId: 1 };
+  const schrift = { url: 'https://fonts.googleapis.com/css2?family=Roboto', frame: haupt, resourceType: 'stylesheet' };
+  const app = { url: 'app://-/index.html', resourceType: 'mainFrame' };
+  // ohne Vorfilter: die App selbst darf nach aussen (Embed-Weg unveraendert)
+  assert.deepEqual(hoererFuer(undefined)(schrift), {});
+  assert.deepEqual(hoererFuer({})(schrift), {});
+  const gefragt = [];
+  const mitFilter = hoererFuer({ vorfilter: (d) => { gefragt.push(d.url); return !d.url.startsWith('app:'); } });
+  assert.deepEqual(mitFilter(schrift), { cancel: true });
+  assert.deepEqual(mitFilter(app), {});
+  assert.deepEqual(gefragt, [schrift.url, app.url]);
+  const wirft = hoererFuer({ vorfilter: () => { throw new Error('kaputt'); } });
+  assert.deepEqual(wirft(app), { cancel: true }, 'Fehler im Vorfilter: sperren');
+});
+
 test('Rueckhalt (R47) verdrahtet: Konzept, Kind, Selbst-Navigation, Schliessen mit Nachfrist, Zerstoeren', () => {
   let hoerer = null;
   rueckhaltAnmelden({ webRequest: { onBeforeRequest: (fn) => { hoerer = fn; } } });
