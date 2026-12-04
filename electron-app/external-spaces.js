@@ -613,17 +613,27 @@ class ExternalSpaceManager {
   }
 
   /**
-   * Ctrl+R / F5 on the space on screen: the same path as a fresh load (check, cookie and key
-   * headers, status card); a space whose access ran out signs in again first, as in show().
-   * Returns false when no space is on screen.
+   * Ctrl+R / F5 on the space on screen. A page that shows (last load ok, no status card) with
+   * valid access is reloaded where it is: the person stays on their page; the key header is added
+   * again by onBeforeSendHeaders and the access cookie is in the view's session. A status card, a
+   * failed load or a run-out access takes the path of a fresh load (check, headers, status card;
+   * sign-in again first, as in show()). Returns false when no space is on screen.
    */
   reloadVisible() {
     const id = this.visibleId;
     const entry = id && this.views.get(id);
     const space = id && this.spaces.get(id);
     if (!entry || !space) return false;
+    const expired = Boolean(space.access && space.url && this._accessExpired(id));
+    const contents = entry.view.webContents;
+    if (entry.result && entry.result.ok && !expired && contents && typeof contents.reload === 'function'
+      && !(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) {
+      contents.reload();
+      this._log.log(`[ExternalSpaces] ${space.custom ? id : space.label} Seite neu geladen`);
+      return true;
+    }
     this._wanted.delete(id);
-    if (space.access && space.url && this._accessExpired(id)) {
+    if (expired) {
       this._issued.delete(id);
       this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
     } else {

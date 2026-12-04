@@ -68,6 +68,7 @@ function fakeElectron() {
                 session: { webRequest: { onBeforeSendHeaders: (filter, handler) => this.hooks.push({ filter, handler }) } },
                 setWindowOpenHandler: (handler) => { this.windowOpen = handler; }, isDestroyed: () => this.closed === true,
                 close: () => { this.closed = true; },
+                reloads: 0, reload() { this.reloads++; },
                 handlers: {}, on(name, fn) { this.handlers[name] = fn; },
             };
             made.push(this);
@@ -920,7 +921,7 @@ test('a line of the Python backend may not speak for the main process about exte
     assert.ok(main.indexOf("mainWindow.webContents.send('python-message', message);", parse) > parse + 100);
 });
 
-test('reloadVisible starts a fresh load of the space on screen; nothing when none is shown', () => {
+test('reloadVisible keeps a page that shows on the page it is on; nothing when none is shown', () => {
     const electron = fakeElectron();
     const manager = salesManager(electron);
     const loads = [];
@@ -931,17 +932,34 @@ test('reloadVisible starts a fresh load of the space on screen; nothing when non
     const view = electron.made[0];
     assert.equal(manager.ownsView(view), true);
     assert.equal(manager.ownsView({ webContents: {} }), false);
+    assert.equal(manager.reloadVisible(), true);
+    assert.equal(view.webContents.reloads, 1, 'the page itself is reloaded where it is');
+    assert.deepEqual(loads, ['https://space.example.test/'], 'no fresh load');
+    assert.equal(electron.made.length, 1, 'the same view');
+    manager.hideAll();
+    assert.equal(manager.reloadVisible(), false);
+    assert.equal(manager.ownsView(view), false, 'a hidden view is not in front');
+    assert.equal(view.webContents.reloads, 1);
+});
+
+test('reloadVisible on a status card or a failed load starts a fresh load at the start address', () => {
+    const electron = fakeElectron();
+    const manager = salesManager(electron);
+    const loads = [];
+    manager._load = (id) => { loads.push(manager._targets(manager.spaces.get(id))[0].url); manager.views.get(id).result = { ok: false }; };
+    manager.show('sales');
+    const view = electron.made[0];
     manager._landing.delete('sales');
     manager._wanted.set('sales', { target: 'https://space.example.test/liste', detour: '/anmelden' });
     assert.equal(manager.reloadVisible(), true);
     assert.deepEqual(loads, ['https://space.example.test/', 'https://space.example.test/'], 'the start address, checked again');
     assert.equal(manager._landing.has('sales'), true, 'a fresh load: its landing is watched again');
     assert.equal(manager._wanted.has('sales'), false);
-    assert.equal(electron.made.length, 1, 'the same view');
-    manager.hideAll();
-    assert.equal(manager.reloadVisible(), false);
-    assert.equal(manager.ownsView(view), false, 'a hidden view is not in front');
-    assert.equal(loads.length, 2);
+    assert.equal(view.webContents.reloads, 0, 'a status card is not reloaded as a page');
+    manager.views.get('sales').result = null;
+    manager.reloadVisible();
+    assert.equal(loads.length, 3, 'no result yet: a fresh load as well');
+    assert.equal(view.webContents.reloads, 0);
 });
 
 test('reloadVisible of a space whose access ran out signs in again first, as show does', async () => {
@@ -956,18 +974,28 @@ test('reloadVisible of a space whose access ran out signs in again first, as sho
     manager.show('events');
     await manager.ready('events');
     assert.equal(issued, 1);
+    const view = electron.made[0];
+    manager._issued.set('events', { name: 'zugang', value: 'x', expirationDate: 2000 });
+    assert.equal(manager.reloadVisible(), true);
+    assert.equal(view.webContents.reloads, 1, 'access still valid: the page is reloaded where it is');
+    assert.equal(issued, 1);
     manager._issued.set('events', { name: 'zugang', value: 'x', expirationDate: 10 });
     assert.equal(manager.reloadVisible(), true);
     await manager.ready('events');
     assert.equal(issued, 2, 'signed in again');
     assert.equal(manager._issued.has('events'), false);
     assert.deepEqual(loads, ['events', 'events']);
+    assert.equal(view.webContents.reloads, 1, 'expired access: no plain reload');
 });
 
-test('a visible custom space: reloadVisible loads that space afresh', () => {
+test('a visible custom space: reloadVisible reloads its page, or loads it afresh after a status card', () => {
     liveManager(({ manager, electron, loads }) => {
         manager.show('custom-eins');
         assert.equal(manager.ownsView(electron.made[0]), true);
+        assert.equal(manager.reloadVisible(), true);
+        assert.equal(electron.made[0].webContents.reloads, 1);
+        assert.deepEqual(loads, ['custom-eins']);
+        manager.views.get('custom-eins').result = { ok: false };
         assert.equal(manager.reloadVisible(), true);
         assert.deepEqual(loads, ['custom-eins', 'custom-eins']);
         assert.equal(electron.made.length, 1);
