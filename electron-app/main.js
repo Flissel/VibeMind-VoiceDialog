@@ -105,7 +105,7 @@ const AgentFarmManager = require('./agentfarm-manager');
 
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
-const { ExternalSpaceManager, describeForRenderer, applyCustomSpacesChange } = require('./external-spaces');
+const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward } = require('./external-spaces');
 const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
 const { registerDesktopKlicks } = require('./desktop-klicks');
@@ -467,6 +467,11 @@ function startPythonBackend() {
         for (const line of lines) {
             try {
                 const message = JSON.parse(line);
+                // Types only the main process sends (external spaces) are never taken from Python
+                if (!pythonMayForward(message)) {
+                    console.warn('[Main] Python-Nachricht verworfen:', message.type);
+                    continue;
+                }
                 sentry.addBreadcrumb({ category: 'ipc.python', message: `<- ${message.type}`, level: 'info' });
 
                 // Log IPC as structured JSON so CDP Debug Agent can color it
@@ -3217,8 +3222,11 @@ app.whenReady().then(async () => {
     await startupPolicy.runExternalStartup('External spaces', async () => {
         externalSpaces = new ExternalSpaceManager(mainWindow);
         // The custom spaces file may change while the app runs (custom-spaces-watch.js)
-        customSpacesWatch = watchCustomSpaces(customSpacesFile(process.env),
-            () => applyCustomSpacesChange({ env: process.env, logger: console, manager: externalSpaces, mainWindow }));
+        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow });
+        const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);
+        customSpacesWatch = { close() { customWatch.close(); followCustom.close(); } };
+        // one look now: a change between the first read and the start of the watch is not missed
+        followCustom.onChange();
     });
     await startupPolicy.runExternalStartup('Anliegen', async () => {
         // Open items for the user (bell and tour); the list is read from the Brain, checked against the pages of the external spaces

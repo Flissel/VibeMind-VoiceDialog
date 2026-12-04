@@ -99,20 +99,36 @@ function checkUrl(value, env) {
  * missing, too large or broken gives []; an entry that breaks a rule is dropped alone and one
  * line names the rule and its index (never the label or the address).
  */
-function readCustomSpaces(filePath, existingIds = [], { env = process.env, logger = console, readFile = readLimited } = {}) {
-  if (!filePath) return [];
+function readCustomSpaces(filePath, existingIds = [], options = {}) {
+  const result = readCustomSpacesState(filePath, existingIds, options);
+  if (result.status === 'too-large') (options.logger || console).log('[CustomSpaces] Datei zu gross, ignoriert');
+  return result.spaces;
+}
+
+/**
+ * Like readCustomSpaces, but says why there are no spaces: { status, spaces } with status
+ * 'ok' (a readable file with an `app` array, possibly empty), 'missing' (no path, or no file),
+ * 'too-large', or 'unreadable' (cannot be read, not JSON, no `app` array). Only 'ok' carries spaces.
+ * Never throws and logs nothing but the dropped entries.
+ */
+function readCustomSpacesState(filePath, existingIds = [], { env = process.env, logger = console, readFile = readLimited } = {}) {
+  if (!filePath) return { status: 'missing', spaces: [] };
+  let raw;
+  try {
+    raw = readFile(filePath);
+  } catch (error) {
+    return { status: error && error.code === 'ENOENT' ? 'missing' : 'unreadable', spaces: [] };
+  }
+  if (Buffer.byteLength(raw) > MAX_BYTES) return { status: 'too-large', spaces: [] };
   let data;
   try {
-    const raw = readFile(filePath);
-    if (Buffer.byteLength(raw) > MAX_BYTES) {
-      logger.log('[CustomSpaces] Datei zu gross, ignoriert');
-      return [];
-    }
     data = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
   } catch (_) {
-    return [];
+    return { status: 'unreadable', spaces: [] };
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data) || !own(data, 'app') || !Array.isArray(data.app)) return [];
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !own(data, 'app') || !Array.isArray(data.app)) {
+    return { status: 'unreadable', spaces: [] };
+  }
 
   const taken = new Set(existingIds);
   const ports = new Set();
@@ -150,7 +166,7 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
     });
   });
   if (dropped > MAX_LOGGED) logger.log(`[CustomSpaces] ${dropped - MAX_LOGGED} weitere Eintraege verworfen`);
-  return spaces;
+  return { status: 'ok', spaces };
 }
 
-module.exports = { readCustomSpaces, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES };
+module.exports = { readCustomSpaces, readCustomSpacesState, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES };

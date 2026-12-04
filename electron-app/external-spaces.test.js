@@ -79,6 +79,7 @@ function fakeElectron() {
         view: undefined,
         on() {}, isDestroyed: () => false, webContents: { send() {} },
         setBrowserView(view) { this.view = view; },
+        getBrowserView() { return this.view || null; },
         getContentBounds: () => ({ width: 1400, height: 900 }),
     };
     return { BrowserView, shell: { openExternal() {} }, window, made };
@@ -352,6 +353,7 @@ function withCustomFile(content, run) {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 }
+const diffOf = (diff) => ({ added: diff.added, removed: diff.removed, changed: diff.changed });
 const customEntry = (over = {}) => ({ id: 'custom-eins', label: 'Eins', icon: '\u{1F9EA}', color: '#7c3aed', url: 'http://127.0.0.1:6201/', ...over });
 
 test('the built-in space keys listed here are the ones the scene builds', () => {
@@ -535,32 +537,32 @@ test('reloadCustomSpaces reads the file again and names the ids added, removed a
         assert.deepEqual(ids(other), ['custom-eins']);
         const quietLog = { log() {} };
 
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: [] }, 'nothing differs');
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: [], changed: [] }, 'nothing differs');
 
         write(customEntry(), zwei);
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: ['custom-zwei'], removed: [], changed: [] });
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: ['custom-zwei'], removed: [], changed: [] });
         assert.deepEqual(ids(env), ['custom-eins', 'custom-zwei'], 'resolveSpaces gives the new list');
         assert.deepEqual(describeForRenderer(env).filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-eins', 'custom-zwei']);
         assert.deepEqual(ids(other), ['custom-eins'], 'another env object keeps its own list');
 
         write(customEntry({ fassung: 'v5' }), zwei);
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-eins'] }, 'a new fassung');
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: [], changed: ['custom-eins'] }, 'a new fassung');
         assert.equal(resolveSpaces(env).find((s) => s.id === 'custom-eins').fassung, 'v5');
 
         write(customEntry({ fassung: 'v5' }), { ...zwei, label: 'Zwei neu' });
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-zwei'] }, 'a new label');
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: [], changed: ['custom-zwei'] }, 'a new label');
         for (const change of [{ icon: 'B' }, { color: '#00ff7f' }, { url: 'http://localhost:6201/' }]) {
             write(customEntry({ fassung: 'v5', ...change }), { ...zwei, label: 'Zwei neu' });
-            assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: ['custom-eins'] }, JSON.stringify(change));
+            assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: [], changed: ['custom-eins'] }, JSON.stringify(change));
         }
 
         write({ ...zwei, label: 'Zwei neu' });
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: ['custom-eins'], changed: [] });
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: ['custom-eins'], changed: [] });
         assert.deepEqual(ids(env), ['custom-zwei']);
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: [], changed: [] }, 'read again, same content');
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: [], changed: [] }, 'read again, same content');
 
         fs.rmSync(file);
-        assert.deepEqual(reloadCustomSpaces(env, quietLog), { added: [], removed: ['custom-zwei'], changed: [] }, 'the file is gone');
+        assert.deepEqual(diffOf(reloadCustomSpaces(env, quietLog)), { added: [], removed: ['custom-zwei'], changed: [] }, 'the file is gone');
         assert.deepEqual(ids(env), []);
         assert.deepEqual(ids(other), ['custom-eins']);
         assert.deepEqual(resolveSpaces(env).map((s) => s.id), EXTERNAL_SPACES.map((s) => s.id), 'the listed spaces stay');
@@ -585,7 +587,7 @@ function liveManager(run) {
             write(...entries);
             const diff = reloadCustomSpaces(env, logger);
             manager.refreshCustom(diff);
-            return diff;
+            return diffOf(diff);
         };
         return run({ manager, electron, change, lines, loads, env });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -712,13 +714,14 @@ test('applyCustomSpacesChange: reloads, refreshes the manager and tells the wind
         const original = manager.refreshCustom.bind(manager);
         manager.refreshCustom = (diff) => { calls.push(diff); original(diff); };
         const logger = { log() {} };
-        assert.deepEqual(applyCustomSpacesChange({ env, logger, manager, mainWindow: electron.window }), { added: [], removed: [], changed: [] });
+        assert.deepEqual(diffOf(applyCustomSpacesChange({ env, logger, manager, mainWindow: electron.window })), { added: [], removed: [], changed: [] });
         assert.deepEqual(calls, [], 'nothing changed: nothing happens');
         assert.deepEqual(sent, []);
 
         fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [zweiEntry({ fassung: 'v9' })] }));
         const diff = applyCustomSpacesChange({ env, logger, manager, mainWindow: electron.window });
-        assert.deepEqual(diff, { added: [], removed: ['custom-eins'], changed: ['custom-zwei'] });
+        assert.equal(diff.status, 'ok');
+        assert.deepEqual(diffOf(diff), { added: [], removed: ['custom-eins'], changed: ['custom-zwei'] });
         assert.deepEqual(calls, [diff]);
         assert.equal(sent.length, 1);
         assert.equal(sent[0].channel, 'python-message');
@@ -739,13 +742,182 @@ test('applyCustomSpacesChange: reloads, refreshes the manager and tells the wind
 test('main.js watches the custom spaces file after the manager is made and closes the watch on shutdown', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
     const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow)');
-    const watch = main.indexOf('customSpacesWatch = watchCustomSpaces(customSpacesFile(process.env),');
-    assert.ok(made > 0 && watch > made, 'the watch starts after the manager');
-    assert.match(main.slice(watch, watch + 400), /applyCustomSpacesChange\(\{ env: process\.env, logger: console, manager: externalSpaces, mainWindow \}\)/);
+    const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow });');
+    const watch = main.indexOf('const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);');
+    const first = main.indexOf('followCustom.onChange();', watch);
+    assert.ok(made > 0 && follow > made && watch > follow, 'the watch starts after the manager');
+    assert.ok(first > watch && first - watch < 600, 'one look right after the watch starts, so no change in between is missed');
+    assert.match(main.slice(watch, watch + 600), /customSpacesWatch = \{ close\(\) \{ customWatch\.close\(\); followCustom\.close\(\); \} \};/);
     assert.match(main, /require\('\.\/custom-spaces-watch'\)/);
     const shutdown = main.indexOf('closeAnliegen();', main.indexOf('closeTaskNavigation();'));
     assert.match(main.slice(shutdown - 200, shutdown + 200), /if \(customSpacesWatch\) customSpacesWatch\.close\(\);/);
     assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env\)\)/);
+});
+
+test('a file that cannot be read while the app runs keeps the last list: one line, the renderer is not told', () => {
+    liveManager(({ manager, electron, env }) => {
+        const { applyCustomSpacesChange } = require('./external-spaces');
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        const ids = () => resolveSpaces(env).filter((s) => s.custom).map((s) => s.id);
+        const big = JSON.stringify({ app: [customEntry({ label: 'Geheimname' })], notiz: 'x'.repeat(300 * 1024) });
+        for (const content of ['{ halb geschrie', big, JSON.stringify({ anderes: [] }), JSON.stringify({ app: 'text' }), '[]', 'null']) {
+            fs.writeFileSync(env.CUSTOM_SPACES_DATEI, content);
+            const lines = [];
+            const diff = applyCustomSpacesChange({ env, logger: { log: (m) => lines.push(String(m)) }, manager, mainWindow: electron.window });
+            assert.equal(diff.status, 'kept', content.slice(0, 20));
+            assert.deepEqual(diffOf(diff), { added: [], removed: [], changed: [] });
+            assert.deepEqual(lines, ['[CustomSpaces] Datei nicht lesbar, letzte Liste bleibt'], content.slice(0, 20));
+            assert.deepEqual(ids(), ['custom-eins', 'custom-zwei']);
+            assert.equal(manager.has('custom-eins'), true);
+        }
+        assert.deepEqual(sent, [], 'the renderer is not told');
+
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [] }));
+        const diff = applyCustomSpacesChange({ env, logger: { log() {} }, manager, mainWindow: electron.window });
+        assert.deepEqual(diffOf(diff), { added: [], removed: ['custom-eins', 'custom-zwei'], changed: [] }, 'a readable empty list removes all');
+        assert.equal(sent.length, 1);
+        assert.deepEqual(ids(), []);
+    });
+});
+
+/** followCustomSpaces on stand-in timers. */
+function follower(env, manager, mainWindow, extra = {}) {
+    const { followCustomSpaces } = require('./external-spaces');
+    let timers = [];
+    const lines = [];
+    const follow = followCustomSpaces({
+        env, manager, mainWindow, logger: { log: (m) => lines.push(String(m)) },
+        setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+        clearTimeout: (t) => { timers = timers.filter((x) => x !== t); }, ...extra,
+    });
+    return { follow, lines, timers: () => timers, run: () => { const due = timers; timers = []; for (const t of due) t.fn(); } };
+}
+
+test('a file gone while the app runs: the list stays at first and goes after one more look 1 s later', () => {
+    liveManager(({ manager, electron, env }) => {
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        const f = follower(env, manager, electron.window);
+        fs.rmSync(env.CUSTOM_SPACES_DATEI);
+        f.follow.onChange();
+        assert.equal(manager.has('custom-eins'), true, 'unchanged at first');
+        assert.deepEqual(sent, []);
+        assert.deepEqual(f.timers().map((t) => t.ms), [1000]);
+        f.run();
+        assert.equal(manager.has('custom-eins'), false, 'removed after the second look');
+        assert.equal(manager.has('custom-zwei'), false);
+        assert.equal(sent.length, 1);
+        assert.deepEqual(sent[0].spaces.filter((s) => s.id.startsWith('custom-')), []);
+        assert.deepEqual(f.timers(), []);
+
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [customEntry()] }));
+        f.follow.onChange();
+        assert.equal(manager.has('custom-eins'), true, 'back again: read as usual');
+        assert.deepEqual(f.timers(), []);
+    });
+});
+
+test('a file gone and back before the second look changes nothing; a later change cancels the waiting look; close stops it', () => {
+    liveManager(({ manager, electron, env }) => {
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        const f = follower(env, manager, electron.window);
+        const content = fs.readFileSync(env.CUSTOM_SPACES_DATEI);
+        fs.rmSync(env.CUSTOM_SPACES_DATEI);
+        f.follow.onChange();
+        assert.equal(f.timers().length, 1);
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, content);
+        f.follow.onChange();
+        assert.deepEqual(f.timers(), [], 'the later change cancels the waiting look');
+        assert.equal(manager.has('custom-eins'), true);
+        assert.deepEqual(sent, []);
+
+        fs.rmSync(env.CUSTOM_SPACES_DATEI);
+        f.follow.onChange();
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, content);
+        f.run();
+        assert.equal(manager.has('custom-eins'), true, 'back before the look: unchanged');
+        assert.deepEqual(sent, []);
+
+        fs.rmSync(env.CUSTOM_SPACES_DATEI);
+        f.follow.onChange();
+        f.follow.close();
+        assert.deepEqual(f.timers(), [], 'nothing stays alive after close');
+        f.follow.onChange();
+        assert.deepEqual(f.timers(), []);
+        assert.equal(manager.has('custom-eins'), true);
+    });
+});
+
+test('an error halfway: the other ids are applied and the renderer still gets the current list', () => {
+    liveManager(({ manager, electron, env, lines }) => {
+        const { applyCustomSpacesChange } = require('./external-spaces');
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        const forget = manager._forgetView.bind(manager);
+        manager._forgetView = (id) => { if (id === 'custom-eins') throw new TypeError('Geheimname'); forget(id); };
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [zweiEntry({ label: 'Zwei neu' }),
+            customEntry({ id: 'custom-drei', label: 'Drei', url: 'http://127.0.0.1:6203/' })] }));
+        const diff = applyCustomSpacesChange({ env, logger: { log() {} }, manager, mainWindow: electron.window });
+        assert.deepEqual(diffOf(diff), { added: ['custom-drei'], removed: ['custom-eins'], changed: ['custom-zwei'] });
+        assert.equal(manager.has('custom-drei'), true, 'the added one is there');
+        assert.equal(manager.spaces.get('custom-zwei').label, 'Zwei neu', 'the changed one is updated');
+        assert.ok(lines.some((l) => /custom-eins/.test(l) && /TypeError/.test(l)), 'id and error name are logged');
+        assert.doesNotMatch(lines.join('\n'), /Geheimname/);
+        assert.equal(sent.length, 1);
+        assert.deepEqual(sent[0].spaces.filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-zwei', 'custom-drei']);
+
+        manager.refreshCustom = () => { throw new Error('ganz kaputt'); };
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [zweiEntry()] }));
+        assert.throws(() => applyCustomSpacesChange({ env, logger: { log() {} }, manager, mainWindow: electron.window }));
+        assert.equal(sent.length, 2, 'sent even when refreshCustom throws as a whole');
+        assert.deepEqual(sent[1].spaces.filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-zwei']);
+        const f = follower(env, manager, electron.window);
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [] }));
+        assert.doesNotThrow(() => f.follow.onChange(), 'the follower never throws');
+        assert.equal(f.lines.length, 1);
+        assert.doesNotMatch(f.lines[0], /ganz kaputt/);
+    });
+});
+
+test('a replaced space is shown again only when its view really is on screen', () => {
+    liveManager(({ manager, electron, change }) => {
+        manager.show('custom-eins');
+        const other = { webContents: {} };
+        electron.window.setBrowserView(other); // another overlay took the window without telling this manager
+        assert.equal(manager.visibleId, 'custom-eins');
+        change(customEntry({ fassung: 'v3' }), zweiEntry());
+        assert.equal(electron.window.view, other, 'the other overlay stays');
+        assert.equal(electron.made.length, 1, 'no new view now');
+        assert.equal(electron.made[0].closed, true, 'the old one is closed');
+        assert.equal(manager.visibleId, null);
+        assert.equal(manager.views.has('custom-eins'), false);
+        manager.show('custom-eins');
+        assert.equal(electron.made.length, 2, 'made on the next opening');
+
+        manager.show('custom-zwei');
+        electron.window.setBrowserView(other);
+        change(customEntry({ fassung: 'v3' }));
+        assert.equal(electron.window.view, other, 'a removal does not take the window from another overlay');
+        assert.equal(manager.visibleId, null);
+        assert.equal(manager.has('custom-zwei'), false);
+    });
+});
+
+test('a line of the Python backend may not speak for the main process about external spaces', () => {
+    const { pythonMayForward } = require('./external-spaces');
+    for (const type of ['external_spaces_changed', 'external_space_nav', 'external_space_status']) {
+        assert.equal(pythonMayForward({ type, spaces: [] }), false, type);
+    }
+    for (const message of [{ type: 'node_added' }, { type: 'anliegen_stand' }, { type: 'navigate_to_space' }, {}]) {
+        assert.equal(pythonMayForward(message), true, JSON.stringify(message));
+    }
+    const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+    const parse = main.indexOf('const message = JSON.parse(line);', main.indexOf("pythonProcess.stdout.on('data'"));
+    assert.ok(parse > 0);
+    assert.match(main.slice(parse, parse + 400), /if \(!pythonMayForward\(message\)\) \{[^}]*continue;\s*\}/);
+    assert.ok(main.indexOf("mainWindow.webContents.send('python-message', message);", parse) > parse + 100);
 });
 
 test('late events of a closed view do not reach the new view of the same space', () => {

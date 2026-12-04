@@ -315,6 +315,24 @@ test('fassung: missing gives an empty text, a plain short text is taken, anythin
     }
 });
 
+test('readCustomSpacesState tells a valid empty list from a file that is missing or cannot be read', () => {
+    const { readCustomSpacesState } = require('./custom-spaces');
+    const state = (readFile, file = 'x.json') => {
+        const logger = quiet();
+        const result = readCustomSpacesState(file, [], { env: {}, logger, readFile });
+        return { status: result.status, ids: result.spaces.map((s) => s.id), lines: logger.lines };
+    };
+    assert.deepEqual(state(reader({ app: [] })), { status: 'ok', ids: [], lines: [] });
+    assert.deepEqual(state(reader(list(entry()))), { status: 'ok', ids: ['custom-eins'], lines: [] });
+    assert.deepEqual(state(() => { throw Object.assign(new Error('weg'), { code: 'ENOENT' }); }).status, 'missing');
+    assert.deepEqual(state(reader(list(entry())), '').status, 'missing');
+    assert.deepEqual(state(() => { throw Object.assign(new Error('gesperrt'), { code: 'EBUSY' }); }).status, 'unreadable');
+    for (const bad of ['{ halb', '[]', 'null', JSON.stringify({ anderes: 1 }), JSON.stringify({ app: 'x' })]) {
+        assert.deepEqual(state(reader(bad)), { status: 'unreadable', ids: [], lines: [] }, bad);
+    }
+    assert.deepEqual(state(reader(JSON.stringify({ app: [entry()], pad: 'x'.repeat(MAX_BYTES) }))), { status: 'too-large', ids: [], lines: [] });
+});
+
 test('fassung stays in the main process: the renderer list does not carry it', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
     try {

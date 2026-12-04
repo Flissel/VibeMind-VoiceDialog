@@ -17,7 +17,7 @@
 const path = require('node:path');
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
-const { readCustomSpaces, customSpacesFile } = require('./custom-spaces');
+const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('./custom-spaces');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -106,9 +106,10 @@ function resolveSpaces(env = process.env, logger = console) {
   return [...listed, ...structuredClone(customCache.get(env))];
 }
 
+const takenIds = () => [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
+
 function readCustom(env, logger) {
-  const existing = [...BUILT_IN_SPACE_IDS, ...EXTERNAL_SPACES.map((space) => space.id)];
-  return readCustomSpaces(customSpacesFile(env), existing, { env, logger });
+  return readCustomSpaces(customSpacesFile(env), takenIds(), { env, logger });
 }
 
 /** The fields whose change makes a custom space "changed" (see reloadCustomSpaces). */
@@ -117,11 +118,23 @@ const CUSTOM_FIELDS = ['url', 'fassung', 'label', 'icon', 'color'];
 /**
  * Reads the custom spaces file again and makes it the list of this env object (resolveSpaces then
  * gives the new list). Returns the ids added, removed and changed (same id, another url, fassung,
- * label, icon or color). When nothing differs all three are empty.
+ * label, icon or color) and a status. When nothing differs all three lists are empty.
+ * - A readable file with an `app` array is the new list (`"app": []` removes all): status 'ok'.
+ * - A file that cannot be read, is no JSON, too large or has no `app` array keeps the last list,
+ *   with one log line: status 'kept'. A writer that is half-way does not empty the list.
+ * - No file: whenMissing 'empty' (default) counts as an empty list, like a start without the file;
+ *   'keep' keeps the last list for now (status 'missing'), so the caller can look once more later.
  */
-function reloadCustomSpaces(env = process.env, logger = console) {
+function reloadCustomSpaces(env = process.env, logger = console, { whenMissing = 'empty' } = {}) {
+  const none = (status) => ({ added: [], removed: [], changed: [], status });
+  const result = readCustomSpacesState(customSpacesFile(env), takenIds(), { env, logger });
+  if (result.status === 'unreadable' || result.status === 'too-large') {
+    logger.log('[CustomSpaces] Datei nicht lesbar, letzte Liste bleibt');
+    return none('kept');
+  }
+  if (result.status === 'missing' && whenMissing === 'keep') return none('missing');
   const before = new Map((customCache.get(env) || []).map((space) => [space.id, space]));
-  const after = readCustom(env, logger);
+  const after = result.spaces;
   const now = new Set(after.map((space) => space.id));
   const added = [];
   const changed = [];
@@ -132,22 +145,72 @@ function reloadCustomSpaces(env = process.env, logger = console) {
   }
   const removed = [...before.keys()].filter((id) => !now.has(id));
   customCache.set(env, after);
-  return { added, removed, changed };
+  return { added, removed, changed, status: 'ok' };
 }
 
 /**
  * What main.js does when the custom spaces file changed: read it again, let the manager take the
  * new list and send the renderer the new list (describeForRenderer, nothing more). When nothing
- * differs nothing happens. Returns the diff of reloadCustomSpaces.
+ * differs nothing happens. The renderer is told even when the manager fails, so both sides show the
+ * current list. Returns the diff of reloadCustomSpaces.
  */
-function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null } = {}) {
-  const diff = reloadCustomSpaces(env, logger);
+function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null, whenMissing = 'empty' } = {}) {
+  const diff = reloadCustomSpaces(env, logger, { whenMissing });
   if (!diff.added.length && !diff.removed.length && !diff.changed.length) return diff;
-  if (manager) manager.refreshCustom(diff);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env) });
+  try {
+    if (manager) manager.refreshCustom(diff);
+  } finally {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env) });
+    }
   }
   return diff;
+}
+
+/** How long a file that is gone is given to come back before its spaces go (a writer replacing it). */
+const MISSING_RECHECK_MS = 1000;
+
+/**
+ * The onChange of the watch (custom-spaces-watch.js): applies a change of the file. A file that is
+ * gone keeps the list for now and is looked at once more after recheckMs; still gone, its spaces go.
+ * Every new change cancels a waiting look; close() stops it. onChange never throws.
+ */
+function followCustomSpaces({ env = process.env, logger = console, manager = null, mainWindow = null, recheckMs = MISSING_RECHECK_MS,
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout } = {}) {
+  let recheck = null;
+  let closed = false;
+  const run = (whenMissing) => {
+    try {
+      return applyCustomSpacesChange({ env, logger, manager, mainWindow, whenMissing });
+    } catch (error) {
+      logger.log(`[CustomSpaces] Aenderung nicht uebernommen (${(error && error.name) || 'Fehler'})`);
+      return null;
+    }
+  };
+  return {
+    onChange() {
+      if (closed) return;
+      if (recheck) cancel(recheck);
+      recheck = null;
+      const diff = run('keep');
+      if (diff && diff.status === 'missing') {
+        recheck = later(() => { recheck = null; if (!closed) run('empty'); }, recheckMs);
+      }
+    },
+    close() {
+      closed = true;
+      if (recheck) cancel(recheck);
+      recheck = null;
+    },
+  };
+}
+
+// Messages only the main process sends; a line of the Python backend must not pass for one.
+const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status']);
+
+/** False for a message of the Python backend that claims a type only the main process may send. */
+function pythonMayForward(message) {
+  return !(message && MAIN_OWNED_TYPES.has(message.type));
 }
 
 /** What the renderer needs to draw the entry; no addresses, no key names. */
@@ -602,41 +665,75 @@ class ExternalSpaceManager {
    * custom spaces only. A removed space is hidden if on screen, its view closed and forgotten; a
    * space with another address or fassung gets a new view (at once if it is on screen); a new
    * label, icon or colour changes nothing on screen; an added space gets its view on first show.
-   * The listed spaces (EXTERNAL_SPACES) never change. The log names ids only.
+   * The listed spaces (EXTERNAL_SPACES) never change. The log names ids only. Each id is its own
+   * step: an error in one is logged (id and error name) and the others are still applied.
    */
   refreshCustom(diff) {
     const fresh = new Map(resolveSpaces(this._env, this._log).filter((space) => space.custom).map((space) => [space.id, space]));
     const ids = (name) => (diff && Array.isArray(diff[name]) ? diff[name].filter((id) => typeof id === 'string') : []);
     const customNow = (id) => Boolean(this.spaces.has(id) && this.spaces.get(id).custom);
+    const step = (id, work) => {
+      try {
+        work();
+      } catch (error) {
+        this._log.log(`[ExternalSpaces] ${id}: Aenderung nicht uebernommen (${(error && error.name) || 'Fehler'})`);
+      }
+    };
 
     for (const id of ids('removed')) {
       if (!customNow(id) || fresh.has(id)) continue;
-      if (this.visibleId === id) this.hideAll();
-      this._forgetView(id);
-      this.spaces.delete(id);
-      this._log.log(`[ExternalSpaces] ${id} entfernt`);
+      step(id, () => {
+        this._takeOff(id);
+        this._forgetView(id);
+        this.spaces.delete(id);
+        this._log.log(`[ExternalSpaces] ${id} entfernt`);
+      });
     }
     for (const id of ids('changed')) {
       const space = fresh.get(id);
       if (!customNow(id) || !space) continue;
-      const old = this.spaces.get(id);
-      this.spaces.set(id, space);
-      if (old.url === space.url && old.fassung === space.fassung) {
-        this._log.log(`[ExternalSpaces] ${id} geaendert`);
-        continue;
-      }
-      const shown = this.visibleId === id;
-      if (shown) this.hideAll();
-      this._forgetView(id);
-      if (shown) this.show(id); // the person sees the new version at once
-      this._log.log(`[ExternalSpaces] ${id} neu geladen`);
+      step(id, () => {
+        const old = this.spaces.get(id);
+        this.spaces.set(id, space);
+        if (old.url === space.url && old.fassung === space.fassung) {
+          this._log.log(`[ExternalSpaces] ${id} geaendert`);
+          return;
+        }
+        const shown = this._takeOff(id);
+        this._forgetView(id);
+        if (shown) this.show(id); // the person sees the new version at once
+        this._log.log(`[ExternalSpaces] ${id} neu geladen`);
+      });
     }
     for (const id of ids('added')) {
       const space = fresh.get(id);
       if (!space || this.spaces.has(id)) continue;
-      this.spaces.set(id, space);
-      this._log.log(`[ExternalSpaces] ${id} hinzugefuegt`);
+      step(id, () => {
+        this.spaces.set(id, space);
+        this._log.log(`[ExternalSpaces] ${id} hinzugefuegt`);
+      });
     }
+  }
+
+  /**
+   * Takes a space off this manager's screen. The window is cleared only when the space's view is
+   * what it shows (another overlay may have taken the window without clearing visibleId).
+   * Returns whether the view was really on screen.
+   */
+  _takeOff(id) {
+    if (this.visibleId !== id) return false;
+    const entry = this.views.get(id);
+    const shown = this.mainWindow && typeof this.mainWindow.getBrowserView === 'function'
+      ? this.mainWindow.getBrowserView() : (entry && entry.view);
+    const onScreen = Boolean(entry && shown === entry.view);
+    if (onScreen) {
+      this.hideAll();
+    } else {
+      this.visibleId = null;
+      this.barShown = false;
+      this._sendBar({ space: null, verlassen: false, zurueck: false });
+    }
+    return onScreen;
   }
 
   /** Closes the view of a space (if it has one) and forgets everything kept for it. */
@@ -667,6 +764,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };
