@@ -223,7 +223,7 @@ test('invoke: alles andere wird mit der Fehlerform von embed_unsupported abgeleh
   const { client, verbindung } = neu(t);
   client.start();
   verbindung.melde();
-  for (const kanal of ['dialog:openDirectory', 'browser:navigate', 'shell:openPath', 'analytics:bootstrap', 'gibt:esnicht']) {
+  for (const kanal of ['dialog:openDirectory', 'browser:navigate', 'shell:openPath', 'server:rotateKey', 'gibt:esnicht']) {
     const err = await client.invoke(kanal, {}).then(() => null, (e) => e);
     assert.ok(err instanceof Error, kanal);
     assert.equal(err.code, 'embed_unsupported', kanal);
@@ -232,6 +232,18 @@ test('invoke: alles andere wird mit der Fehlerform von embed_unsupported abgeleh
   assert.equal(verbindung.aufrufe.filter((a) => a[0] === 'rpc').length, 0);
   const lang = nichtVerfuegbarFehler('x'.repeat(500));
   assert.ok(lang.message.length < 200);
+});
+
+test('Vorgabe-Router ist die Tabelle aus rowboat-direkt-router.js: Stummel ohne rpc, routerOptionen gehen durch', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = neu(t, { routerOptionen: { vibemindVersion: '7.7.7', deepLink: () => 'rowboat://chat/x' } });
+  verbindung.versionen = () => ({ serverVersion: '1.0.0', apiVersion: 1 });
+  client.start();
+  verbindung.melde();
+  assert.deepEqual(await client.invoke('analytics:bootstrap', null), { installationId: '', apiUrl: '', appVersion: '7.7.7', telemetryOptOut: true });
+  assert.deepEqual(await client.invoke('app:consumePendingDeepLink', null), { url: 'rowboat://chat/x' });
+  assert.equal((await client.invoke('app:getVersions', null)).kern, '1.0.0');
+  assert.deepEqual(await client.invoke('models:listImageModels', null), { kanal: 'models:listImageModels' });
+  assert.deepEqual(verbindung.aufrufe.filter((a) => a[0] === 'rpc'), [['rpc', 'models:listImageModels', null]]);
 });
 
 test('invoke: eigener Router bekommt (kanal, args, ctx) und ersetzt die Vorgabe', async (t) => {

@@ -10,9 +10,10 @@
  *   reason               Satz fuer die Statuskarte: keine Fern-Datei, Fern-Datei unbrauchbar, kein
  *                        Renderer-Build, Anmeldung abgelehnt, nicht erreichbar, gestoppt.
  *   invokeChannels       die invoke-Liste aus rowboat-kanal-manifest.json
- *   invoke(kanal, args)  ueber einen Router (kanal, args, ctx) => Promise. Vorgabe (standardRouter):
- *                        server-Kanaele -> verbindung.rpc, turns:subscribe/unsubscribe -> WS-Abo,
- *                        alles andere -> Fehler `embed_unsupported` wie im Embed-Weg. P5 ersetzt den Router.
+ *   invoke(kanal, args)  ueber einen Router (kanal, args, ctx) => Promise. Vorgabe ist die Tabelle aus
+ *                        rowboat-direkt-router.js (kern, turns, stummel, voice, abgelehnt), erzeugt mit
+ *                        deps.routerOptionen; deps.router ersetzt sie ganz. standardRouter bleibt die
+ *                        schmale P4-Fassung (nur kern und turns).
  *   Ereignisse           'connected' ({ invokeChannels, preloadPath }), 'disconnected' (reason), 'push' (kanal, payload)
  *   showApp()            false (es gibt kein eigenes Rowboat-Fenster)
  *   workspaceZugang()    { baseUrl, token } fuer den app://workspace-Proxy (rowboat-direkt-protokoll.js);
@@ -25,6 +26,7 @@ const manifest = require('./rowboat-kanal-manifest.json');
 const { ladeFernKonfig, RowboatFernKonfigFehler } = require('./rowboat-direkt-konfig');
 const { createRowboatDirektVerbindung } = require('./rowboat-direkt-verbindung');
 const { rendererDistPfad, rendererDistPruefen } = require('./rowboat-direkt-protokoll');
+const { erzeugeRouter } = require('./rowboat-direkt-router');
 
 const GRUND = Object.freeze({
   NICHT_GESTARTET: 'Rowboat-Direktverbindung nicht gestartet',
@@ -101,7 +103,7 @@ class RowboatDirektClient extends EventEmitter {
     super();
     this.#ladeKonfig = deps.ladeKonfig || (() => ladeFernKonfig());
     this.#erzeugeVerbindung = deps.erzeugeVerbindung || createRowboatDirektVerbindung;
-    this.#router = deps.router || standardRouter;
+    this.#router = deps.router || erzeugeRouter(deps.routerOptionen || {});
     this.rendererDist = deps.rendererDist !== undefined ? deps.rendererDist : rendererDistPfad();
     this.preloadPath = deps.preloadPath || PRELOAD_PFAD;
     this.clientVersion = deps.clientVersion;
