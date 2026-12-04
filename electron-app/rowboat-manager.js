@@ -4,6 +4,16 @@
  * Zeigt die echte Rowboat-Oberflaeche als BrowserView im Roarboot-Space. Rowboat laeuft als eigener
  * Prozess (start_desktop.py --embed); diese Ansicht laedt Rowboats eigenen Preload, ihre Aufrufe
  * beantwortet Rowboats Hauptprozess ueber RowboatEmbedClient. Ohne Verbindung: Statuskarte.
+ *
+ * Direkt-Modus (P6, rowboat-modus.js): client ist die Direkt-Fassade (rowboat-direkt-client.js) und
+ * dependencies.direkt = { wissensHtml?, neuVerbinden? }. Dann zusaetzlich:
+ *   - webPreferences.additionalArguments = client.info.zusatzArgumente (Space-Haken window.vibemind)
+ *   - client.ansichtAnmelden(webContents) vor jedem loadURL (Freigabeliste und Pfad-Freigaben des Preloads)
+ *   - Navigationssperre auch fuer Adressen, die der Kern als Wissens-HTML ausgeliefert hat (wissensHtml)
+ *   - Statuskarte mit Hinweisen (setzeHinweis) und „Erneut verbinden“ (NEU_VERBINDEN_URL -> neuVerbinden)
+ *   - openInRowboat und der Browser-Bereich sind No-ops (es gibt kein eigenes Rowboat-Fenster)
+ *   - ueberZeigen(): Push menu:command {command:'open-about'} (Ueber-Dialog mit Lizenzhinweis)
+ * Ohne dependencies.direkt verhaelt sich alles wie vorher (Embed-Weg).
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
@@ -12,6 +22,8 @@ const { MAX_ZEICHEN } = require('./konzept-ansicht');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
+/** Link der Statuskarte fuer „Erneut verbinden“ (.invalid loest nie auf); faengt will-navigate im Direkt-Modus ab. */
+const NEU_VERBINDEN_URL = 'https://vibemind-rowboat.invalid/erneut-verbinden';
 const _RB_C = '\x1b[94m', _RST = '\x1b[0m'; // Blue (Rowboat)
 function _rbLog(...args) { process.stdout.write(`${_RB_C}[RowboatManager] ${args.join(' ')}${_RST}\n`); }
 
@@ -36,6 +48,12 @@ class RowboatManager {
     this._viewPreload = null;
     this._detachIpc = null;
     this._browserNoteShown = false;
+    // Direkt-Modus (P6); null = Embed-Weg wie bisher
+    this._direkt = dependencies.direkt || null;
+    this._abmelden = null;
+    this._viewZusatz = null;
+    this._hinweise = new Map();
+    this._hinweisGemeldet = new Set();
     // Gezeichnete Konzepte (konzept-ansicht.js): abgeschottete Ansicht ueber diesem Reiter, nur solange er sichtbar ist.
     this.konzept = dependencies.konzeptAnsicht || null;
     if (this.konzept) this.konzept.onAktion = (aktion, pfad) => this._konzeptAktion(aktion, pfad);
@@ -55,13 +73,21 @@ class RowboatManager {
     }
   }
 
+  /** Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). */
+  _zusatzArgumente() {
+    const info = this.client.connected ? this.client.info : null;
+    return info && Array.isArray(info.zusatzArgumente) ? [...info.zusatzArgumente] : null;
+  }
+
   _createView() {
     const preload = this.client.connected && this.client.info ? this.client.info.preloadPath : null;
+    const zusatz = preload ? this._zusatzArgumente() : null;
     const view = new this.BrowserView({
       // Konzept-Flaeche: kein Gastbereich (<webview partition="konzept">) in der eingebetteten Ansicht – kein
       // webviewTag, kein Kennzeichen; Rowboats Oberflaeche zeigt statt des Konzepts einen Hinweis.
       webPreferences: ohneGastbereich({
         ...(preload ? { preload } : {}),
+        ...(zusatz ? { additionalArguments: zusatz } : {}),
         partition: APP_PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
@@ -72,6 +98,7 @@ class RowboatManager {
     });
     this.rowboatView = view;
     this._viewPreload = preload;
+    this._viewZusatz = zusatz ? zusatz.join('\n') : null;
     anhaengenVerweigern(view.webContents);
 
     view.webContents.setWindowOpenHandler(({ url }) => {
@@ -80,6 +107,11 @@ class RowboatManager {
     });
     // Wie in Rowboats Fenster: was nicht app:// ist, geht in den System-Browser.
     view.webContents.on('will-navigate', (event, url) => {
+      if (this._direkt && url === NEU_VERBINDEN_URL) {
+        event.preventDefault();
+        this._neuVerbinden();
+        return;
+      }
       if (url.startsWith('app://')) return;
       event.preventDefault();
       this.shell.openExternal(url);
@@ -93,7 +125,8 @@ class RowboatManager {
       // ein Konzept, das sich selbst weggeschickt hat, bleibt eingesperrt. Neu laden = neuer Rahmen.
       let rahmenUrl = '';
       try { rahmenUrl = event.frame ? event.frame.url : ''; } catch { rahmenUrl = ''; }
-      if (rahmenNavigation(rahmenUrl, rahmenGesperrt(view.webContents, event.frame)) === 'block') event.preventDefault();
+      const gesperrt = rahmenGesperrt(view.webContents, event.frame) || this._alsWissensHtmlGemeldet(rahmenUrl);
+      if (rahmenNavigation(rahmenUrl, gesperrt) === 'block') event.preventDefault();
     });
     // Eingesperrte Rahmen beim Navigieren festhalten (R45): der Rueckhalt der Sitzung bricht danach auch
     // Anfragen eines Rahmens ab, der gerade abgebaut wird (Konzept geschlossen oder neu geladen).
@@ -127,7 +160,10 @@ class RowboatManager {
     const view = this.rowboatView;
     this._pageLoaded = false;
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
+    this._ansichtAbmelden();
     if (this.client.connected && this._viewPreload) {
+      // Direkt-Fassade: Freigabeliste und Pfad-Freigaben auf genau dieser Ansicht, VOR dem Laden
+      if (typeof this.client.ansichtAnmelden === 'function') this._abmelden = this.client.ansichtAnmelden(view.webContents);
       this._detachIpc = attachEmbedIpc(view.webContents, this.client, this.client.invokeChannels, {
         onBrowserPane: () => this._browserPaneNote(),
         consumePendingUrl: () => this.consumePendingUrl(),
@@ -144,10 +180,81 @@ class RowboatManager {
       return this.overlayReady;
     }
     const reason = this.client.reason || 'Rowboat nicht verbunden';
-    this.overlayReady = loadOverlay(view.webContents,
-      { space: 'Rowboat', targets: [{ kind: 'unavailable', reason, target: 'Rowboat-Einbettung' }] },
+    const karte = { space: 'Rowboat', targets: [{ kind: 'unavailable', reason, target: 'Rowboat-Einbettung' }] };
+    if (this._direkt) {
+      karte.targets[0].target = 'Rowboat-Kern';
+      const hinweis = [...this._hinweise.values()].join(' ');
+      if (hinweis) karte.hint = hinweis;
+      karte.aktion = { text: 'Erneut verbinden', href: NEU_VERBINDEN_URL };
+    }
+    this.overlayReady = loadOverlay(view.webContents, karte,
       { ...this._overlayDeps, onResult: (r) => { this.overlayResult = r; } });
     return this.overlayReady;
+  }
+
+  _ansichtAbmelden() {
+    if (!this._abmelden) return;
+    const ab = this._abmelden;
+    this._abmelden = null;
+    try { ab(); } catch (err) { _rbLog(`Abmelden der Ansicht fehlgeschlagen – ${err.message}`); }
+  }
+
+  /** Direkt: Adresse hat der Kern als Wissens-HTML (CSP mit sandbox) ausgeliefert (rowboat-direkt-protokoll.js). */
+  _alsWissensHtmlGemeldet(url) {
+    const register = this._direkt && this._direkt.wissensHtml;
+    if (!register || typeof register.enthaelt !== 'function' || !url) return false;
+    try { return register.enthaelt(url) === true; } catch { return false; }
+  }
+
+  /** „Erneut verbinden“ auf der Statuskarte: Fassade neu starten (kein Prozess-Neustart), Karte neu laden. */
+  _neuVerbinden() {
+    _rbLog('Erneut verbinden');
+    try {
+      if (this._direkt && typeof this._direkt.neuVerbinden === 'function') this._direkt.neuVerbinden();
+    } catch (err) {
+      _rbLog(`Erneut verbinden fehlgeschlagen – ${err.message}`);
+    }
+    if (this.rowboatView && !this.client.connected) this._load();
+  }
+
+  /**
+   * Hinweis in der Rowboat-Flaeche (nur Direkt-Modus): art 'gesundheit' | 'embed-prozess' | …, text null nimmt ihn
+   * zurueck. Steht die Statuskarte, wird sie mit dem Hinweis neu geladen. Laeuft die Embed-App noch, kommt bei
+   * verbundener, sichtbarer Ansicht einmal eine Meldung (die Karte sieht man dann nicht).
+   */
+  setzeHinweis(art, text) {
+    if (!this._direkt || typeof art !== 'string') return;
+    const neu = typeof text === 'string' && text.trim() ? text.trim() : null;
+    const alt = this._hinweise.has(art) ? this._hinweise.get(art) : null;
+    if (neu === alt) return;
+    if (neu) this._hinweise.set(art, neu);
+    else this._hinweise.delete(art);
+    if (neu) _rbLog(`Hinweis (${art}): ${neu}`);
+    this._hinweiseMelden();
+    if (this.rowboatView && !this.client.connected && this.overlayResult && !this.overlayResult.ok) this._load();
+  }
+
+  _hinweiseMelden() {
+    if (!this._direkt || !this.isVisible || !this.client.connected || !this.mainWindow) return;
+    const text = this._hinweise.get('embed-prozess');
+    if (!text || this._hinweisGemeldet.has('embed-prozess')) return;
+    this._hinweisGemeldet.add('embed-prozess');
+    Promise.resolve(this.dialog.showMessageBox(this.mainWindow, { type: 'warning', message: text, buttons: ['OK'] }))
+      .catch(() => {});
+  }
+
+  /** Space-Wechsel (P6): additionalArguments stehen beim Erzeugen fest, darum Ansicht neu bauen. */
+  neuAufbauen() {
+    if (!this.rowboatView) return false;
+    this._rebuildView();
+    return true;
+  }
+
+  /** „Ueber“ mit Rowboats Lizenzhinweis (Plan 12.7): nur Direkt-Modus, nur in die fertig geladene Oberflaeche. */
+  ueberZeigen() {
+    if (!this._direkt || !this.rowboatView || !this.client.connected || !this._detachIpc || !this._pageLoaded) return false;
+    this.rowboatView.webContents.send('menu:command', { command: 'open-about' });
+    return true;
   }
 
   /**
@@ -173,7 +280,8 @@ class RowboatManager {
 
   _onConnected() {
     if (!this.rowboatView) return;
-    if (this._viewPreload === this.client.info.preloadPath) this._load();
+    const zusatz = this._zusatzArgumente();
+    if (this._viewPreload === this.client.info.preloadPath && this._viewZusatz === (zusatz ? zusatz.join('\n') : null)) this._load();
     else this._rebuildView();
   }
 
@@ -191,6 +299,7 @@ class RowboatManager {
   _disposeView() {
     this._konzeptSchliessen();
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
+    this._ansichtAbmelden();
     if (!this.rowboatView) return;
     if (this.isVisible && this.mainWindow) this.mainWindow.setBrowserView(null);
     try { this.rowboatView.webContents.close(); } catch { /* schon zu */ }
@@ -200,6 +309,10 @@ class RowboatManager {
   _browserPaneNote() {
     if (this._browserNoteShown) return;
     this._browserNoteShown = true;
+    if (this._direkt) {
+      _rbLog('Browser-Bereich gibt es im Direkt-Modus nicht (kein eigenes Rowboat-Fenster)');
+      return;
+    }
     this.dialog.showMessageBox(this.mainWindow, {
       type: 'info', message: BROWSER_PANE_NOTE, buttons: ['In Rowboat öffnen', 'Abbrechen'], defaultId: 0, cancelId: 1,
     }).then(({ response }) => {
@@ -250,6 +363,10 @@ class RowboatManager {
 
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */
   openInRowboat() {
+    if (this._direkt) {
+      _rbLog('Direkt-Modus: es gibt kein eigenes Rowboat-Fenster');
+      return false;
+    }
     return this.client.showApp();
   }
 
@@ -265,6 +382,7 @@ class RowboatManager {
     this.mainWindow.setBrowserView(this.rowboatView);
     this.updateBounds();
     this.isVisible = true;
+    this._hinweiseMelden();
     _rbLog('Rowboat shown');
   }
 
@@ -310,5 +428,9 @@ class RowboatManager {
     this.isVisible = false;
   }
 }
+
+// Herkunft der Oberflaeche, in beiden Modi gleich (rowboat-modus.js, Rueckweg-Test)
+RowboatManager.APP_URL = APP_URL;
+RowboatManager.NEU_VERBINDEN_URL = NEU_VERBINDEN_URL;
 
 module.exports = RowboatManager;

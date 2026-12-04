@@ -266,4 +266,4 @@ function createBlueRose({ base = brainBase(), fetchJson = defaultFetchJson, log 
   };
 }
 
-module.exports = { createBlueRose, viewModel, windowCounts, signHeaders, MOODS, KINDS };
+module.exports = { createBlueRose, viewModel, windowCounts, signHeaders, MOODS, KINDS, SPACES };

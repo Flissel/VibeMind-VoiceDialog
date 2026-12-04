@@ -180,3 +180,19 @@ test('the spaces measured on the tour say how their service is started', () => {
   assert.ok(marketing && /Marketing-Dienst/.test(marketing.hint));
   assert.match(fs.readFileSync(path.join(__dirname, 'external-spaces.js'), 'utf8'), /hint: space\.hint \}/);
 });
+
+test('Statuskarte: optionale Aktion als Link (escaped); ohne Aktion bleibt die Karte wie bisher', () => {
+  const ohne = statusCardHtml({ space: 'X', reason: 'weg', target: 't' });
+  assert.doesNotMatch(ohne, /data-status-aktion/);
+  assert.equal(statusCardHtml({ space: 'X', reason: 'weg', target: 't', aktion: null }), ohne);
+  const mit = statusCardHtml({ space: 'X', reason: 'weg', target: 't', aktion: { text: 'Erneut <verbinden>', href: 'https://aktion.invalid/a?b="c"' } });
+  assert.match(mit, /<a data-status-aktion="1" href="https:\/\/aktion\.invalid\/a\?b=&quot;c&quot;">Erneut &lt;verbinden&gt;<\/a>/);
+  assert.equal(mit.replace(/<p><a data-status-aktion="1"[^]*?<\/a><\/p>/, ''), ohne);
+});
+
+test('loadOverlay reicht die Aktion an die Karte durch', async () => {
+  const wc = fakeWebContents();
+  await loadOverlay(wc, { space: 'X', targets: [{ kind: 'unavailable', reason: 'weg', target: 't' }], aktion: { text: 'Los', href: 'https://aktion.invalid/' } }, { logger: quiet });
+  const url = wc.calls.at(-1)[1];
+  assert.match(decodeURIComponent(url), /data-status-aktion="1" href="https:\/\/aktion\.invalid\/">Los</);
+});

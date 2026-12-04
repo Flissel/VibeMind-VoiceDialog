@@ -22,6 +22,13 @@ const {
 } = require('./laura-embed-config');
 const { APP_PARTITION: ROWBOAT_PARTITION, APP_SCHEME_PRIVILEGES: ROWBOAT_APP_SCHEME, registerAppProtocol: registerRowboatAppProtocol, focusWindow: focusRowboatWindow } = require('./rowboat-embed-view');
 const { RowboatEmbedClient } = require('./rowboat-embed-client');
+const {
+    baueRowboatStapel,
+    rowboatSpaceWaehlen,
+    standardPruefungen: rowboatStandardPruefungen,
+    starteDirektPruefungen: starteRowboatPruefungen,
+    waehleModus: waehleRowboatModus,
+} = require('./rowboat-modus');
 
 protocol.registerSchemesAsPrivileged([
     {
@@ -162,6 +169,9 @@ let dashboardManager = null;
 // Rowboat (Roarboot Space) manager
 let rowboatManager = null;
 let rowboatEmbedClient = null;
+// VIBEMIND_ROWBOAT_MODUS (rowboat-modus.js): Stapel des gewaehlten Modus und, nur direkt, die Startpruefungen
+let rowboatStapel = null;
+let rowboatPruefungen = null;
 
 // SWE Design (Factory Space) manager
 let sweDesignManager = null;
@@ -1940,7 +1950,20 @@ function setupIpcHandlers() {
     // ROWBOAT (ROARBOOT SPACE) VIEW CONTROL
     // ========================================
 
-    ipcMain.on('show-rowboat', () => showRowboatExclusive());
+    // Optionale Space-Id (rowboat, ideas, research; P6): anderer Space -> Ansicht mit neuem Haken. Ohne Id wie bisher.
+    ipcMain.on('show-rowboat', (_event, spaceId) => {
+        if (spaceId !== undefined && spaceId !== null) {
+            rowboatSpaceWaehlen({ stapel: rowboatStapel, manager: rowboatManager, spaceId, logger: console });
+        }
+        showRowboatExclusive();
+    });
+
+    // „Ueber“ mit Rowboats Lizenzhinweis (Push menu:command open-about, nur Direkt-Modus)
+    ipcMain.on('rowboat-ueber', () => {
+        if (!rowboatManager || !rowboatManager.ueberZeigen()) {
+            console.log('[Main] Rowboat-Ueber: nur im Direkt-Modus mit geladener Oberflaeche');
+        }
+    });
 
     ipcMain.on('hide-rowboat', () => {
         if (rowboatManager) {
@@ -3090,16 +3113,44 @@ app.whenReady().then(async () => {
         }
     });
     await startupPolicy.runExternalStartup('Rowboat manager', async () => {
-        // Rowboat (Teil 2): Verbindung zum laufenden Rowboat (start_desktop.py --embed); voice startet es nicht.
-        rowboatEmbedClient = new RowboatEmbedClient({ logger: console });
-        registerRowboatAppProtocol(session.fromPartition(ROWBOAT_PARTITION), rowboatEmbedClient);
-        rowboatEmbedClient.start();
-        const { BrowserView } = require('electron');
+        // Rowboat (Teil 2): VIBEMIND_ROWBOAT_MODUS=embed (Vorgabe): Verbindung zum laufenden Rowboat
+        // (start_desktop.py --embed); voice startet es nicht. direkt: Rowboats Oberflaeche gegen den Rowboat-Kern,
+        // ohne Embed-App (rowboat-modus.js). Fehlt im Direkt-Modus etwas, bleibt es beim Direkt-Modus mit Hinweis.
+        const rowboatWahl = waehleRowboatModus(process.env, rowboatStandardPruefungen());
+        for (const hinweis of rowboatWahl.hinweise) console.warn(`[Main] Rowboat: ${hinweis}`);
+        console.log(`[Main] Rowboat-Modus: ${rowboatWahl.modus}`);
+        const { BrowserView, Notification } = require('electron');
+        rowboatStapel = baueRowboatStapel(rowboatWahl, {
+            session: session.fromPartition(ROWBOAT_PARTITION),
+            logger: console,
+            RowboatEmbedClient,
+            registerAppProtocol: registerRowboatAppProtocol,
+            electron: { app, dialog, shell, BrowserWindow, Notification },
+            fenster: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+            // Rueckruf focus-client des Kerns: VibeMind-Fenster und Rowboat-Ansicht nach vorn
+            fokus: () => bringRowboatToFront(),
+            istFokussiert: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()
+                && rowboatManager && rowboatManager.getIsVisible()),
+        });
+        if (rowboatStapel.modus === 'embed') rowboatEmbedClient = rowboatStapel.client;
         rowboatManager = new RowboatManager(mainWindow, {
-            client: rowboatEmbedClient,
+            client: rowboatStapel.client,
             onNavigate: () => bringRowboatToFront(),
             konzeptAnsicht: new KonzeptAnsicht({ BrowserView, session, logger: console }),
+            ...(rowboatStapel.modus === 'direkt'
+                ? { direkt: { wissensHtml: rowboatStapel.wissensHtml, neuVerbinden: () => rowboatStapel.neuVerbinden() } }
+                : {}),
         });
+        if (rowboatStapel.modus === 'direkt') {
+            // Stufe 3: laufende Embed-App melden (nichts beenden), Gesundheit beim Start und alle 30 s, Versionen
+            rowboatPruefungen = starteRowboatPruefungen({
+                client: rowboatStapel.client,
+                rendererVersion: rowboatStapel.rendererVersion,
+                logger: console,
+                aktiv: () => Boolean(rowboatManager && rowboatManager.rowboatView),
+                melde: (art, text) => { if (rowboatManager) rowboatManager.setzeHinweis(art, text); },
+            });
+        }
     });
     await startupPolicy.runExternalStartup('SWE Design manager', async () => {
         sweDesignManager = new SweDesignManager(mainWindow);
@@ -3345,8 +3396,10 @@ app.on('will-quit', () => {
     }
 
     // Destroy BrowserView managers
+    if (rowboatPruefungen) rowboatPruefungen.stop();
     if (rowboatManager) rowboatManager.destroy();
     if (rowboatEmbedClient) rowboatEmbedClient.stop();
+    if (rowboatStapel && rowboatStapel.modus === 'direkt') rowboatStapel.stop();
     if (sweDesignManager) sweDesignManager.destroy();
     if (clawportManager) clawportManager.destroy();
     if (brainManager) brainManager.destroy();

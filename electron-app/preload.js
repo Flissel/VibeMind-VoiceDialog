@@ -388,7 +388,10 @@ contextBridge.exposeInMainWorld('vibemind', {
     // ===== ROWBOAT (ROARBOOT SPACE) =====
 
     // Rowboat BrowserView Control
-    showRowboat: () => ipcRenderer.send('show-rowboat'),
+    // spaceId optional (rowboat, ideas, research): nur im Direkt-Modus wirksam; ohne Id wie bisher
+    showRowboat: (spaceId) => (spaceId === undefined ? ipcRenderer.send('show-rowboat') : ipcRenderer.send('show-rowboat', spaceId)),
+    // „Ueber“ der Rowboat-Oberflaeche (Lizenzhinweis), nur im Direkt-Modus
+    showRowboatAbout: () => ipcRenderer.send('rowboat-ueber'),
     hideRowboat: () => ipcRenderer.send('hide-rowboat'),
     isRowboatVisible: () => ipcRenderer.invoke('is-rowboat-visible'),
 
