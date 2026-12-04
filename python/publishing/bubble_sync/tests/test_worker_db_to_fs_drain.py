@@ -45,6 +45,10 @@ def test_failed_bubble_publish_leaves_its_outbox_rows_unmarked(monkeypatch):
         {"id": "canvas-bad-1", "node_id": "n1", "bubble_id": "bad-bubble", "operation": "INSERT"},
     ]
 
+    # Dieser Test pinnt den alten Weg (publish_bubble in die PC-Kopie), der ohne
+    # VIBEMIND_BUBBLE_SYNC_ZIEL der Standard ist; die Variable wird entfernt, damit eine gesetzte
+    # Umgebung den Test nicht auf den Kern-Weg (test_worker_kern.py) lenkt.
+    monkeypatch.delenv("VIBEMIND_BUBBLE_SYNC_ZIEL", raising=False)
     query_responses = iter([idea_rows, canvas_rows])
     monkeypatch.setattr(wa._db, "query_via_docker",
                          MagicMock(side_effect=lambda *a, **k: next(query_responses)))
@@ -119,6 +123,7 @@ def test_all_bubbles_succeed_marks_all_rows(monkeypatch):
     canvas_rows = [
         {"id": "canvas-1", "node_id": "n1", "bubble_id": "b1", "operation": "INSERT"},
     ]
+    monkeypatch.delenv("VIBEMIND_BUBBLE_SYNC_ZIEL", raising=False)
     query_responses = iter([idea_rows, canvas_rows])
     monkeypatch.setattr(wa._db, "query_via_docker",
                          MagicMock(side_effect=lambda *a, **k: next(query_responses)))
