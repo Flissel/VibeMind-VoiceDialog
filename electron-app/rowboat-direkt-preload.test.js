@@ -1,0 +1,166 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const DATEI = 'rowboat-direkt-preload.js';
+// Erfundene Werte: duerfen in keiner Freigabe an die Seite auftauchen.
+const TOKEN = 'tok_TEST_PRELOAD_321';
+const BASIS = 'http://127.0.0.1:47110';
+
+function b64url(text) {
+  return Buffer.from(text, 'utf8').toString('base64url');
+}
+function hakenArg(objekt) {
+  return `--vibemind-haken=${b64url(JSON.stringify(objekt))}`;
+}
+
+function fakeElectron() {
+  const aufrufe = [];
+  const zuhoerer = new Map();
+  const freigaben = [];
+  const electron = {
+    contextBridge: { exposeInMainWorld: (name, api) => freigaben.push({ name, api }) },
+    ipcRenderer: {
+      invoke: (ch, args) => { aufrufe.push(['invoke', ch, args]); return Promise.resolve({ antwort: ch }); },
+      send: (ch, args) => { aufrufe.push(['send', ch, args]); },
+      on: (ch, fn) => { aufrufe.push(['on', ch]); zuhoerer.set(ch, fn); },
+      removeListener: (ch, fn) => { aufrufe.push(['removeListener', ch]); if (zuhoerer.get(ch) === fn) zuhoerer.delete(ch); },
+    },
+    webUtils: { getPathForFile: (f) => `pfad:${f.name}` },
+    webFrame: { getZoomFactor: () => 1.25 },
+  };
+  return { electron, aufrufe, zuhoerer, freigaben };
+}
+
+// Wie Electrons Sandbox: nur 'electron' ist ladbar; process.env darf nicht gelesen werden.
+function lade(argv) {
+  const f = fakeElectron();
+  const code = fs.readFileSync(path.join(__dirname, DATEI), 'utf8');
+  const kontext = vm.createContext({
+    require: (name) => {
+      if (name === 'electron') return f.electron;
+      throw new Error(`module not found: ${name}`);
+    },
+    process: {
+      argv,
+      env: new Proxy({}, { get: () => { throw new Error('process.env gelesen'); } }),
+    },
+    atob, TextDecoder, console,
+  });
+  vm.runInContext(code, kontext, { filename: DATEI });
+  const nachName = Object.fromEntries(f.freigaben.map((x) => [x.name, x.api]));
+  return { ...f, nachName };
+}
+
+function alleWerte(wert, sammler = [], gesehen = new Set()) {
+  if (wert === null || wert === undefined) return sammler;
+  if (typeof wert === 'string') { sammler.push(wert); return sammler; }
+  if (typeof wert !== 'object' && typeof wert !== 'function') { sammler.push(String(wert)); return sammler; }
+  if (gesehen.has(wert)) return sammler;
+  gesehen.add(wert);
+  for (const k of Reflect.ownKeys(wert)) {
+    if (typeof wert === 'function' && ['prototype', 'caller', 'arguments'].includes(k)) continue;
+    sammler.push(String(k));
+    alleWerte(wert[k], sammler, gesehen);
+  }
+  return sammler;
+}
+
+const GUTER_HAKEN = { produkt: 'VibeMind', space: { id: 'ideen', name: 'Ideen' }, agentId: 'ideen-agent', begruessung: 'Woran arbeiten wir?' };
+
+test('ohne Haken: ipc, featureFlags, electronUtils – kein vibemind', () => {
+  const { freigaben, nachName } = lade(['electron', '--type=renderer']);
+  assert.deepEqual(freigaben.map((x) => x.name), ['ipc', 'featureFlags', 'electronUtils']);
+  assert.deepEqual({ ...nachName.featureFlags }, { spaces: false, konzeptGast: false });
+});
+
+test('ipc spiegelt Rowboats Preload: invoke, send, on mit Abmeldung; Handler bekommt nur die Daten', async () => {
+  const { nachName, aufrufe, zuhoerer } = lade([]);
+  const { ipc } = nachName;
+  assert.deepEqual(await ipc.invoke('workspace:stat', { path: 'a.md' }), { antwort: 'workspace:stat' });
+  ipc.send('x:y', { a: 1 });
+  const empfangen = [];
+  const ab = ipc.on('runs:events', (daten) => empfangen.push(daten));
+  zuhoerer.get('runs:events')({ sender: 'ereignis' }, { nr: 1 });
+  assert.deepEqual(empfangen, [{ nr: 1 }]);
+  assert.equal(typeof ab, 'function');
+  ab();
+  assert.equal(zuhoerer.has('runs:events'), false);
+  assert.deepEqual(aufrufe, [
+    ['invoke', 'workspace:stat', { path: 'a.md' }],
+    ['send', 'x:y', { a: 1 }],
+    ['on', 'runs:events'],
+    ['removeListener', 'runs:events'],
+  ]);
+});
+
+test('electronUtils: getPathForFile ueber webUtils, getZoomFactor ueber webFrame', () => {
+  const { nachName } = lade([]);
+  assert.equal(nachName.electronUtils.getPathForFile({ name: 'bild.png' }), 'pfad:bild.png');
+  assert.equal(nachName.electronUtils.getZoomFactor(), 1.25);
+});
+
+test('Haken: nur produkt, space{id,name}, agentId, begruessung kommen durch', () => {
+  const roh = { ...GUTER_HAKEN, token: TOKEN, baseUrl: BASIS, extra: { tief: TOKEN }, space: { ...GUTER_HAKEN.space, url: BASIS } };
+  const { freigaben, nachName } = lade(['electron', hakenArg(roh), `--rowboat-basis=${BASIS}`, TOKEN]);
+  assert.deepEqual(freigaben.map((x) => x.name), ['ipc', 'featureFlags', 'electronUtils', 'vibemind']);
+  assert.deepEqual(JSON.parse(JSON.stringify(nachName.vibemind)), GUTER_HAKEN);
+  assert.ok(Object.isFrozen(nachName.vibemind));
+});
+
+test('Haken: Laengengrenzen, Typen und Steuerzeichen – fehlerhafte Felder fallen weg', () => {
+  const faelle = [
+    [{ produkt: 'x'.repeat(41), agentId: 'a' }, { agentId: 'a' }],
+    [{ produkt: 'x'.repeat(40) }, { produkt: 'x'.repeat(40) }],
+    [{ agentId: 'a'.repeat(65), begruessung: 'b'.repeat(200) }, { begruessung: 'b'.repeat(200) }],
+    [{ begruessung: 'b'.repeat(201), produkt: 'P' }, { produkt: 'P' }],
+    [{ space: { id: 'i'.repeat(65), name: 'n' }, produkt: 'P' }, { produkt: 'P' }],
+    [{ space: { id: 'i', name: 'n'.repeat(81) }, produkt: 'P' }, { produkt: 'P' }],
+    [{ space: { id: 'i' }, produkt: 'P' }, { produkt: 'P' }],
+    [{ space: ['i', 'n'], produkt: 'P' }, { produkt: 'P' }],
+    [{ produkt: 42, agentId: 'a' }, { agentId: 'a' }],
+    [{ produkt: 'Zeile\nzwei', agentId: 'a' }, { agentId: 'a' }],
+    [{ produkt: '   ', agentId: 'a' }, { agentId: 'a' }],
+  ];
+  for (const [roh, erwartet] of faelle) {
+    const { nachName } = lade([hakenArg(roh)]);
+    assert.deepEqual(JSON.parse(JSON.stringify(nachName.vibemind)), erwartet, JSON.stringify(roh).slice(0, 80));
+  }
+});
+
+test('Haken: kaputte Eingaben -> kein Haken, Preload laedt trotzdem', () => {
+  const kaputt = [
+    '--vibemind-haken=',
+    '--vibemind-haken=%%%',
+    '--vibemind-haken=ab+c/d==',
+    `--vibemind-haken=${b64url('{kein json')}`,
+    `--vibemind-haken=${b64url('[1,2]')}`,
+    `--vibemind-haken=${b64url('null')}`,
+    `--vibemind-haken=${b64url('"text"')}`,
+    `--vibemind-haken=${Buffer.from([0x7b, 0xff, 0xfe, 0x7d]).toString('base64url')}`,
+    hakenArg({ produkt: 'P', fuellung: 'x'.repeat(5000) }),
+    hakenArg({ nichts: 'brauchbares' }),
+    hakenArg({}),
+  ];
+  for (const arg of kaputt) {
+    const { freigaben } = lade(['electron', arg]);
+    assert.deepEqual(freigaben.map((x) => x.name), ['ipc', 'featureFlags', 'electronUtils'], arg.slice(0, 60));
+  }
+  const ohneArgv = lade(undefined);
+  assert.equal(ohneArgv.freigaben.length, 3);
+});
+
+test('keine Freigabe enthaelt Token oder Adresse', async () => {
+  const roh = { ...GUTER_HAKEN, token: TOKEN, baseUrl: BASIS, begruessung: 'Hallo' };
+  const { freigaben, nachName } = lade([hakenArg(roh), `--basis=${BASIS}`, `--token=${TOKEN}`]);
+  const werte = alleWerte(freigaben);
+  werte.push(String(nachName.electronUtils.getZoomFactor()));
+  for (const w of werte) {
+    assert.ok(!w.includes(TOKEN), `Token in Freigabe: ${w}`);
+    assert.ok(!/https?:\/\//i.test(w), `Adresse in Freigabe: ${w}`);
+  }
+  const quelle = fs.readFileSync(path.join(__dirname, DATEI), 'utf8');
+  assert.ok(!/process\.env/.test(quelle), 'Preload liest keine Umgebung');
+});

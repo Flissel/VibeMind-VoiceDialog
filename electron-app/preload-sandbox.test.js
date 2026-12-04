@@ -58,3 +58,11 @@ test('main-side handler returns the config shape synchronously', () => {
   handlers['vibemind:supabase-config'](event);
   assert.deepEqual(event.returnValue, { url: 'u', anonKey: 'k' });
 });
+
+test('rowboat-direkt-preload.js loads in a sandbox without local requires (Direkt-Modus)', () => {
+  const exposed = [];
+  const sent = [];
+  assert.doesNotThrow(() => runInSandbox('rowboat-direkt-preload.js', fakeElectron(exposed, sent)));
+  assert.deepEqual(exposed.map((e) => e.name), ['ipc', 'featureFlags', 'electronUtils']);
+  assert.deepEqual(sent, [], 'kein sendSync beim Laden');
+});
