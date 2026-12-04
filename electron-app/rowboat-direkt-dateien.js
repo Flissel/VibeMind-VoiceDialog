@@ -13,6 +13,12 @@
  *                   druckePdf(html) -> Buffer (fuer export:note pdf; fehlt -> „nicht verfuegbar“),
  *                   plattform, zufall(), anhangMax, downloadMax, logger. Alles einspritzbar fuer Tests.
  *
+ * Lokale Lesepfade (P6): shell:readFileBase64 und der Anhang-Upload lesen eine Datei des PCs nur, wenn
+ * ctx.lokalFreigegeben(pfad) === true, also wenn genau diese Ansicht den Pfad vorher per electronUtils.getPathForFile
+ * (Ziehen oder Dateiauswahl) bekommen hat (rowboat-direkt-preload.js meldet ihn, RowboatDirektClient fuehrt die Liste
+ * je Ansicht). Sonst Fehler `lokal_nicht_freigegeben`. Pfade aus Dialogen des Hauptprozesses (workspace:pickImage)
+ * sind ohne Meldung erlaubt, denn der Hauptprozess hat sie selbst geoeffnet.
+ *
  * Pfade: Laufwerkspfade (Windows) bzw. absolute Pfade ausserhalb der Kernwurzel (sonst) sind lokal; relative
  * Pfade und absolute unter workspace:getRoot sind Workspace-Pfade des Kerns. Netzwerk-, Geraete- und
  * Datenstrompfade, `..`, `~` und Adressen werden abgelehnt. Alle Kernzugriffe gehen ueber ctx.verbindung.rpc.
@@ -288,6 +294,20 @@ function erzeugeDateiKanaele(deps = {}) {
 
   // ---------- Lesen ----------
 
+  /** Nur Pfade, die diese Ansicht ueber getPathForFile bekommen hat (P6); fehlt die Pruefung: abgelehnt. */
+  function pruefeFreigabe(p, ctx) {
+    const pruefe = ctx && typeof ctx.lokalFreigegeben === 'function' ? ctx.lokalFreigegeben : null;
+    let ok = false;
+    try {
+      ok = pruefe ? pruefe(p) === true : false;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      throw fehler('lokal_nicht_freigegeben', `Lokale Datei nicht freigegeben: ${pfadModul.basename(p)} – nur Dateien, die hier hineingezogen oder ausgewählt wurden`);
+    }
+  }
+
   async function leseLokal(p, max) {
     const name = pfadModul.basename(p);
     let st;
@@ -394,6 +414,7 @@ function erzeugeDateiKanaele(deps = {}) {
       let hoch = schonHoch.get(ort.pfad);
       if (!hoch) {
         try {
+          pruefeFreigabe(ort.pfad, ctx);
           const buf = await leseLokal(ort.pfad, anhangMax);
           const rel = `uploads/${zufall()}/${bereinigeName(pfadModul.basename(ort.pfad))}`;
           await ctx.verbindung.rpc('workspace:writeFile', {
@@ -425,6 +446,7 @@ function erzeugeDateiKanaele(deps = {}) {
   const voice = {
     'shell:readFileBase64': async (args, ctx) => {
       const ort = await ordne(pfadArg(args), ctx);
+      if (ort.art === 'lokal') pruefeFreigabe(ort.pfad, ctx);
       const buf = ort.art === 'lokal' ? await leseLokal(ort.pfad, anhangMax) : (await leseKern(ctx, ort.rel, anhangMax)).buf;
       const name = ort.art === 'lokal' ? ort.pfad : ort.rel;
       const mimeType = MIME[pfadModul.extname(name).toLowerCase()] || 'application/octet-stream';

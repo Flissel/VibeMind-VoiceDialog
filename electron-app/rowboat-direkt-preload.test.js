@@ -249,3 +249,22 @@ test('keine Freigabe enthaelt Token oder Adresse', async () => {
   const quelle = fs.readFileSync(path.join(__dirname, DATEI), 'utf8');
   assert.ok(!/process\.env/.test(quelle), 'Preload liest keine Umgebung');
 });
+
+test('getPathForFile meldet den Pfad synchron ueber den privaten Kanal, bevor er zurueckkommt (P6)', () => {
+  const { nachName, aufrufe } = lade([]);
+  const vorher = aufrufe.length;
+  assert.equal(nachName.electronUtils.getPathForFile({ name: 'bild.png' }), 'pfad:bild.png');
+  assert.deepEqual(aufrufe.slice(vorher), [['sendSync', 'rowboat-direkt:pfad', 'pfad:bild.png']]);
+  // der Kanal steht in keiner Freigabe der Seite
+  assert.ok(!alleWerte(nachName.ipc).includes('rowboat-direkt:pfad'));
+});
+
+test('getPathForFile: leerer Pfad wird nicht gemeldet; Fehler beim Melden bricht getPathForFile nicht', () => {
+  const leer = lade([]);
+  leer.electron.webUtils.getPathForFile = () => '';
+  const vorher = leer.aufrufe.length;
+  assert.equal(leer.nachName.electronUtils.getPathForFile({}), '');
+  assert.deepEqual(leer.aufrufe.slice(vorher), []);
+  const kaputt = lade([], (ch) => { if (ch === 'rowboat-direkt:pfad') throw new Error('weg'); return LISTE; });
+  assert.equal(kaputt.nachName.electronUtils.getPathForFile({ name: 'x.txt' }), 'pfad:x.txt');
+});

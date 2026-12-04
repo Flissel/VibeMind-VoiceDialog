@@ -21,7 +21,13 @@
  *   deps.faehigkeiten    (verbindung, { sendePush }) => { stop() }: richtet die Rueckrufe des Kerns ein, vor
  *                        verbindung.start(); P6 uebergibt registriereFaehigkeiten mit den Electron-Teilen.
  *   kanalListe()         Freigabeliste { invoke, push, send } fuer den Preload (P5a)
- *   ansichtAnmelden(wc)  meldet den sendSync-Zuhoerer fuer diese Liste auf wc.ipc an (vor dem Laden!)
+ *   ansichtAnmelden(wc)  meldet den sendSync-Zuhoerer fuer diese Liste auf wc.ipc an (vor dem Laden!), dazu den
+ *                        privaten Kanal PFAD_KANAL: der Preload meldet dort jeden Pfad aus getPathForFile (P6).
+ *                        Main fuehrt je Ansicht eine Liste (Obergrenze, Ablauf); nur diese Pfade darf die Ansicht
+ *                        lokal lesen lassen (ctx.lokalFreigegeben im Router, rowboat-direkt-dateien.js).
+ *   invoke(k, a, wc)     wc = absendende Ansicht (attachEmbedIpc gibt sie mit); ohne wc ist nichts lokal freigegeben.
+ *   setzeHaken(haken)    neuer Space-Haken fuer die naechste Ansicht (P6, Space-Wechsel = Ansicht neu bauen)
+ *   gesundheit()         GET /health des Kerns, wirft nie: { ok, ... } oder { ok:false, ohneVerbindung:true }
  *   workspaceZugang()    { baseUrl, token } fuer den app://workspace-Proxy (rowboat-direkt-protokoll.js);
  *                        nur im Hauptprozess benutzen, nie an eine Ansicht geben.
  */
@@ -50,6 +56,13 @@ const PRELOAD_PFAD = path.join(__dirname, 'rowboat-direkt-preload.js');
 const KANAL_LISTE_KANAL = 'rowboat-direkt:kanaele';
 const HAKEN_ARG = '--vibemind-haken=';
 const KANAL_ANZEIGE_MAX = 80;
+/** Privater Kanal: der Preload meldet Pfade aus getPathForFile (gleicher Text in rowboat-direkt-preload.js). */
+const PFAD_KANAL = 'rowboat-direkt:pfad';
+const PFAD_MAX_JE_ANSICHT = 200;
+const PFAD_TTL_MS = 30 * 60_000;
+const PFAD_LAENGE_MAX = 4096;
+// eslint-disable-next-line no-control-regex
+const STEUERZEICHEN = /[\u0000-\u001f\u007f]/;
 
 /** Gleiche Fehlerform wie der Embed-Weg (embed-bridge.ts: code + Meldung mit Praefix). */
 function nichtVerfuegbarFehler(kanal) {
@@ -108,6 +121,11 @@ class RowboatDirektClient extends EventEmitter {
   #faehigkeitenGriff = null;
   #serverKanaele = new Set(manifest.server);
   #ctx;
+  /** Ansicht (webContents) -> Map(pfad -> Ablaufzeit); WeakMap, damit eine geschlossene Ansicht nichts festhaelt. */
+  #pfade = new WeakMap();
+  #pfadMax;
+  #pfadTtlMs;
+  #jetzt;
 
   constructor(deps = {}) {
     super();
@@ -119,6 +137,9 @@ class RowboatDirektClient extends EventEmitter {
     this.preloadPath = deps.preloadPath || PRELOAD_PFAD;
     this.clientVersion = deps.clientVersion;
     this.logger = deps.logger || console;
+    this.#pfadMax = Number.isInteger(deps.pfadMax) && deps.pfadMax > 0 ? deps.pfadMax : PFAD_MAX_JE_ANSICHT;
+    this.#pfadTtlMs = Number.isInteger(deps.pfadTtlMs) && deps.pfadTtlMs > 0 ? deps.pfadTtlMs : PFAD_TTL_MS;
+    this.#jetzt = typeof deps.jetzt === 'function' ? deps.jetzt : Date.now;
     const arg = hakenArgument(deps.haken);
     this.zusatzArgumente = arg ? [arg] : [];
     this.state = 'disconnected';
@@ -236,10 +257,11 @@ class RowboatDirektClient extends EventEmitter {
     }
   }
 
-  invoke(kanal, args) {
+  invoke(kanal, args, absender) {
     if (!this.connected || !this.#ctx) return Promise.reject(new Error('Rowboat-Kern nicht verbunden'));
+    const ctx = Object.freeze({ ...this.#ctx, lokalFreigegeben: (pfad) => this.#pfadFreigegeben(absender, pfad) });
     try {
-      return Promise.resolve(this.#router(kanal, args, this.#ctx));
+      return Promise.resolve(this.#router(kanal, args, ctx));
     } catch (err) {
       return Promise.reject(err);
     }
@@ -247,6 +269,56 @@ class RowboatDirektClient extends EventEmitter {
 
   showApp() {
     return false;
+  }
+
+  /** Neuer Space-Haken; gilt fuer die naechste Ansicht (additionalArguments stehen beim Erzeugen fest). */
+  setzeHaken(haken) {
+    const arg = hakenArgument(haken);
+    this.zusatzArgumente = arg ? [arg] : [];
+    if (this.info) this.info = Object.freeze({ ...this.info, zusatzArgumente: [...this.zusatzArgumente] });
+  }
+
+  /** Zuletzt bekannte Versionen des Kerns ({ serverVersion, apiVersion }), sonst null-Werte. */
+  versionen() {
+    const v = this.#verbindung;
+    return v && typeof v.versionen === 'function' ? v.versionen() : { serverVersion: null, apiVersion: null };
+  }
+
+  /** GET /health des Kerns (ohne Token). Wirft nie. */
+  async gesundheit(opts) {
+    const v = this.#verbindung;
+    if (!v || typeof v.gesundheit !== 'function') return { ok: false, ohneVerbindung: true };
+    try {
+      const antwort = await v.gesundheit(opts);
+      return antwort && typeof antwort === 'object' ? antwort : { ok: false };
+    } catch (err) {
+      return { ok: false, art: err && typeof err.art === 'string' ? err.art : 'netz' };
+    }
+  }
+
+  #pfadMerken(webContents, pfad) {
+    if (typeof pfad !== 'string' || !pfad || pfad.length > PFAD_LAENGE_MAX || STEUERZEICHEN.test(pfad)) return false;
+    let liste = this.#pfade.get(webContents);
+    if (!liste) {
+      liste = new Map();
+      this.#pfade.set(webContents, liste);
+    }
+    liste.delete(pfad);
+    liste.set(pfad, this.#jetzt() + this.#pfadTtlMs);
+    while (liste.size > this.#pfadMax) liste.delete(liste.keys().next().value);
+    return true;
+  }
+
+  #pfadFreigegeben(webContents, pfad) {
+    if (!webContents || typeof pfad !== 'string') return false;
+    const liste = this.#pfade.get(webContents);
+    const ablauf = liste ? liste.get(pfad) : undefined;
+    if (ablauf === undefined) return false;
+    if (this.#jetzt() > ablauf) {
+      liste.delete(pfad);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -273,8 +345,19 @@ class RowboatDirektClient extends EventEmitter {
         ? this.kanalListe()
         : { invoke: [], push: [], send: [] };
     };
+    // P6: Pfade aus getPathForFile, nur vom Hauptrahmen dieser Ansicht. returnValue immer setzen (sendSync wartet).
+    const pfadZuhoerer = (event, pfad) => {
+      event.returnValue = event && event.senderFrame === webContents.mainFrame
+        ? this.#pfadMerken(webContents, pfad)
+        : false;
+    };
     webContents.ipc.on(KANAL_LISTE_KANAL, zuhoerer);
-    return () => webContents.ipc.removeListener(KANAL_LISTE_KANAL, zuhoerer);
+    webContents.ipc.on(PFAD_KANAL, pfadZuhoerer);
+    return () => {
+      webContents.ipc.removeListener(KANAL_LISTE_KANAL, zuhoerer);
+      webContents.ipc.removeListener(PFAD_KANAL, pfadZuhoerer);
+      this.#pfade.delete(webContents);
+    };
   }
 
   _oben() {
@@ -306,5 +389,5 @@ class RowboatDirektClient extends EventEmitter {
 }
 
 module.exports = {
-  GRUND, KANAL_LISTE_KANAL, PRELOAD_PFAD, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
+  GRUND, KANAL_LISTE_KANAL, PFAD_KANAL, PRELOAD_PFAD, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
 };

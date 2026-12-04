@@ -47,7 +47,9 @@ function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumeP
         if (url) return { url };
       }
       if (channel === 'browser:setVisible' && args && args.visible === true && onBrowserPane) onBrowserPane();
-      return client.invoke(channel, args);
+      // Dritter Wert: die absendende Ansicht. Der Embed-Client nimmt nur (channel, args); die Direkt-Fassade
+      // prueft damit lokale Lesepfade je Ansicht (P6).
+      return client.invoke(channel, args, webContents);
     });
   }
   const onPush = (channel, payload) => {

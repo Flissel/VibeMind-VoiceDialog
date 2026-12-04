@@ -34,8 +34,8 @@ function zielPfad(name) {
   return path.join(ordner, name);
 }
 
-/** Falscher Kern: Workspace als Map relPfad -> Buffer, dazu Sitzungen und Turns. */
-function falscherKern({ dateien = {}, ordner = [], fehler = {}, sitzungen = {}, turns = {} } = {}) {
+/** Falscher Kern: Workspace als Map relPfad -> Buffer, dazu Sitzungen und Turns; freigabe = ctx.lokalFreigegeben (P6). */
+function falscherKern({ dateien = {}, ordner = [], fehler = {}, sitzungen = {}, turns = {}, freigabe = () => true } = {}) {
   const aufrufe = [];
   const daten = new Map(Object.entries(dateien).map(([k, v]) => [k, Buffer.from(v)]));
   const stat = (b) => ({ kind: 'file', size: b.length, mtimeMs: 1_700_000_000_000, ctimeMs: 1_700_000_000_000 });
@@ -73,7 +73,7 @@ function falscherKern({ dateien = {}, ordner = [], fehler = {}, sitzungen = {}, 
         throw new Error(`unerwarteter Kanal ${kanal}`);
     }
   };
-  return { aufrufe, daten, ctx: Object.freeze({ verbindung: { rpc } }), kanaele: () => aufrufe.map(([k]) => k) };
+  return { aufrufe, daten, ctx: Object.freeze({ verbindung: { rpc }, lokalFreigegeben: freigabe }), kanaele: () => aufrufe.map(([k]) => k) };
 }
 
 function falscherDialog(antworten = []) {
@@ -576,4 +576,53 @@ test('Dialoge haengen am Fenster, wenn es eins gibt', T, async () => {
   await k.voice['export:note']({ markdown: 'x', format: 'md', title: 't' }, falscherKern().ctx);
   assert.equal(k.dialog.aufrufe[0][1], fenster);
   assert.equal(k.dialog.aufrufe[0].length, 3);
+});
+
+// ---------- P6: lokale Pfade nur nach Freigabe (getPathForFile) ----------
+
+test('readFileBase64 lokal: nicht ueber getPathForFile uebergebener Pfad wird mit klarem Fehler abgelehnt, nichts gelesen', T, async () => {
+  const k = neu();
+  const p = lokaleDatei('geheim.txt', 'NICHT LESEN');
+  const gefragt = [];
+  const nein = falscherKern({ freigabe: (x) => { gefragt.push(x); return false; } });
+  const err = await fehlerVon(k.voice['shell:readFileBase64']({ path: p }, nein.ctx));
+  assert.equal(err.code, 'lokal_nicht_freigegeben');
+  assert.match(err.message, /nicht freigegeben/);
+  assert.match(err.message, /geheim\.txt/);
+  assert.ok(!err.message.includes(path.dirname(p)), 'Meldung nennt nur den Namen, nicht den Ordner');
+  assert.deepEqual(gefragt, [p]);
+  // ohne Freigabe-Funktion im ctx: ebenfalls abgelehnt (fail closed)
+  const ohne = { verbindung: falscherKern().ctx.verbindung };
+  assert.equal((await fehlerVon(k.voice['shell:readFileBase64']({ path: p }, ohne))).code, 'lokal_nicht_freigegeben');
+  // nur true zaehlt
+  const halb = falscherKern({ freigabe: () => 'ja' });
+  assert.equal((await fehlerVon(k.voice['shell:readFileBase64']({ path: p }, halb.ctx))).code, 'lokal_nicht_freigegeben');
+  // freigegeben: liest
+  const ja = falscherKern({ freigabe: (x) => x === p });
+  assert.equal((await k.voice['shell:readFileBase64']({ path: p }, ja.ctx)).size, 11);
+});
+
+test('readFileBase64 Kern: Kernpfade brauchen keine lokale Freigabe', T, async () => {
+  const k = neu();
+  const kern = falscherKern({ dateien: { 'notizen/a.md': 'x' }, freigabe: () => false });
+  assert.equal((await k.voice['shell:readFileBase64']({ path: 'notizen/a.md' }, kern.ctx)).size, 1);
+});
+
+test('Anhang: nicht freigegebener lokaler Pfad -> Senden scheitert mit klarem Fehler, kein Upload, kein Senden', T, async () => {
+  const k = neu();
+  const p = lokaleDatei('fremd.png', 'PNG');
+  const kern = falscherKern({ freigabe: () => false });
+  const err = await fehlerVon(k.kernVorstufe['sessions:sendMessage'](nachricht([
+    { type: 'attachment', path: p, filename: 'fremd.png', mimeType: 'image/png' },
+  ]), kern.ctx));
+  assert.equal(err.code, 'anhang_upload');
+  assert.match(err.message, /nicht freigegeben/);
+  assert.deepEqual(kern.aufrufe.filter(([x]) => x === 'workspace:writeFile'), []);
+});
+
+test('workspace:pickImage: Pfad aus dem eigenen Dialog des Hauptprozesses ist ohne Meldung erlaubt', T, async () => {
+  const bild = lokaleDatei('Dialog.png', Buffer.from([1]));
+  const kern = falscherKern({ freigabe: () => false });
+  const k = neu({ dialog: falscherDialog([{ canceled: false, filePaths: [bild] }]) });
+  assert.equal((await k.voice['workspace:pickImage']({}, kern.ctx)).picked, true);
 });

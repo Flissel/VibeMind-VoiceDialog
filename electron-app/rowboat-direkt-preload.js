@@ -10,7 +10,8 @@
  *                        Freigabeliste (P5a) kommen bis ipcRenderer: invoke = Manifest-invoke, on = Manifest-push
  *                        plus VibeMinds eigene Pushes, send = leer. Alles andere: Fehler `kanal_nicht_freigegeben`.
  *   window.featureFlags  { spaces:false, konzeptGast:false }
- *   window.electronUtils { getPathForFile, getZoomFactor }
+ *   window.electronUtils { getPathForFile, getZoomFactor }; getPathForFile meldet den Pfad vorher per sendSync auf
+ *                        dem privaten Kanal `rowboat-direkt:pfad` (P6: nur gemeldete Pfade sind lokal lesbar)
  *   window.vibemind      nur wenn der Hauptprozess `--vibemind-haken=<base64url JSON>` mitgibt
  *                        (webPreferences.additionalArguments). Durch kommen nur produkt, space{id,name}, agentId
  *                        und begruessung als Text mit Laengengrenze; alles andere faellt weg, Kaputtes = kein Haken.
@@ -130,8 +131,26 @@ const ipc = {
 
 contextBridge.exposeInMainWorld('ipc', ipc);
 contextBridge.exposeInMainWorld('featureFlags', { spaces: false, konzeptGast: false });
+// P6: Jeder Pfad, den die Seite ueber getPathForFile (Ziehen, Dateiauswahl) bekommt, geht vorher synchron an den
+// Hauptprozess. Nur diese Pfade darf die Ansicht danach lokal lesen lassen (shell:readFileBase64, Anhang-Upload).
+// Der Kanal steht in keiner Freigabe der Seite; window.ipc erreicht ihn nie.
+const PFAD_KANAL = 'rowboat-direkt:pfad';
+
+function pfadMelden(pfad) {
+  if (typeof pfad !== 'string' || !pfad) return;
+  try {
+    ipcRenderer.sendSync(PFAD_KANAL, pfad);
+  } catch {
+    // ohne Meldung bleibt der Pfad einfach nicht freigegeben
+  }
+}
+
 contextBridge.exposeInMainWorld('electronUtils', {
-  getPathForFile: (file) => webUtils.getPathForFile(file),
+  getPathForFile: (file) => {
+    const pfad = webUtils.getPathForFile(file);
+    pfadMelden(pfad);
+    return pfad;
+  },
   getZoomFactor: () => webFrame.getZoomFactor(),
 });
 

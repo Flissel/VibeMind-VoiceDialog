@@ -8,7 +8,7 @@ const util = require('node:util');
 const vm = require('node:vm');
 
 const {
-  GRUND, KANAL_LISTE_KANAL, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
+  GRUND, KANAL_LISTE_KANAL, PFAD_KANAL, RowboatDirektClient, hakenArgument, nichtVerfuegbarFehler, standardRouter,
 } = require('./rowboat-direkt-client');
 const { RowboatDirektFehler } = require('./rowboat-direkt-verbindung');
 const { RowboatFernKonfigFehler } = require('./rowboat-direkt-konfig');
@@ -455,7 +455,7 @@ test('ansichtAnmelden: Zuhoerer nur auf dieser Ansicht, Liste nur fuer den Haupt
   const { client } = neu(t);
   const { wc, zuhoerer } = falscheAnsicht();
   const ab = client.ansichtAnmelden(wc);
-  assert.deepEqual([...zuhoerer.keys()], [KANAL_LISTE_KANAL]);
+  assert.deepEqual([...zuhoerer.keys()], [KANAL_LISTE_KANAL, PFAD_KANAL]);
   const haupt = { senderFrame: wc.mainFrame };
   zuhoerer.get(KANAL_LISTE_KANAL)(haupt);
   assert.deepEqual(haupt.returnValue, client.kanalListe());
@@ -531,4 +531,154 @@ test('passt an attachEmbedIpc: Handler je Manifest-Kanal, Aufruf und Push laufen
   assert.deepEqual(gesendet, [['runs:events', { nr: 2 }]]);
   ab();
   assert.equal(handlers.size, 0);
+});
+
+// ---------- P6: Space-Wechsel, Gesundheit, lokale Pfade nur nach Freigabe ----------
+
+test('setzeHaken: neue zusatzArgumente, auch in info solange verbunden; leerer Haken -> keine Argumente', (t) => {
+  const { client, verbindung } = neu(t, { haken: { produkt: 'VibeMind', space: { id: 'rowboat', name: 'Boot' } } });
+  client.start();
+  verbindung.melde();
+  const vorher = client.info.zusatzArgumente[0];
+  client.setzeHaken({ produkt: 'VibeMind', space: { id: 'ideas', name: 'Ideen' } });
+  assert.equal(client.zusatzArgumente.length, 1);
+  assert.notEqual(client.zusatzArgumente[0], vorher);
+  assert.deepEqual(client.info.zusatzArgumente, client.zusatzArgumente);
+  assert.ok(Object.isFrozen(client.info));
+  client.setzeHaken(null);
+  assert.deepEqual(client.zusatzArgumente, []);
+  assert.deepEqual(client.info.zusatzArgumente, []);
+  verbindung.trenne('netz');
+  client.setzeHaken({ produkt: 'VibeMind' });
+  assert.equal(client.info, null);
+  assert.equal(client.zusatzArgumente.length, 1);
+});
+
+test('gesundheit: fragt die Verbindung; ohne Verbindung oder bei Fehler ok:false, nie ein Wurf', async (t) => {
+  const ohne = neu(t, { ladeKonfig: () => null });
+  ohne.client.start();
+  assert.deepEqual(await ohne.client.gesundheit(), { ok: false, ohneVerbindung: true });
+  const { client, verbindung } = neu(t);
+  verbindung.gesundheit = async () => ({ ok: true, name: 'rowboat-server', apiVersion: 0, serverVersion: '2.0.0' });
+  client.start();
+  assert.deepEqual(await client.gesundheit(), { ok: true, name: 'rowboat-server', apiVersion: 0, serverVersion: '2.0.0' });
+  verbindung.gesundheit = async () => { throw new RowboatDirektFehler('netz', 'weg'); };
+  const kaputt = await client.gesundheit();
+  assert.equal(kaputt.ok, false);
+  assert.equal(kaputt.ohneVerbindung, undefined);
+  ohneToken(kaputt, 'Gesundheit');
+});
+
+function ansichtMitPfaden() {
+  const zuhoerer = new Map();
+  const wc = {
+    id: 7,
+    mainFrame: { name: 'haupt' },
+    ipc: {
+      on: (k, fn) => zuhoerer.set(k, fn),
+      removeListener: (k, fn) => { if (zuhoerer.get(k) === fn) zuhoerer.delete(k); },
+    },
+  };
+  const melde = (pfad, frame = wc.mainFrame) => {
+    const ev = { senderFrame: frame };
+    zuhoerer.get(PFAD_KANAL)(ev, pfad);
+    return ev.returnValue;
+  };
+  return { wc, zuhoerer, melde };
+}
+
+async function lokalFreigabe(client, absender, pfad) {
+  return client.invoke('x:frage', { pfad }, absender);
+}
+
+function routerMitFreigabe() {
+  return async (_kanal, args, ctx) => typeof ctx.lokalFreigegeben === 'function' && ctx.lokalFreigegeben(args.pfad) === true;
+}
+
+test('Pfad-Freigabe: nur was der Hauptrahmen dieser Ansicht gemeldet hat; Unterrahmen, andere Ansicht, ohne Absender: nein', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = neu(t, { router: routerMitFreigabe() });
+  client.start();
+  verbindung.melde();
+  const a = ansichtMitPfaden();
+  const b = ansichtMitPfaden();
+  b.wc.id = 8;
+  client.ansichtAnmelden(a.wc);
+  client.ansichtAnmelden(b.wc);
+  const pfad = 'C:\\Ablage\\bild.png';
+  assert.equal(a.melde(pfad), true);
+  assert.equal(await lokalFreigabe(client, a.wc, pfad), true);
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\Ablage\\anderes.png'), false);
+  assert.equal(await lokalFreigabe(client, b.wc, pfad), false, 'andere Ansicht');
+  assert.equal(await lokalFreigabe(client, undefined, pfad), false, 'ohne Absender');
+  assert.equal(a.melde('C:\\Ablage\\unter.png', { name: 'unterrahmen' }), false);
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\Ablage\\unter.png'), false);
+  for (const kaputt of ['', 42, null, 'a\u0000b', 'x'.repeat(5000)]) assert.equal(a.melde(kaputt), false);
+});
+
+test('Pfad-Freigabe: Obergrenze je Ansicht (aelteste faellt weg), Ablauf nach der Frist, Abmeldung loescht', { timeout: 5000 }, async (t) => {
+  let uhr = 1000;
+  const { client, verbindung } = neu(t, { router: routerMitFreigabe(), pfadMax: 2, pfadTtlMs: 500, jetzt: () => uhr });
+  client.start();
+  verbindung.melde();
+  const a = ansichtMitPfaden();
+  const ab = client.ansichtAnmelden(a.wc);
+  a.melde('C:\\a.png');
+  a.melde('C:\\b.png');
+  a.melde('C:\\c.png');
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\a.png'), false, 'aelteste verdraengt');
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\c.png'), true);
+  uhr += 501;
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\c.png'), false, 'abgelaufen');
+  a.melde('C:\\d.png');
+  ab();
+  assert.equal(a.zuhoerer.size, 0);
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\d.png'), false, 'nach Abmeldung');
+});
+
+test('Pfad-Freigabe: Preload meldet getPathForFile ueber den privaten Kanal, bevor er den Pfad zurueckgibt', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = neu(t, { router: routerMitFreigabe() });
+  client.start();
+  verbindung.melde();
+  const a = ansichtMitPfaden();
+  client.ansichtAnmelden(a.wc);
+  const freigaben = {};
+  const kontext = vm.createContext({
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (name, api) => { freigaben[name] = api; } },
+      ipcRenderer: {
+        sendSync: (k, ...rest) => {
+          const ev = { senderFrame: a.wc.mainFrame };
+          const fn = a.zuhoerer.get(k);
+          if (fn) fn(ev, ...rest);
+          return ev.returnValue;
+        },
+        invoke: async () => null, send() {}, on() {}, removeListener() {},
+      },
+      webUtils: { getPathForFile: (f) => `C:\\Ablage\\${f.name}` },
+      webFrame: { getZoomFactor: () => 1 },
+    }),
+    process: { argv: [] }, atob, TextDecoder,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'rowboat-direkt-preload.js'), 'utf8'), kontext);
+  assert.equal(freigaben.electronUtils.getPathForFile({ name: 'foto.jpg' }), 'C:\\Ablage\\foto.jpg');
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\Ablage\\foto.jpg'), true);
+  assert.equal(await lokalFreigabe(client, a.wc, 'C:\\Ablage\\nie.jpg'), false);
+});
+
+test('attachEmbedIpc gibt die absendende Ansicht mit: Freigabe gilt fuer Aufrufe genau dieser Ansicht', { timeout: 5000 }, async (t) => {
+  const { attachEmbedIpc } = require('./rowboat-embed-view');
+  const { client, verbindung } = neu(t, { router: Object.assign(routerMitFreigabe(), { pushKanaele: [] }) });
+  client.start();
+  verbindung.melde();
+  const a = ansichtMitPfaden();
+  const handlers = new Map();
+  a.wc.ipc.handle = (k, fn) => handlers.set(k, fn);
+  a.wc.ipc.removeHandler = (k) => handlers.delete(k);
+  a.wc.isDestroyed = () => false;
+  a.wc.send = () => {};
+  client.ansichtAnmelden(a.wc);
+  attachEmbedIpc(a.wc, client, ['shell:readFileBase64']);
+  a.melde('C:\\Ablage\\ok.png');
+  assert.equal(await handlers.get('shell:readFileBase64')({}, { pfad: 'C:\\Ablage\\ok.png' }), true);
+  assert.equal(await handlers.get('shell:readFileBase64')({}, { pfad: 'C:\\Ablage\\nein.png' }), false);
 });
