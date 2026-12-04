@@ -703,6 +703,51 @@ test('refreshCustom never touches a listed space, whatever the diff names', () =
     });
 });
 
+test('applyCustomSpacesChange: reloads, refreshes the manager and tells the window, only when something changed', () => {
+    liveManager(({ manager, electron, env }) => {
+        const { applyCustomSpacesChange } = require('./external-spaces');
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push({ channel, message });
+        const calls = [];
+        const original = manager.refreshCustom.bind(manager);
+        manager.refreshCustom = (diff) => { calls.push(diff); original(diff); };
+        const logger = { log() {} };
+        assert.deepEqual(applyCustomSpacesChange({ env, logger, manager, mainWindow: electron.window }), { added: [], removed: [], changed: [] });
+        assert.deepEqual(calls, [], 'nothing changed: nothing happens');
+        assert.deepEqual(sent, []);
+
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [zweiEntry({ fassung: 'v9' })] }));
+        const diff = applyCustomSpacesChange({ env, logger, manager, mainWindow: electron.window });
+        assert.deepEqual(diff, { added: [], removed: ['custom-eins'], changed: ['custom-zwei'] });
+        assert.deepEqual(calls, [diff]);
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0].channel, 'python-message');
+        assert.equal(sent[0].message.type, 'external_spaces_changed');
+        assert.deepEqual(sent[0].message.spaces, describeForRenderer(env));
+        assert.deepEqual(sent[0].message.spaces.filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-zwei']);
+        assert.doesNotMatch(JSON.stringify(sent[0].message), /6202|127\.0\.0\.1|v9|fassung|url/);
+
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [] }));
+        const gone = { ...electron.window, isDestroyed: () => true, webContents: { send: () => { throw new Error('zerstoert'); } } };
+        assert.doesNotThrow(() => applyCustomSpacesChange({ env, logger, manager, mainWindow: gone }));
+        assert.equal(manager.has('custom-zwei'), false);
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [customEntry()] }));
+        assert.doesNotThrow(() => applyCustomSpacesChange({ env, logger, manager: null, mainWindow: null }));
+    });
+});
+
+test('main.js watches the custom spaces file after the manager is made and closes the watch on shutdown', () => {
+    const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+    const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow)');
+    const watch = main.indexOf('customSpacesWatch = watchCustomSpaces(customSpacesFile(process.env),');
+    assert.ok(made > 0 && watch > made, 'the watch starts after the manager');
+    assert.match(main.slice(watch, watch + 400), /applyCustomSpacesChange\(\{ env: process\.env, logger: console, manager: externalSpaces, mainWindow \}\)/);
+    assert.match(main, /require\('\.\/custom-spaces-watch'\)/);
+    const shutdown = main.indexOf('closeAnliegen();', main.indexOf('closeTaskNavigation();'));
+    assert.match(main.slice(shutdown - 200, shutdown + 200), /if \(customSpacesWatch\) customSpacesWatch\.close\(\);/);
+    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env\)\)/);
+});
+
 test('late events of a closed view do not reach the new view of the same space', () => {
     liveManager(({ manager, electron, change }) => {
         manager.show('custom-eins');

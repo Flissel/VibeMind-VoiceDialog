@@ -105,7 +105,9 @@ const AgentFarmManager = require('./agentfarm-manager');
 
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
-const { ExternalSpaceManager, describeForRenderer } = require('./external-spaces');
+const { ExternalSpaceManager, describeForRenderer, applyCustomSpacesChange } = require('./external-spaces');
+const { customSpacesFile } = require('./custom-spaces');
+const { watchCustomSpaces } = require('./custom-spaces-watch');
 const { registerDesktopKlicks } = require('./desktop-klicks');
 
 // Flowzen Diary (Blue Rose Journal) Integration
@@ -191,6 +193,8 @@ let agentfarmManager = null;
 let mirofishManager = null;
 // Spaces that are simply another web UI (Sales, Marketing, Lernen, Events)
 let externalSpaces = null;
+// Watch on the custom spaces file: a promoted, replaced or removed custom space shows without a restart
+let customSpacesWatch = null;
 
 // Flowzen Diary (Blue Rose Journal) manager
 let flowzenManager = null;
@@ -3212,6 +3216,9 @@ app.whenReady().then(async () => {
     });
     await startupPolicy.runExternalStartup('External spaces', async () => {
         externalSpaces = new ExternalSpaceManager(mainWindow);
+        // The custom spaces file may change while the app runs (custom-spaces-watch.js)
+        customSpacesWatch = watchCustomSpaces(customSpacesFile(process.env),
+            () => applyCustomSpacesChange({ env: process.env, logger: console, manager: externalSpaces, mainWindow }));
     });
     await startupPolicy.runExternalStartup('Anliegen', async () => {
         // Open items for the user (bell and tour); the list is read from the Brain, checked against the pages of the external spaces
@@ -3408,6 +3415,7 @@ app.on('will-quit', () => {
     if (lauraEmbedHost) lauraEmbedHost.dispose();
     destroyRealtimeSubscriptions(realtimeChannels);
     closeTaskNavigation();
+    if (customSpacesWatch) customSpacesWatch.close();
     closeAnliegen();
 
     globalShortcut.unregisterAll();

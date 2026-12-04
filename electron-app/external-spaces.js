@@ -135,6 +135,21 @@ function reloadCustomSpaces(env = process.env, logger = console) {
   return { added, removed, changed };
 }
 
+/**
+ * What main.js does when the custom spaces file changed: read it again, let the manager take the
+ * new list and send the renderer the new list (describeForRenderer, nothing more). When nothing
+ * differs nothing happens. Returns the diff of reloadCustomSpaces.
+ */
+function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null } = {}) {
+  const diff = reloadCustomSpaces(env, logger);
+  if (!diff.added.length && !diff.removed.length && !diff.changed.length) return diff;
+  if (manager) manager.refreshCustom(diff);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env) });
+  }
+  return diff;
+}
+
 /** What the renderer needs to draw the entry; no addresses, no key names. */
 function describeForRenderer(env = process.env) {
   return resolveSpaces(env).map(({ id, label, icon, color, position, agent, url, file }) => ({
@@ -652,6 +667,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };
