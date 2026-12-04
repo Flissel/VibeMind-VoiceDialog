@@ -136,6 +136,27 @@ test('installReloadKeys: without a view in front the key is left to the scene; o
     assert.deepEqual(w.reloads, []);
 });
 
+test('installReloadKeys: a key typed inside a view reloads that view, even with another view on top', () => {
+    const w = wiring();
+    installReloadKeys({ app: w.app, getMainWindow: () => w.window, owners: w.owners, logger: quiet(), platform: 'win32' });
+    const preview = view();
+    preview.webContents.on = w.contents('preview').on;
+    w.window.getBrowserView = () => { throw new Error('mehrere Ansichten'); };
+    w.window.getBrowserViews = () => [w.front, preview]; // the camera preview lies on top
+    w.appListeners['web-contents-created']({}, w.front.webContents);
+    w.appListeners['web-contents-created']({}, preview.webContents);
+    assert.equal(w.press(w.front.webContents, key({ control: true })), true);
+    assert.deepEqual(w.reloads, ['spaces'], 'the space, through its owner');
+    assert.equal(preview.reloaded, 0, 'not the preview');
+    assert.equal(w.press(preview.webContents, key({ key: 'F5' })), true);
+    assert.equal(preview.reloaded, 1, 'typed in the preview: the preview');
+    assert.equal(w.press(w.main, key({ control: true })), true, 'typed in the scene: the view in front');
+    assert.equal(preview.reloaded, 2);
+    assert.deepEqual(w.reloads, ['spaces']);
+    w.window.getBrowserViews = () => { throw new Error('kaputt'); };
+    assert.doesNotThrow(() => w.press(w.front.webContents, key({ control: true })));
+});
+
 test('main.js installs the reload keys with the managers as owners', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
     assert.match(main, /require\('\.\/space-reload'\)/);

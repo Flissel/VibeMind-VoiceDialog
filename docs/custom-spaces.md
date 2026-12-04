@@ -33,6 +33,8 @@ the spaces by itself; no restart is needed. Code: `electron-app/custom-spaces.js
   shows is reloaded where it is; a status card or a failed load is checked again like on first
   opening; with no space view in front the keys do nothing new. A view that broke
   after it had loaded (page process gone, a later load failed) is loaded afresh when shown next.
+  Typed inside a space view, the keys reload that view. Pages inside space views do not receive
+  Ctrl+R / F5 themselves.
 - The same id with another `url` or `fassung`: its view is closed; if it is on screen, the new
   version is loaded and shown at once, otherwise when it is opened next.
 - The same id with another `label`, `icon` or `color`: tab and gate are replaced (the tab keeps

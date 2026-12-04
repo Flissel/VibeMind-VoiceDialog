@@ -33,6 +33,17 @@ function frontViewOf(win) {
   return null;
 }
 
+/** Every view attached to a window; never throws. */
+function viewsOf(win) {
+  try {
+    if (typeof win.getBrowserViews === 'function') return win.getBrowserViews() || [];
+  } catch (_) {
+    return [];
+  }
+  const front = frontViewOf(win);
+  return front ? [front] : [];
+}
+
 /**
  * Reloads the view in front. owners: [{ name, owns(view), reload() }]; the first that owns the
  * view reloads it, else the page itself is reloaded. Returns false when no view is in front.
@@ -77,12 +88,16 @@ function installReloadKeys({ app, getMainWindow, owners = () => [], logger = con
       if (!isReloadKey(input, platform)) return;
       const win = getMainWindow();
       if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
-      const front = frontViewOf(win);
-      if (!front) return; // the scene keeps the key
-      const onWindow = typeof win.getBrowserViews === 'function' ? win.getBrowserViews() : [front];
-      if (contents !== win.webContents && !onWindow.some((view) => view && view.webContents === contents)) return;
+      let target = null;
+      if (contents === win.webContents) {
+        target = frontViewOf(win); // typed in the scene: the view in front
+      } else {
+        // typed inside a view: that view, even when another (the eyeTerm preview) lies on top
+        target = viewsOf(win).find((view) => view && view.webContents === contents) || null;
+      }
+      if (!target) return; // the scene keeps the key; other windows (DevTools) are left alone
       event.preventDefault();
-      reloadFront({ frontView: front, owners: owners(), logger });
+      reloadFront({ frontView: target, owners: owners(), logger });
     });
   };
   app.on('web-contents-created', (_event, contents) => attach(contents));

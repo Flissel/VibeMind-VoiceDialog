@@ -382,6 +382,8 @@ class ExternalSpaceManager {
 
   /** Loads the start of a space; what the page does by itself in the next moments is its landing. */
   _startLoad(id) {
+    const entry = this.views.get(id);
+    if (entry) entry.broken = false; // a fresh load mends a broken page
     this._landing.set(id, { until: this._now() + LANDING_MS, places: [] });
     return this._load(id);
   }
@@ -476,11 +478,12 @@ class ExternalSpaceManager {
     view.webContents.on('did-navigate', (_event, url) => { if (!current()) return; this._remember(id); this._navigated(id, url); this._reportBar(id); });
     view.webContents.on('did-navigate-in-page', () => { if (!current()) return; this._remember(id); this._reportBar(id); });
     // A page that broke after it had loaded (its process gone, or a later main-frame load failed)
-    // is loaded afresh on the next show, like a status card. -3 (ERR_ABORTED) is a load replaced
-    // by another; during the first load the overlay check decides.
+    // is loaded afresh on the next show or reload (entry.broken; entry.result stays what the last
+    // load reported, so the bar and goTo work as before). -3 (ERR_ABORTED) is a load replaced by
+    // another; during the first load the overlay check decides.
     const broken = () => {
       const entry = this.views.get(id);
-      if (current() && entry.result && entry.result.ok) entry.result = { ok: false, reason: 'abgebrochen' };
+      if (current() && entry.result && entry.result.ok) entry.broken = true;
     };
     view.webContents.on('render-process-gone', () => broken());
     view.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
@@ -533,7 +536,7 @@ class ExternalSpaceManager {
       // The Events cookie lasts 12 hours: on opening after that, sign in again, then load.
       this._issued.delete(id);
       this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
-    } else if ((entry.result && !entry.result.ok) || this._pathOnOpen.has(id)) {
+    } else if ((entry.result && !entry.result.ok) || entry.broken || this._pathOnOpen.has(id)) {
       this._startLoad(id); // a status card: look again, the service may be up now; or a path is waiting
     }
     this.mainWindow.setBrowserView(entry.view);
@@ -626,7 +629,7 @@ class ExternalSpaceManager {
     if (!entry || !space) return false;
     const expired = Boolean(space.access && space.url && this._accessExpired(id));
     const contents = entry.view.webContents;
-    if (entry.result && entry.result.ok && !expired && contents && typeof contents.reload === 'function'
+    if (entry.result && entry.result.ok && !entry.broken && !expired && contents && typeof contents.reload === 'function'
       && !(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) {
       contents.reload();
       this._log.log(`[ExternalSpaces] ${space.custom ? id : space.label} Seite neu geladen`);
@@ -670,6 +673,7 @@ class ExternalSpaceManager {
       this._pathOnOpen.set(id, target);
     } else {
       this._wanted.set(id, { target, detour: '' });
+      entry.broken = false; // a new load of the page; if it fails, did-fail-load marks it again
       entry.view.webContents.loadURL(target);
     }
     return true;
@@ -742,13 +746,15 @@ class ExternalSpaceManager {
       if (!customNow(id) || !space) continue;
       step(id, () => {
         const old = this.spaces.get(id);
-        this.spaces.set(id, space);
         if (old.url === space.url && old.fassung === space.fassung) {
+          this.spaces.set(id, space);
           this._log.log(`[ExternalSpaces] ${id} geaendert`);
           return;
         }
+        // the view step first: only when the old view is gone does the new version count
         const shown = this._takeOff(id);
         this._forgetView(id);
+        this.spaces.set(id, space);
         if (shown) this.show(id); // the person sees the new version at once
         this._log.log(`[ExternalSpaces] ${id} neu geladen`);
       });
@@ -771,9 +777,7 @@ class ExternalSpaceManager {
   _takeOff(id) {
     if (this.visibleId !== id) return false;
     const entry = this.views.get(id);
-    const shown = this.mainWindow && typeof this.mainWindow.getBrowserView === 'function'
-      ? this.mainWindow.getBrowserView() : (entry && entry.view);
-    const onScreen = Boolean(entry && shown === entry.view);
+    const onScreen = Boolean(entry && this._onWindow(entry.view));
     if (onScreen) {
       this.hideAll();
     } else {
@@ -782,6 +786,22 @@ class ExternalSpaceManager {
       this._sendBar({ space: null, verlassen: false, zurueck: false });
     }
     return onScreen;
+  }
+
+  /**
+   * True when `view` is attached to the main window. Asks the list of views first: with several
+   * attached (the eyeTerm camera preview), getBrowserView() throws. Never throws.
+   */
+  _onWindow(view) {
+    const win = this.mainWindow;
+    if (!view || !win) return false;
+    try {
+      if (typeof win.getBrowserViews === 'function') return (win.getBrowserViews() || []).includes(view);
+      if (typeof win.getBrowserView === 'function') return win.getBrowserView() === view;
+      return true; // a window that cannot tell: as before, the view on record counts as shown
+    } catch (_) {
+      return false;
+    }
   }
 
   /** Closes the view of a space (if it has one) and forgets everything kept for it. */

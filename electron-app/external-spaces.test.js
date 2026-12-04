@@ -1006,28 +1006,103 @@ test('a view that broke after it had loaded is loaded afresh on the next show', 
     liveManager(({ manager, electron, loads, change }) => {
         manager.show('custom-eins');
         const handlers = electron.made[0].webContents.handlers;
-        manager.views.get('custom-eins').result = null;
+        const entry = () => manager.views.get('custom-eins');
+        entry().result = null;
         handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/', true);
-        assert.equal(manager.views.get('custom-eins').result, null, 'during the first load the overlay check decides');
-        manager.views.get('custom-eins').result = { ok: true };
+        assert.equal(Boolean(entry().broken), false, 'during the first load the overlay check decides');
+        entry().result = { ok: true };
         handlers['did-fail-load']({}, -3, 'ERR_ABORTED', 'http://127.0.0.1:6201/', true);
         handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/x', false);
-        assert.deepEqual(manager.views.get('custom-eins').result, { ok: true }, 'an aborted load or a frame inside the page counts not');
+        assert.equal(Boolean(entry().broken), false, 'an aborted load or a frame inside the page counts not');
         handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/', true);
-        assert.deepEqual(manager.views.get('custom-eins').result, { ok: false, reason: 'abgebrochen' });
+        assert.equal(entry().broken, true);
+        assert.deepEqual(entry().result, { ok: true }, 'the result stays what the last load reported');
         manager.hideAll();
         manager.show('custom-eins');
         assert.deepEqual(loads, ['custom-eins', 'custom-eins'], 'loaded afresh');
+        assert.equal(entry().broken, false, 'cleared by the fresh load');
         handlers['render-process-gone']({}, { reason: 'crashed' });
-        assert.deepEqual(manager.views.get('custom-eins').result, { ok: false, reason: 'abgebrochen' });
+        assert.equal(entry().broken, true);
+        assert.equal(manager.reloadVisible(), true);
+        assert.equal(electron.made[0].webContents.reloads, 0, 'a broken page is not reloaded in place');
+        assert.equal(loads.length, 3, 'but loaded afresh');
+        handlers['render-process-gone']({}, { reason: 'crashed' });
         manager.show('custom-eins');
-        assert.equal(loads.length, 3);
+        assert.equal(loads.length, 4);
 
         change(customEntry({ fassung: 'v4' }), zweiEntry());
-        assert.equal(loads.length, 4, 'the new view of the new version');
+        assert.equal(loads.length, 5, 'the new view of the new version');
         handlers['render-process-gone']({}, { reason: 'crashed' });
         handlers['did-fail-load']({}, -102, '', 'http://127.0.0.1:6201/', true);
-        assert.deepEqual(manager.views.get('custom-eins').result, { ok: true }, 'the closed view does not mark its successor');
+        assert.equal(Boolean(entry().broken), false, 'the closed view does not mark its successor');
+    });
+});
+
+test('a broken mark keeps the bar and lets goTo load its path on the visible space', () => {
+    const electron = fakeElectron();
+    const manager = salesManager(electron);
+    let loads = 0;
+    manager._load = (id) => { loads++; manager.views.get(id).result = { ok: true }; };
+    manager.show('sales');
+    const view = electron.made[0];
+    const loaded = [];
+    view.webContents.loadURL = (url) => { loaded.push(url); };
+    view.webContents.getURL = () => 'https://space.example.test/liste';
+    view.webContents.canGoBack = () => true;
+    view.webContents.handlers['did-fail-load']({}, -102, '', 'https://space.example.test/liste', true);
+    assert.equal(manager.views.get('sales').broken, true);
+    manager._reportBar('sales');
+    assert.equal(manager.barShown, true, 'the bar with Zurueck stays');
+    assert.equal(manager.goTo('sales', '/eintrag/7'), true);
+    assert.deepEqual(loaded, ['https://space.example.test/eintrag/7'], 'the path is loaded now, not deferred');
+    assert.equal(manager._pathOnOpen.has('sales'), false);
+    manager.hideAll();
+    manager.show('sales');
+    assert.equal(loads, 1, 'the path load counts as a new load: the next show keeps the page');
+});
+
+test('several views on the window (getBrowserView refuses): a new fassung and a removal both take effect', () => {
+    liveManager(({ manager, electron, change }) => {
+        const preview = { webContents: {} };
+        electron.window.getBrowserView = () => { throw new Error('mehrere Ansichten'); };
+        electron.window.getBrowserViews = () => [electron.window.view, preview].filter(Boolean);
+        manager.show('custom-eins');
+        change(customEntry({ fassung: 'v5' }), zweiEntry());
+        assert.equal(electron.made[0].closed, true, 'the old view is closed');
+        assert.equal(electron.made.length, 2);
+        assert.equal(electron.window.view, electron.made[1], 'the new version is on screen');
+        assert.equal(manager.spaces.get('custom-eins').fassung, 'v5');
+        assert.equal(manager.views.get('custom-eins').view, electron.made[1]);
+
+        change(zweiEntry());
+        assert.equal(electron.made[1].closed, true);
+        assert.equal(manager.has('custom-eins'), false, 'the removed id is gone from the manager');
+        assert.equal(manager.views.has('custom-eins'), false);
+        assert.equal(manager.visibleId, null);
+
+        manager.show('custom-zwei');
+        electron.window.getBrowserViews = () => [preview];
+        change(zweiEntry({ fassung: 'v2' }));
+        assert.equal(electron.made[2].closed, true);
+        assert.equal(electron.made.length, 3, 'not on the window: no new view now');
+        assert.equal(manager.spaces.get('custom-zwei').fassung, 'v2');
+        electron.window.getBrowserViews = () => { throw new Error('kaputt'); };
+        manager.show('custom-zwei');
+        assert.doesNotThrow(() => change(zweiEntry({ fassung: 'v3' })));
+        assert.equal(manager.spaces.get('custom-zwei').fassung, 'v3');
+        assert.equal(manager.views.has('custom-zwei'), false, 'the old view is gone in every case');
+    });
+});
+
+test('an error in the view step of a change leaves the old space in place, not half the new one', () => {
+    liveManager(({ manager, electron, change }) => {
+        manager.show('custom-eins');
+        const forget = manager._forgetView.bind(manager);
+        manager._forgetView = () => { throw new TypeError('kaputt'); };
+        change(customEntry({ fassung: 'v6' }), zweiEntry());
+        assert.equal(manager.spaces.get('custom-eins').fassung, '', 'no half state: the old space stays');
+        manager._forgetView = forget;
+        assert.equal(electron.made.length >= 1, true);
     });
 });
 
