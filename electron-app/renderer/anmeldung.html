@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+    <title>VibeMind – Anmelden</title>
+    <link rel="stylesheet" href="styles/anmeldung.css">
+</head>
+<body>
+    <header class="leiste">
+        <span class="leiste-titel">VibeMind</span>
+        <button class="leiste-zu" id="zu" type="button" aria-label="Schließen">×</button>
+    </header>
+    <main>
+        <h1 id="titel"></h1>
+        <form id="formular" novalidate>
+            <div id="felder"></div>
+            <ul id="liste" class="liste"></ul>
+            <p id="meldung" class="meldung" role="alert"></p>
+            <div id="knoepfe" class="knoepfe"></div>
+        </form>
+    </main>
+    <script src="anmeldung.js"></script>
+</body>
+</html>

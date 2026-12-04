@@ -1,0 +1,131 @@
+/* The sign-in window (anmeldung.html). Colours and font are the tokens of the app (styles/base.css). */
+:root {
+    --vm-bg-deep: #0a0812;
+    --vm-bg-elevated: rgba(30, 27, 48, 0.88);
+    --vm-text-primary: #f0e8ff;
+    --vm-text-secondary: rgba(230, 220, 245, 0.65);
+    --vm-status-error: #ff5a6e;
+    --vm-font: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    --akzent: 110, 184, 255;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    height: 100%;
+    margin: 0;
+    background: #050510;
+    color: var(--vm-text-primary);
+    font-family: var(--vm-font);
+    font-size: 14px;
+    overflow: hidden;
+}
+
+.leiste {
+    height: 32px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: rgba(16, 14, 28, 0.95);
+    border-bottom: 1px solid rgba(var(--akzent), 0.20);
+    -webkit-app-region: drag;
+    user-select: none;
+}
+
+.leiste-titel {
+    padding-left: 12px;
+    font-size: 12px;
+    color: var(--vm-text-secondary);
+}
+
+.leiste-zu {
+    width: 46px;
+    height: 32px;
+    border: none;
+    background: transparent;
+    color: rgba(200, 220, 255, 0.8);
+    font-size: 16px;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+}
+
+.leiste-zu:hover { background: rgba(255, 90, 110, 0.75); color: #fff; }
+
+main { padding: 36px 40px 0; }
+
+h1 {
+    margin: 0 0 24px;
+    font-size: 22px;
+    font-weight: 600;
+}
+
+label {
+    display: block;
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: var(--vm-text-secondary);
+}
+
+input {
+    width: 100%;
+    height: 38px;
+    margin: 0 0 16px;
+    padding: 0 12px;
+    border: 1px solid rgba(var(--akzent), 0.25);
+    border-radius: 6px;
+    background: var(--vm-bg-elevated);
+    color: var(--vm-text-primary);
+    font: inherit;
+}
+
+input:focus-visible, button:focus-visible {
+    outline: 2px solid rgba(var(--akzent), 0.9);
+    outline-offset: 1px;
+}
+
+.meldung {
+    min-height: 20px;
+    margin: 4px 0 16px;
+    color: var(--vm-status-error);
+    line-height: 1.4;
+}
+
+.meldung.ruhig { color: var(--vm-text-secondary); }
+
+.knoepfe { display: flex; flex-direction: column; gap: 10px; }
+
+.knoepfe button, .liste button {
+    width: 100%;
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid rgba(var(--akzent), 0.35);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--vm-text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.knoepfe button.haupt {
+    border-color: transparent;
+    background: rgb(var(--akzent));
+    color: #06101c;
+    font-weight: 600;
+}
+
+.knoepfe button:hover, .liste button:hover { background: rgba(var(--akzent), 0.14); }
+.knoepfe button.haupt:hover { background: rgba(var(--akzent), 0.85); }
+button:disabled { opacity: 0.5; cursor: default; }
+
+.liste {
+    list-style: none;
+    margin: 0 0 8px;
+    padding: 0;
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.liste li { margin: 0 0 10px; }
+.liste button { text-align: left; }
+
+[hidden] { display: none !important; }
