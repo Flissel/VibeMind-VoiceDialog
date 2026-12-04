@@ -64,5 +64,7 @@ test('rowboat-direkt-preload.js loads in a sandbox without local requires (Direk
   const sent = [];
   assert.doesNotThrow(() => runInSandbox('rowboat-direkt-preload.js', fakeElectron(exposed, sent)));
   assert.deepEqual(exposed.map((e) => e.name), ['ipc', 'featureFlags', 'electronUtils']);
-  assert.deepEqual(sent, [], 'kein sendSync beim Laden');
+  // Seit P5a holt der Preload beim Laden genau einmal seine Freigabeliste; sonst kein sendSync (der Pfad-Kanal aus P6
+  // meldet sich erst bei getPathForFile).
+  assert.deepEqual(sent, ['rowboat-direkt:kanaele'], 'beim Laden nur die Freigabeliste');
 });
