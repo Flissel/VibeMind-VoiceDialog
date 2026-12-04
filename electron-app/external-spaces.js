@@ -475,6 +475,17 @@ class ExternalSpaceManager {
     });
     view.webContents.on('did-navigate', (_event, url) => { if (!current()) return; this._remember(id); this._navigated(id, url); this._reportBar(id); });
     view.webContents.on('did-navigate-in-page', () => { if (!current()) return; this._remember(id); this._reportBar(id); });
+    // A page that broke after it had loaded (its process gone, or a later main-frame load failed)
+    // is loaded afresh on the next show, like a status card. -3 (ERR_ABORTED) is a load replaced
+    // by another; during the first load the overlay check decides.
+    const broken = () => {
+      const entry = this.views.get(id);
+      if (current() && entry.result && entry.result.ok) entry.result = { ok: false, reason: 'abgebrochen' };
+    };
+    view.webContents.on('render-process-gone', () => broken());
+    view.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) broken();
+    });
     this.views.set(id, { view, result: null });
     if (space.access && space.url) {
       this._ready.set(id, this._signIn(space, view).then(() => { this._startLoad(id); }));
@@ -592,6 +603,33 @@ class ExternalSpaceManager {
     if (target < 0) return false;
     if (target === Number.MAX_SAFE_INTEGER) contents.goBack();
     else contents.goToIndex(target);
+    return true;
+  }
+
+  /** True when `view` is the view of the space on screen (space-reload.js). */
+  ownsView(view) {
+    const entry = this.visibleId && this.views.get(this.visibleId);
+    return Boolean(view && entry && entry.view === view);
+  }
+
+  /**
+   * Ctrl+R / F5 on the space on screen: the same path as a fresh load (check, cookie and key
+   * headers, status card); a space whose access ran out signs in again first, as in show().
+   * Returns false when no space is on screen.
+   */
+  reloadVisible() {
+    const id = this.visibleId;
+    const entry = id && this.views.get(id);
+    const space = id && this.spaces.get(id);
+    if (!entry || !space) return false;
+    this._wanted.delete(id);
+    if (space.access && space.url && this._accessExpired(id)) {
+      this._issued.delete(id);
+      this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
+    } else {
+      this._startLoad(id);
+    }
+    this._log.log(`[ExternalSpaces] ${space.custom ? id : space.label} neu geladen`);
     return true;
   }
 

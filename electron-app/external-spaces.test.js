@@ -920,6 +920,89 @@ test('a line of the Python backend may not speak for the main process about exte
     assert.ok(main.indexOf("mainWindow.webContents.send('python-message', message);", parse) > parse + 100);
 });
 
+test('reloadVisible starts a fresh load of the space on screen; nothing when none is shown', () => {
+    const electron = fakeElectron();
+    const manager = salesManager(electron);
+    const loads = [];
+    manager._load = (id) => { loads.push(manager._targets(manager.spaces.get(id))[0].url); manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.reloadVisible(), false);
+    assert.equal(manager.ownsView(null), false);
+    manager.show('sales');
+    const view = electron.made[0];
+    assert.equal(manager.ownsView(view), true);
+    assert.equal(manager.ownsView({ webContents: {} }), false);
+    manager._landing.delete('sales');
+    manager._wanted.set('sales', { target: 'https://space.example.test/liste', detour: '/anmelden' });
+    assert.equal(manager.reloadVisible(), true);
+    assert.deepEqual(loads, ['https://space.example.test/', 'https://space.example.test/'], 'the start address, checked again');
+    assert.equal(manager._landing.has('sales'), true, 'a fresh load: its landing is watched again');
+    assert.equal(manager._wanted.has('sales'), false);
+    assert.equal(electron.made.length, 1, 'the same view');
+    manager.hideAll();
+    assert.equal(manager.reloadVisible(), false);
+    assert.equal(manager.ownsView(view), false, 'a hidden view is not in front');
+    assert.equal(loads.length, 2);
+});
+
+test('reloadVisible of a space whose access ran out signs in again first, as show does', async () => {
+    const electron = fakeElectron();
+    let issued = 0;
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env: { EVENT_UI_URL: 'https://events.example.test/' },
+        accessCookies: { 'events-dienst': async () => { issued++; return null; } }, now: () => 1000 * 1000,
+    });
+    const loads = [];
+    manager._load = (id) => { loads.push(id); manager.views.get(id).result = { ok: true }; };
+    manager.show('events');
+    await manager.ready('events');
+    assert.equal(issued, 1);
+    manager._issued.set('events', { name: 'zugang', value: 'x', expirationDate: 10 });
+    assert.equal(manager.reloadVisible(), true);
+    await manager.ready('events');
+    assert.equal(issued, 2, 'signed in again');
+    assert.equal(manager._issued.has('events'), false);
+    assert.deepEqual(loads, ['events', 'events']);
+});
+
+test('a visible custom space: reloadVisible loads that space afresh', () => {
+    liveManager(({ manager, electron, loads }) => {
+        manager.show('custom-eins');
+        assert.equal(manager.ownsView(electron.made[0]), true);
+        assert.equal(manager.reloadVisible(), true);
+        assert.deepEqual(loads, ['custom-eins', 'custom-eins']);
+        assert.equal(electron.made.length, 1);
+    });
+});
+
+test('a view that broke after it had loaded is loaded afresh on the next show', () => {
+    liveManager(({ manager, electron, loads, change }) => {
+        manager.show('custom-eins');
+        const handlers = electron.made[0].webContents.handlers;
+        manager.views.get('custom-eins').result = null;
+        handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/', true);
+        assert.equal(manager.views.get('custom-eins').result, null, 'during the first load the overlay check decides');
+        manager.views.get('custom-eins').result = { ok: true };
+        handlers['did-fail-load']({}, -3, 'ERR_ABORTED', 'http://127.0.0.1:6201/', true);
+        handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/x', false);
+        assert.deepEqual(manager.views.get('custom-eins').result, { ok: true }, 'an aborted load or a frame inside the page counts not');
+        handlers['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:6201/', true);
+        assert.deepEqual(manager.views.get('custom-eins').result, { ok: false, reason: 'abgebrochen' });
+        manager.hideAll();
+        manager.show('custom-eins');
+        assert.deepEqual(loads, ['custom-eins', 'custom-eins'], 'loaded afresh');
+        handlers['render-process-gone']({}, { reason: 'crashed' });
+        assert.deepEqual(manager.views.get('custom-eins').result, { ok: false, reason: 'abgebrochen' });
+        manager.show('custom-eins');
+        assert.equal(loads.length, 3);
+
+        change(customEntry({ fassung: 'v4' }), zweiEntry());
+        assert.equal(loads.length, 4, 'the new view of the new version');
+        handlers['render-process-gone']({}, { reason: 'crashed' });
+        handlers['did-fail-load']({}, -102, '', 'http://127.0.0.1:6201/', true);
+        assert.deepEqual(manager.views.get('custom-eins').result, { ok: true }, 'the closed view does not mark its successor');
+    });
+});
+
 test('late events of a closed view do not reach the new view of the same space', () => {
     liveManager(({ manager, electron, change }) => {
         manager.show('custom-eins');
