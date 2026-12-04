@@ -30,6 +30,10 @@
  *   gesundheit()         GET /health des Kerns, wirft nie: { ok, ... } oder { ok:false, ohneVerbindung:true }
  *   workspaceZugang()    { baseUrl, token } fuer den app://workspace-Proxy (rowboat-direkt-protokoll.js);
  *                        nur im Hauptprozess benutzen, nie an eine Ansicht geben.
+ *   Pfadschutz           (rowboat-direkt-pfadschutz.js) nach jedem Verbinden einmal workspace:getRoot
+ *                        (deps.holeWurzel ersetzt das), danach: Fehler aus invoke (Kern, voice, abgelehnt),
+ *                        error-Felder in Antworten und Pushes sowie Fehler der Faehigkeiten ohne absoluten Pfad
+ *                        des Kerns oder eines Heimordners. Erfolgsdaten (auch getRoot selbst) bleiben unveraendert.
  */
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
@@ -39,6 +43,13 @@ const { ladeFernKonfig, RowboatFernKonfigFehler } = require('./rowboat-direkt-ko
 const { createRowboatDirektVerbindung } = require('./rowboat-direkt-verbindung');
 const { rendererDistPfad, rendererDistPruefen } = require('./rowboat-direkt-protokoll');
 const { erzeugeRouter } = require('./rowboat-direkt-router');
+const { erzeugePfadSchutz } = require('./rowboat-direkt-pfadschutz');
+
+/** Vorgabe fuer deps.holeWurzel: workspace:getRoot am Kern (Antwort { root }). */
+async function standardWurzel(verbindung) {
+  const antwort = await verbindung.rpc('workspace:getRoot', null);
+  return antwort && typeof antwort.root === 'string' ? antwort.root : null;
+}
 
 const GRUND = Object.freeze({
   NICHT_GESTARTET: 'Rowboat-Direktverbindung nicht gestartet',
@@ -126,9 +137,13 @@ class RowboatDirektClient extends EventEmitter {
   #pfadMax;
   #pfadTtlMs;
   #jetzt;
+  /** Pfadschutz: Fehlertexte ohne absoluten Pfad des Kerns (rowboat-direkt-pfadschutz.js). */
+  #schutz = erzeugePfadSchutz();
+  #holeWurzel;
 
   constructor(deps = {}) {
     super();
+    this.#holeWurzel = typeof deps.holeWurzel === 'function' ? deps.holeWurzel : standardWurzel;
     this.#ladeKonfig = deps.ladeKonfig || (() => ladeFernKonfig());
     this.#erzeugeVerbindung = deps.erzeugeVerbindung || createRowboatDirektVerbindung;
     this.#router = deps.router || erzeugeRouter(deps.routerOptionen || {});
@@ -189,6 +204,8 @@ class RowboatDirektClient extends EventEmitter {
         clientName: 'vibemind',
         clientVersion: this.clientVersion,
         logger: this.logger,
+        // Fehler der Faehigkeiten (Antwort an den Kern) ohne absolute Pfade
+        entschaerfe: (text) => this.#schutz.text(text),
       });
     } catch {
       this.reason = GRUND.FERN_DATEI_UNBRAUCHBAR;
@@ -211,7 +228,8 @@ class RowboatDirektClient extends EventEmitter {
       if (this.connected) return;
       this.reason = err && err.art === 'auth' ? GRUND.AUTH : GRUND.UNERREICHBAR;
     });
-    verbindung.on('ereignis', (kanal, payload) => this.emit('push', kanal, payload));
+    // Pushes: nur error-Felder entschaerft, Daten bleiben unveraendert
+    verbindung.on('ereignis', (kanal, payload) => this.emit('push', kanal, this.#schutz.felder(payload)));
     this.reason = GRUND.VERBINDE;
     verbindung.start();
   }
@@ -260,11 +278,20 @@ class RowboatDirektClient extends EventEmitter {
   invoke(kanal, args, absender) {
     if (!this.connected || !this.#ctx) return Promise.reject(new Error('Rowboat-Kern nicht verbunden'));
     const ctx = Object.freeze({ ...this.#ctx, lokalFreigegeben: (pfad) => this.#pfadFreigegeben(absender, pfad) });
+    let laeuft;
     try {
-      return Promise.resolve(this.#router(kanal, args, ctx));
+      laeuft = Promise.resolve(this.#router(kanal, args, ctx));
     } catch (err) {
-      return Promise.reject(err);
+      laeuft = Promise.reject(err);
     }
+    // Pfadschutz: Fehler (Kern, voice, abgelehnt) und error-Felder ohne absolute Pfade; Erfolgsdaten unveraendert.
+    return laeuft.then(
+      (ergebnis) => {
+        if (kanal === 'workspace:getRoot' && ergebnis && typeof ergebnis.root === 'string') this.#schutz.setzeWurzel(ergebnis.root);
+        return this.#schutz.felder(ergebnis);
+      },
+      (err) => { throw this.#schutz.fehler(err); },
+    );
   }
 
   showApp() {
@@ -360,7 +387,18 @@ class RowboatDirektClient extends EventEmitter {
     };
   }
 
+  /** Wurzel des Kerns einmal je Verbindung holen und fuer den Pfadschutz merken; Fehler sind still. */
+  #wurzelHolen() {
+    const verbindung = this.#verbindung;
+    if (!verbindung) return;
+    Promise.resolve()
+      .then(() => this.#holeWurzel(verbindung))
+      .then((root) => this.#schutz.setzeWurzel(root))
+      .catch(() => {});
+  }
+
   _oben() {
+    this.#wurzelHolen();
     this.state = 'connected';
     this.reason = '';
     this.info = Object.freeze({

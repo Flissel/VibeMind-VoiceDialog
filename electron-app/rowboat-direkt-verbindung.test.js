@@ -364,6 +364,26 @@ test('ws: Faehigkeiten - Antwort, unbekannt, Handler-Fehler ohne Stack, fireAndF
   assert.deepEqual(leise, [{ titel: 'Hallo' }]);
 });
 
+test('ws: Faehigkeiten - Fehlertext geht durch entschaerfe() (Pfadschutz), Ergebnisse nicht', async (t) => {
+  const kern = await falscherKern();
+  t.after(() => kern.close());
+  const v = neu(kern, { entschaerfe: (text) => String(text).split('/home/beispiel').join('<Heimordner>') });
+  t.after(() => v.stop());
+  v.setzeFaehigkeit('open-url', async () => ({ pfad: '/home/beispiel/x' }));
+  v.setzeFaehigkeit('loopback-bind', () => { throw new Error("EACCES: open '/home/beispiel/geheim.txt'"); });
+  const verbunden = new Promise((r) => v.once('verbunden', r));
+  v.start();
+  await verbunden;
+  const conn = kern.letzte();
+  const antworten = () => kern.st.nachrichten.filter((m) => m.type === 'capability-response');
+  conn.send({ type: 'capability-request', id: 'cap-a', capability: 'open-url', payload: {} });
+  conn.send({ type: 'capability-request', id: 'cap-b', capability: 'loopback-bind', payload: {} });
+  await bis(() => antworten().length === 2);
+  const nachId = Object.fromEntries(antworten().map((a) => [a.id, a]));
+  assert.deepEqual(nachId['cap-a'].result, { pfad: '/home/beispiel/x' });
+  assert.equal(nachId['cap-b'].error, "EACCES: open '<Heimordner>/geheim.txt'");
+});
+
 test('ws: 4401 -> getrennt(auth) und fehler(auth), keine Wiederverbindung', async (t) => {
   const kern = await falscherKern();
   t.after(() => kern.close());

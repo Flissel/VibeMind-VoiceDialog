@@ -49,6 +49,8 @@ function neu(t, extra = {}) {
     rendererDist: tempDist(t),
     erzeugeVerbindung: (opts) => { erzeugt.push(opts); return verbindung; },
     logger: stillerLogger,
+    // Die Wurzel fuer den Pfadschutz holen nur die Tests dazu (sonst stuende ein getRoot in jeder rpc-Liste).
+    holeWurzel: async () => null,
     ...extra,
   });
   return { client, verbindung, erzeugt };
@@ -359,6 +361,110 @@ test('info.zusatzArgumente traegt das Haken-Argument fuer webPreferences.additio
   ohne.client.start();
   ohne.verbindung.melde();
   assert.deepEqual(ohne.client.info.zusatzArgumente, []);
+});
+
+// ---------- Pfadschutz: absoluter Pfad des Kerns nie in Fehlern an die Oberflaeche ----------
+
+// Erfundenes Workdir des Kerns (kein echter Rechner).
+const KERN_WURZEL = '/home/beispiel/rowboat';
+const warteKurz = () => new Promise((r) => { setImmediate(r); });
+
+function mitWurzel(t, extra = {}) {
+  const teile = neu(t, { holeWurzel: undefined, ...extra });
+  const { verbindung } = teile;
+  verbindung.rpc = async (kanal, args) => {
+    verbindung.aufrufe.push(['rpc', kanal, args]);
+    if (kanal === 'workspace:getRoot') return { root: KERN_WURZEL };
+    if (kanal === 'workspace:readFile' && args && args.path === 'knowledge/fehlt.md') {
+      throw new RowboatDirektFehler('server', `ENOENT: no such file or directory, open '${KERN_WURZEL}/knowledge/fehlt.md'`, { status: 500, code: 'internal' });
+    }
+    if (kanal === 'workspace:readFile') return { data: `Notiz verweist auf ${KERN_WURZEL}/a.md`, encoding: 'utf8' };
+    if (kanal === 'workspace:remove') return { success: false, error: `EPERM: operation not permitted, unlink '${KERN_WURZEL}/x.md'` };
+    return { kanal };
+  };
+  return teile;
+}
+
+test('Pfadschutz: nach dem Verbinden einmal workspace:getRoot, RPC-Fehler ohne Wurzel, code/art/status bleiben', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = mitWurzel(t);
+  client.start();
+  verbindung.melde();
+  await warteKurz();
+  assert.deepEqual(verbindung.aufrufe.filter((a) => a[0] === 'rpc'), [['rpc', 'workspace:getRoot', null]]);
+  const err = await client.invoke('workspace:readFile', { path: 'knowledge/fehlt.md' }).then(() => null, (e) => e);
+  assert.ok(err instanceof RowboatDirektFehler);
+  assert.equal(err.message, "ENOENT: no such file or directory, open '<Arbeitsordner>/knowledge/fehlt.md'");
+  assert.deepEqual([err.code, err.art, err.status], ['internal', 'server', 500]);
+  assert.ok(!util.inspect(err).includes(KERN_WURZEL), 'auch nicht im Stapel');
+  // Wiederverbinden: Wurzel wird erneut geholt (nicht je Aufruf)
+  verbindung.trenne('netz');
+  verbindung.melde();
+  await warteKurz();
+  assert.equal(verbindung.aufrufe.filter((a) => a[1] === 'workspace:getRoot').length, 2);
+});
+
+test('Pfadschutz: error-Feld einer Antwort entschaerft; Erfolgsantworten (getRoot, Dateiinhalt) unveraendert', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = mitWurzel(t);
+  client.start();
+  verbindung.melde();
+  await warteKurz();
+  assert.deepEqual(await client.invoke('workspace:remove', { path: 'x.md' }), {
+    success: false, error: "EPERM: operation not permitted, unlink '<Arbeitsordner>/x.md'",
+  });
+  assert.deepEqual(await client.invoke('workspace:getRoot', null), { root: KERN_WURZEL }, 'getRoot liefert die echte Wurzel');
+  assert.deepEqual(await client.invoke('workspace:readFile', { path: 'knowledge/a.md' }), { data: `Notiz verweist auf ${KERN_WURZEL}/a.md`, encoding: 'utf8' });
+});
+
+test('Pfadschutz: auch ohne bekannte Wurzel (getRoot gescheitert) greifen die allgemeinen Muster', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = neu(t, { holeWurzel: async () => { throw new Error('nicht da'); } });
+  verbindung.rpc = async () => { throw new RowboatDirektFehler('server', "ENOENT: open '/home/beispiel/.rowboat/knowledge/x.md'", { code: 'internal' }); };
+  client.start();
+  verbindung.melde();
+  await warteKurz();
+  const err = await client.invoke('workspace:stat', { path: 'knowledge/x.md' }).then(() => null, (e) => e);
+  assert.equal(err.message, "ENOENT: open '<Arbeitsordner>/knowledge/x.md'");
+});
+
+test('Pfadschutz: Fehler der voice-Kanaele und des eigenen Routers (auch synchron geworfen) werden entschaerft', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = mitWurzel(t, {
+    router: (kanal) => {
+      if (kanal === 'sync') throw new Error('Temp-Datei C:\\Users\\beispiel\\AppData\\Local\\Temp\\x nicht schreibbar');
+      return Promise.reject(new Error(`Download nach ${KERN_WURZEL}/y gescheitert`));
+    },
+  });
+  client.start();
+  verbindung.melde();
+  await warteKurz();
+  const a = await client.invoke('sync', null).then(() => null, (e) => e);
+  assert.equal(a.message, 'Temp-Datei <Heimordner>\\AppData\\Local\\Temp\\x nicht schreibbar');
+  const b = await client.invoke('async', null).then(() => null, (e) => e);
+  assert.equal(b.message, 'Download nach <Arbeitsordner>/y gescheitert');
+});
+
+test('Pfadschutz: Pushes – nur error-Felder entschaerft, Daten (Pfade, Text) unveraendert', { timeout: 5000 }, async (t) => {
+  const { client, verbindung } = mitWurzel(t);
+  const pushes = [];
+  client.on('push', (k, p) => pushes.push([k, p]));
+  client.start();
+  verbindung.melde();
+  await warteKurz();
+  const daten = { type: 'changed', path: 'knowledge/a.md' };
+  verbindung.emit('ereignis', 'workspace:didChange', daten);
+  verbindung.emit('ereignis', 'runs:events', { type: 'error', runId: 'r1', error: `EACCES: ${KERN_WURZEL}/config/x.json` });
+  verbindung.emit('ereignis', 'turns:events', { type: 'delta', text: `Pfad ${KERN_WURZEL}/b.md` });
+  assert.equal(pushes[0][1], daten, 'Datenpush unveraendert (dasselbe Objekt)');
+  assert.deepEqual(pushes[1], ['runs:events', { type: 'error', runId: 'r1', error: 'EACCES: <Arbeitsordner>/config/x.json' }]);
+  assert.deepEqual(pushes[2], ['turns:events', { type: 'delta', text: `Pfad ${KERN_WURZEL}/b.md` }]);
+});
+
+test('Pfadschutz: die Verbindung bekommt entschaerfe() fuer Fehler der Faehigkeiten', { timeout: 5000 }, async (t) => {
+  const { client, verbindung, erzeugt } = mitWurzel(t);
+  client.start();
+  assert.equal(typeof erzeugt[0].entschaerfe, 'function');
+  verbindung.melde();
+  await warteKurz();
+  assert.equal(erzeugt[0].entschaerfe(`open-url: ${KERN_WURZEL}/x`), 'open-url: <Arbeitsordner>/x');
+  assert.equal(erzeugt[0].entschaerfe('C:\\Users\\beispiel\\x'), '<Heimordner>\\x');
 });
 
 // ---------- Faehigkeiten (P5a) ----------
