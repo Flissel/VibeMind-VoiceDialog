@@ -1,9 +1,10 @@
 /**
  * Custom spaces: up to three extra spaces named in a file that another service writes.
  *
- * The file is read once per process (resolveSpaces in external-spaces.js keeps the list), and its content is not
- * trusted: every entry is checked and the space object is built field by field from exactly five
- * values (id, label, icon, color, url). Nothing else of the entry is looked at, so a page of a
+ * The file is read at start and again whenever it changes (custom-spaces-watch.js, reloadCustomSpaces in
+ * external-spaces.js), and its content is not trusted: every entry is checked and the space object is
+ * built field by field from exactly six values (id, label, icon, color, url and the optional fassung, a
+ * version text that stays in the main process). Nothing else of the entry is looked at, so a page of a
  * custom space can never get a preload, a key, a local page or a place of its own choosing.
  * A custom space is shown like an external one, with the same limits: its own partition, no
  * preload, no node, and its view stays on its own origin (ExternalSpaceManager).
@@ -11,8 +12,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** A file larger than this is rejected as a whole. */
-const MAX_BYTES = 65536;
+/** A file larger than this (256 KB; the writer stays below 200 KB) is rejected as a whole. */
+const MAX_BYTES = 262144;
 const MAX_SPACES = 3;
 const PORTS = Object.freeze([6201, 6202, 6203]);
 
@@ -29,6 +30,7 @@ const CUSTOM_PLACES = Object.freeze({
 const HINT = 'Dieser Space läuft gerade nicht.';
 const ID = /^custom-[a-z0-9]+(-[a-z0-9]+)*$/;
 const COLOR = /^#[0-9a-f]{6}$/;
+const FASSUNG = /^[A-Za-z0-9._-]{1,32}$/;
 // control characters, bidi controls (U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) and invisible fillers
 // (U+200B, U+200C, U+00AD, U+2060, U+FEFF, U+2800, U+3164, U+115F, U+1160); the joiner U+200D stays allowed
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b\u200c\u00ad\u2060\ufeff\u2800\u3164\u115f\u1160]/;
@@ -97,17 +99,36 @@ function checkUrl(value, env) {
  * missing, too large or broken gives []; an entry that breaks a rule is dropped alone and one
  * line names the rule and its index (never the label or the address).
  */
-function readCustomSpaces(filePath, existingIds = [], { env = process.env, logger = console, readFile = readLimited } = {}) {
-  if (!filePath) return [];
+function readCustomSpaces(filePath, existingIds = [], options = {}) {
+  const result = readCustomSpacesState(filePath, existingIds, options);
+  if (result.status === 'too-large') (options.logger || console).log('[CustomSpaces] Datei zu gross, ignoriert');
+  return result.spaces;
+}
+
+/**
+ * Like readCustomSpaces, but says why there are no spaces: { status, spaces } with status
+ * 'ok' (a readable file with an `app` array, possibly empty), 'missing' (no path, or no file),
+ * 'too-large', or 'unreadable' (cannot be read, not JSON, no `app` array). Only 'ok' carries spaces.
+ * Never throws and logs nothing but the dropped entries.
+ */
+function readCustomSpacesState(filePath, existingIds = [], { env = process.env, logger = console, readFile = readLimited } = {}) {
+  if (!filePath) return { status: 'missing', spaces: [] };
+  let raw;
+  try {
+    raw = readFile(filePath);
+  } catch (error) {
+    return { status: error && error.code === 'ENOENT' ? 'missing' : 'unreadable', spaces: [] };
+  }
+  if (Buffer.byteLength(raw) > MAX_BYTES) return { status: 'too-large', spaces: [] };
   let data;
   try {
-    const raw = readFile(filePath);
-    if (Buffer.byteLength(raw) > MAX_BYTES) return [];
     data = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
   } catch (_) {
-    return [];
+    return { status: 'unreadable', spaces: [] };
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data) || !own(data, 'app') || !Array.isArray(data.app)) return [];
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !own(data, 'app') || !Array.isArray(data.app)) {
+    return { status: 'unreadable', spaces: [] };
+  }
 
   const taken = new Set(existingIds);
   const ports = new Set();
@@ -129,6 +150,9 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
     if (typeof color !== 'string' || !COLOR.test(color)) return drop(index, 'color');
     const address = checkUrl(own(item, 'url') ? item.url : undefined, env);
     if (!address) return drop(index, 'url');
+    // optional; a new version of a space keeps its address and changes only this text
+    const fassung = own(item, 'fassung') ? item.fassung : '';
+    if (own(item, 'fassung') && (typeof fassung !== 'string' || !FASSUNG.test(fassung))) return drop(index, 'fassung');
     if (taken.has(id)) return drop(index, 'id-vergeben');
     if (ports.has(address.port)) return drop(index, 'port-vergeben');
     // cannot trigger today (three ports, one place each); kept as a guard should the places grow
@@ -137,12 +161,12 @@ function readCustomSpaces(filePath, existingIds = [], { env = process.env, logge
     ports.add(address.port);
     spaces.push({
       id, label, icon, color: parseInt(color.slice(1), 16), position: [...CUSTOM_PLACES[address.port]],
-      url: address.href, file: '', paths: [], custom: true, hint: HINT,
+      url: address.href, fassung, file: '', paths: [], custom: true, hint: HINT,
       agent: { name: label, slug: id, role: 'Custom Space' },
     });
   });
   if (dropped > MAX_LOGGED) logger.log(`[CustomSpaces] ${dropped - MAX_LOGGED} weitere Eintraege verworfen`);
-  return spaces;
+  return { status: 'ok', spaces };
 }
 
-module.exports = { readCustomSpaces, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES };
+module.exports = { readCustomSpaces, readCustomSpacesState, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES };

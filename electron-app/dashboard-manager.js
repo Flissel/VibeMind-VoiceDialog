@@ -114,9 +114,18 @@ class DashboardManager {
     // DevTools of the embed only when asked for (DASHBOARD_DEVTOOLS=1); before, they opened every time
     if (dashboardDevTools(this._env)) this.dashboardView.webContents.openDevTools({ mode: 'detach' });
 
+    // A page that broke after it had loaded is checked and loaded afresh on the next show()
+    // (_recheckOverlay); -3 (ERR_ABORTED) is a load replaced by another, and during the first
+    // load the overlay check decides.
+    const view = this.dashboardView;
+    const broken = () => {
+      if (this.dashboardView === view && this.overlayResult && this.overlayResult.ok) this.overlayResult = { ok: false };
+    };
+    this.dashboardView.webContents.on('render-process-gone', () => broken());
     // Log load failures explicitly
-    this.dashboardView.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    this.dashboardView.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       _dmLog('did-fail-load', code, desc, url);
+      if (isMainFrame && code !== -3) broken();
     });
     this.dashboardView.webContents.on('console-message', (_e, level, message, line, source) => {
       _dmLog(`[renderer:${level}] ${source}:${line} ${message}`);

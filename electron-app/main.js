@@ -105,7 +105,10 @@ const AgentFarmManager = require('./agentfarm-manager');
 
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
-const { ExternalSpaceManager, describeForRenderer } = require('./external-spaces');
+const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward } = require('./external-spaces');
+const { customSpacesFile } = require('./custom-spaces');
+const { watchCustomSpaces } = require('./custom-spaces-watch');
+const { installReloadKeys } = require('./space-reload');
 const { registerDesktopKlicks } = require('./desktop-klicks');
 
 // Flowzen Diary (Blue Rose Journal) Integration
@@ -191,6 +194,8 @@ let agentfarmManager = null;
 let mirofishManager = null;
 // Spaces that are simply another web UI (Sales, Marketing, Lernen, Events)
 let externalSpaces = null;
+// Watch on the custom spaces file: a promoted, replaced or removed custom space shows without a restart
+let customSpacesWatch = null;
 
 // Flowzen Diary (Blue Rose Journal) manager
 let flowzenManager = null;
@@ -463,6 +468,11 @@ function startPythonBackend() {
         for (const line of lines) {
             try {
                 const message = JSON.parse(line);
+                // Types only the main process sends (external spaces) are never taken from Python
+                if (!pythonMayForward(message)) {
+                    console.warn('[Main] Python-Nachricht verworfen:', message.type);
+                    continue;
+                }
                 sentry.addBreadcrumb({ category: 'ipc.python', message: `<- ${message.type}`, level: 'info' });
 
                 // Log IPC as structured JSON so CDP Debug Agent can color it
@@ -3044,6 +3054,23 @@ function registerShortcuts() {
 
 // ============================================================================
 
+// Ctrl+R / F5 reload the space view in front of the scene (space-reload.js). A manager that can
+// check its target again reloads its own view; any other view is reloaded plainly.
+installReloadKeys({
+    app,
+    getMainWindow: () => mainWindow,
+    logger: console,
+    owners: () => [
+        externalSpaces && { name: 'Externe Spaces', owns: (v) => externalSpaces.ownsView(v), reload: () => externalSpaces.reloadVisible() },
+        dashboardManager && { name: 'Coding', owns: (v) => v === dashboardManager.dashboardView, reload: () => dashboardManager.reload() },
+        clawportManager && { name: 'ClawPort', owns: (v) => v === clawportManager.clawportView, reload: () => clawportManager.reload() },
+        agentfarmManager && { name: 'Agent Farm', owns: (v) => v === agentfarmManager.agentfarmView, reload: () => agentfarmManager.reload() },
+        flowzenManager && { name: 'Flowzen', owns: (v) => v === flowzenManager.flowzenView, reload: () => flowzenManager.reload() },
+        mirofishManager && { name: 'MiroFish', owns: (v) => v === mirofishManager.mirofishView, reload: () => mirofishManager.reload() },
+        rowboatManager && { name: 'Rowboat', owns: (v) => v === rowboatManager.rowboatView, reload: () => rowboatManager.reload() },
+    ].filter(Boolean),
+});
+
 app.whenReady().then(async () => {
     startupPolicy.logStartupProfile();
     // Initialize Sentry error tracking (requires app to be ready)
@@ -3212,6 +3239,12 @@ app.whenReady().then(async () => {
     });
     await startupPolicy.runExternalStartup('External spaces', async () => {
         externalSpaces = new ExternalSpaceManager(mainWindow);
+        // The custom spaces file may change while the app runs (custom-spaces-watch.js)
+        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow });
+        const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);
+        customSpacesWatch = { close() { customWatch.close(); followCustom.close(); } };
+        // one look now: a change between the first read and the start of the watch is not missed
+        followCustom.onChange();
     });
     await startupPolicy.runExternalStartup('Anliegen', async () => {
         // Open items for the user (bell and tour); the list is read from the Brain, checked against the pages of the external spaces
@@ -3408,6 +3441,7 @@ app.on('will-quit', () => {
     if (lauraEmbedHost) lauraEmbedHost.dispose();
     destroyRealtimeSubscriptions(realtimeChannels);
     closeTaskNavigation();
+    if (customSpacesWatch) customSpacesWatch.close();
     closeAnliegen();
 
     globalShortcut.unregisterAll();

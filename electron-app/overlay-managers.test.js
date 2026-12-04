@@ -594,3 +594,39 @@ test('Dashboard: CODING_UI_URL is tried first; without it the targets stay as be
     assert.deepEqual(h.views[0].loads[0], ['url', new URL(coding.url).href], 'the page of the Coding service');
   } finally { await stop(coding.server); }
 });
+
+test('Dashboard: eine Ansicht, die nach dem Laden abbricht, wird beim naechsten Zeigen neu geprueft', async () => {
+  const h = harness();
+  const d = new DashboardManager(h.mainWindow, { BrowserView: h.FakeBrowserView, env: {}, dashboardPath: 'C:\da\index.html', overlayDeps: { existsSync: () => true, logger: quiet } });
+  d.show();
+  await d.overlayReady;
+  assert.deepEqual(d.overlayResult && d.overlayResult.ok, true);
+  const view = h.views[0];
+  const fail = view.handlers.get('did-fail-load');
+  fail({}, -3, 'ERR_ABORTED', 'file:///C:/da/index.html', true);
+  fail({}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:1/x', false);
+  assert.equal(d.overlayResult.ok, true, 'abgebrochenes Laden und Unterrahmen zaehlen nicht');
+  fail({}, -102, 'ERR_CONNECTION_REFUSED', 'file:///C:/da/index.html', true);
+  assert.deepEqual(d.overlayResult, { ok: false });
+  d.hide();
+  d.show();
+  await d.overlayReady;
+  assert.equal(view.loads.length, 2, 'beim Zeigen neu geladen');
+  view.handlers.get('render-process-gone')({}, { reason: 'crashed' });
+  assert.deepEqual(d.overlayResult, { ok: false });
+  d.show();
+  await d.overlayReady;
+  assert.equal(view.loads.length, 3);
+  d.reload();
+  await d.overlayReady;
+  assert.equal(view.loads.length, 4, 'reload() prueft das Ziel erneut');
+});
+
+test('Dashboard: waehrend des ersten Ladens entscheidet die Pruefung, nicht did-fail-load', () => {
+  const h = harness();
+  const d = new DashboardManager(h.mainWindow, { BrowserView: h.FakeBrowserView, env: {}, dashboardPath: 'C:\da\index.html', overlayDeps: { existsSync: () => true, logger: quiet } });
+  d.createView();
+  assert.equal(d.overlayResult, null);
+  h.views[0].handlers.get('did-fail-load')({}, -102, '', 'file:///C:/da/index.html', true);
+  assert.equal(d.overlayResult, null);
+});
