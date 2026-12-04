@@ -140,6 +140,8 @@
 
 /* The account button (konto.js): only there while the sign-in is switched on. */
 .konto-btn[hidden] { display: none; }
+/* the figure is dark in the system's own colours; here it is a light outline like the other buttons */
+.konto-btn { filter: brightness(0) invert(0.82); }
 
 /* The bell of open matters and the tour through them (glocke.js, tour.js). */
 .glocke {

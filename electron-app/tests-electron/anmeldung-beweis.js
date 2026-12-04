@@ -1,0 +1,457 @@
+/**
+ * Beweis fuer die Anmeldung beim Start (anmeldung-start.js) in der echten App.
+ *
+ * Startet das echte main.js im abgeschirmten Start (VIBEMIND_E2E_ISOLATED_STARTUP: kein Python, kein
+ * Docker, keine Dienste) mit eigenem Profil und eigenem Temp-Ordner, gegen den Zugangsdienst mit
+ * nachgestellten Daten (vibemind-os: spaces/zugang/tests/vorschau.py, nur 127.0.0.1). Eine laufende
+ * VibeMind-App wird nicht beruehrt: anderes Profil, kein Debug-Port, keine .env.
+ *
+ * Prueft und druckt je Punkt eine Zeile (ok / FEHLER):
+ *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
+ *   2 falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer
+ *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter
+ *   4 beenden und neu starten: kein Anmeldefenster
+ *   5 gespeicherter Rechnerstart eine Stunde verstellt: Anmeldefenster mit der Neustart-Meldung
+ *   6 ein Bereich wird entzogen: der Reiter verschwindet, die App laeuft weiter
+ *   7 gesperrt: die App startet neu ins Anmeldefenster; entsperrt geht es mit "Erneut versuchen" weiter
+ *   8 Zugangsdienst weg: die App startet mit den letzten Bereichen
+ *   9 das Passwort steht in keiner Ausgabe und in keiner Datei des Profils, die Anmeldung nicht im Klartext
+ *
+ * Braucht:
+ *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
+ *   ZUGANG_VORSCHAU_PYTHON   Python mit den Paketen aus spaces/zugang/requirements.txt
+ *   ELECTRON_BIN             (wenn hier kein node_modules liegt) das Electron-Programm
+ *   BEWEIS_PAKETE            (wenn hier kein node_modules liegt) ein node_modules mit den Paketen der App
+ *   BEWEIS_BILDER            (optional) Ordner fuer die Bildschirmfotos
+ *
+ * Exit 0 bei Erfolg, 1 bei einem FEHLER, 2 Zeitlimit, 3 falsche Laufumgebung.
+ * Start: `npm run test:anmeldung-beweis` oder `node tests-electron/anmeldung-beweis.js`.
+ */
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+
+const APP = path.join(__dirname, '..');
+const LAUFPRUEFUNG = require(path.join(APP, 'rowboat-direkt-laufpruefung'));
+
+if (process.versions.electron) imElectron();
+else lauf().then((code) => process.exit(code), (err) => {
+  console.error('ABBRUCH:', err && err.message);
+  process.exit(err && err.zeitlimit ? 2 : 1);
+});
+
+// ── Im Electron: das echte main.js, dazu eine Steuerung nur fuer diesen Beweis ──────────────────
+
+function imElectron() {
+  const pruefung = LAUFPRUEFUNG.pruefeElectronImKind({ appOrdner: APP, versions: process.versions });
+  const { BEWEIS_USERDATA: userData, BEWEIS_PORT: port, BEWEIS_SCHLUESSEL: schluessel, BEWEIS_LOG: log } = process.env;
+  if (!pruefung.ok || !userData || !port || !schluessel || !log) {
+    LAUFPRUEFUNG.schreibeAbbruch(pruefung.ok ? 'nur ueber den Lauf starten (node tests-electron/anmeldung-beweis.js)' : pruefung.meldung);
+    process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
+  }
+  const { app, BrowserWindow, safeStorage } = require('electron');
+  app.setPath('userData', userData); // vor allem anderen: das echte Profil bleibt unberuehrt
+  app.setAppPath(APP);               // main.js laedt seine Seiten relativ zum App-Ordner
+  process.chdir(APP);
+
+  // Alles, was der Hauptprozess schreibt, auch in die Datei: ein neu gestarteter Prozess hat keine Pipe zum Lauf.
+  for (const strom of [process.stdout, process.stderr]) {
+    const alt = strom.write.bind(strom);
+    strom.write = (stueck, ...rest) => {
+      try { fs.appendFileSync(log, stueck); } catch { /* der Lauf merkt eine fehlende Datei */ }
+      return alt(stueck, ...rest);
+    };
+  }
+  if (process.env.BEWEIS_PAKETE) {
+    // Electrons Hauptprozess wertet NODE_PATH beim Start nicht aus; hier wird es nachgetragen.
+    process.env.NODE_PATH = process.env.BEWEIS_PAKETE;
+    require('node:module').Module._initPaths();
+  }
+
+  const gesehen = [];
+  const art = (url) => {
+    if (/\/renderer\/anmeldung\.html$/.test(url)) return 'anmeldung';
+    return /\/renderer\/index\.html$/.test(url) ? 'haupt' : 'sonst';
+  };
+  const artVon = (win) => art(win.webContents.getURL());
+  app.on('browser-window-created', (_e, win) => {
+    win.webContents.on('devtools-opened', () => win.webContents.closeDevTools());
+    // every page a window of this start has shown, noted before any of its scripts ran
+    win.webContents.on('did-navigate', (_event, url) => gesehen.push(art(url)));
+  });
+  const fenster = (art) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && artVon(w) === art);
+
+  const wege = {
+    '/stand': async () => ({
+      pid: process.pid,
+      gesehen,
+      fenster: BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => ({ art: artVon(w), sichtbar: w.isVisible() })),
+    }),
+    '/js': async ({ art, code }) => {
+      const win = fenster(art);
+      if (!win) return { fehlt: true };
+      return { wert: await win.webContents.executeJavaScript(code, true) };
+    },
+    '/bild': async ({ art, datei }) => {
+      const win = fenster(art);
+      if (!win) return { fehlt: true };
+      const bild = await win.webContents.capturePage();
+      fs.writeFileSync(datei, bild.toPNG());
+      return { breite: bild.getSize().width };
+    },
+    // Hilfsschalter nur im Beweis: den gespeicherten Rechnerstart verstellen (die Datei ist verschluesselt)
+    '/rechnerstart': async ({ sekunden }) => {
+      const datei = path.join(userData, 'zugang', 'anmeldung.bin');
+      const anmeldung = JSON.parse(safeStorage.decryptString(fs.readFileSync(datei)));
+      anmeldung.rechnerstart += sekunden;
+      fs.writeFileSync(datei, safeStorage.encryptString(JSON.stringify(anmeldung)));
+      return { ok: true };
+    },
+    '/ende': async () => {
+      setImmediate(() => app.quit());
+      return { ok: true };
+    },
+  };
+  const server = http.createServer((req, res) => {
+    const weg = wege[req.url];
+    if (!weg || req.headers['x-beweis'] !== schluessel) {
+      res.writeHead(404).end();
+      return;
+    }
+    let text = '';
+    req.on('data', (stueck) => { text += stueck; });
+    req.on('end', () => {
+      Promise.resolve().then(() => weg(text ? JSON.parse(text) : {})).then(
+        (antwort) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(antwort)),
+        (err) => res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ fehler: String(err && err.message) })),
+      );
+    });
+  });
+  // nach einem Neustart der App haelt der alte Prozess den Port noch kurz
+  let versuche = 0;
+  server.on('error', () => { if (++versuche < 100) setTimeout(() => server.listen(Number(port), '127.0.0.1'), 200); });
+  server.listen(Number(port), '127.0.0.1');
+  app.on('will-quit', () => server.close());
+
+  require(path.join(APP, 'main.js'));
+}
+
+// ── Der Lauf (Node) ─────────────────────────────────────────────────────────────────────────────
+
+async function lauf() {
+  const { spawn } = require('node:child_process');
+  const crypto = require('node:crypto');
+  const net = require('node:net');
+
+  const wahl = LAUFPRUEFUNG.waehleElectron({ appOrdner: APP, env: process.env });
+  const zugangOrdner = process.env.ZUGANG_VORSCHAU_ORDNER || '';
+  const python = process.env.ZUGANG_VORSCHAU_PYTHON || '';
+  if (!wahl.ok || !zugangOrdner || !python || !fs.existsSync(path.join(zugangOrdner, 'spaces', 'zugang', 'tests', 'vorschau.py'))) {
+    LAUFPRUEFUNG.schreibeAbbruch(!wahl.ok ? wahl.meldung
+      : 'ZUGANG_VORSCHAU_ORDNER (Checkout von vibemind-os mit spaces/zugang/tests/vorschau.py) und ZUGANG_VORSCHAU_PYTHON setzen');
+    return LAUFPRUEFUNG.ABBRUCH_CODE;
+  }
+
+  // Erfundene Werte der Vorschau (tests/hilfen.py); das Passwort darf nirgends auftauchen (Punkt 9).
+  const BEN = 'ben@example.invalid';
+  const DAN = 'dan@example.invalid';
+  const PASSWORT = 'ein-langes-passwort';
+  const FALSCH = 'falsch-falsch-falsch-7731';
+  const ERNEUERN = 'erneuern-'; // so beginnt der Erneuerungswert der Vorschau
+  const ZEITLIMIT_MS = 8 * 60_000;
+
+  const ordner = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-anmeldung-beweis-'));
+  const userData = path.join(ordner, 'profil');
+  const temp = path.join(ordner, 'temp');
+  const log = path.join(ordner, 'hauptprozess.log');
+  const bilder = process.env.BEWEIS_BILDER || path.join(os.tmpdir(), 'vm-anmeldung-beweis-bilder');
+  for (const d of [userData, temp, bilder]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(log, '');
+  const leereEnv = path.join(ordner, 'leer.env');
+  fs.writeFileSync(leereEnv, '');
+
+  const freierPort = () => new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+  const zugangPort = await freierPort();
+  const steuerPort = await freierPort();
+  const schluessel = crypto.randomBytes(24).toString('hex');
+  const schlaf = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const beginn = Date.now();
+  let fehler = 0;
+  let abbruch = null;
+  const pids = new Set();
+
+  function punkt(nr, text, ok, mehr = '') {
+    if (!ok) fehler += 1;
+    console.log(`${ok ? 'ok    ' : 'FEHLER'} ${nr} ${text}${mehr ? ' – ' + mehr : ''}`);
+  }
+
+  async function steuerung(weg, daten) {
+    try {
+      const antwort = await fetch(`http://127.0.0.1:${steuerPort}${weg}`, {
+        method: 'POST', headers: { 'x-beweis': schluessel, 'content-type': 'application/json' },
+        body: JSON.stringify(daten || {}), signal: AbortSignal.timeout(20_000),
+      });
+      return antwort.ok ? await antwort.json() : null;
+    } catch {
+      return null;
+    }
+  }
+  async function stand() {
+    const s = await steuerung('/stand');
+    if (s) pids.add(s.pid);
+    return s;
+  }
+  const arten = (s) => (s ? s.fenster.map((f) => f.art).sort() : []);
+  async function js(art, code) {
+    const antwort = await steuerung('/js', { art, code });
+    return antwort && !antwort.fehlt ? antwort.wert : undefined;
+  }
+  async function warteAuf(was, pruefen, ms = 40_000) {
+    const ende = Date.now() + ms;
+    for (;;) {
+      const wert = await pruefen();
+      if (wert) return wert;
+      if (Date.now() > ende || Date.now() - beginn > ZEITLIMIT_MS) {
+        throw Object.assign(new Error('Zeitlimit: ' + was), { zeitlimit: true });
+      }
+      await schlaf(300);
+    }
+  }
+  const lebt = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  // Nur was die App zum Starten braucht: nichts aus der Umgebung des Laufs erreicht sie sonst.
+  const umgebung = {};
+  for (const name of ['SystemRoot', 'windir', 'ComSpec', 'PATH', 'Path', 'PATHEXT', 'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME',
+    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+    'DISPLAY', 'XAUTHORITY', 'LANG']) {
+    if (process.env[name] !== undefined) umgebung[name] = process.env[name];
+  }
+  Object.assign(umgebung, {
+    TEMP: temp, TMP: temp, TMPDIR: temp,
+    VIBEMIND_E2E_ISOLATED_STARTUP: 'true',
+    VIBEMIND_ENV_FILE: leereEnv,
+    VIBEMIND_ANMELDUNG: 'an',
+    VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}`,
+    BEWEIS_USERDATA: userData, BEWEIS_PORT: String(steuerPort), BEWEIS_SCHLUESSEL: schluessel, BEWEIS_LOG: log,
+    ...(process.env.BEWEIS_PAKETE ? { BEWEIS_PAKETE: process.env.BEWEIS_PAKETE } : {}),
+  });
+
+  function appStarten() {
+    // ohne Pipe: ein von der App neu gestarteter Prozess wuerde sie erben und den Lauf offen halten
+    spawn(wahl.programm, [__filename], { cwd: APP, env: umgebung, stdio: 'ignore', windowsHide: false }).unref();
+  }
+  async function appBeenden() {
+    const s = await stand();
+    if (!s) return;
+    await steuerung('/ende');
+    const ende = Date.now() + 20_000;
+    while (lebt(s.pid) && Date.now() < ende) await schlaf(200);
+    if (lebt(s.pid)) { try { process.kill(s.pid); } catch { /* schon weg */ } }
+    await warteAuf('Steuerung frei', async () => !(await stand()), 10_000);
+  }
+
+  // Der Zugangsdienst mit nachgestellten Daten
+  const vorschau = spawn(python, ['-m', 'spaces.zugang.tests.vorschau', '--port', String(zugangPort), '--ende-bei-eof'],
+    { cwd: zugangOrdner, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const zeilen = [];
+  let rest = '';
+  vorschau.stdout.on('data', (stueck) => {
+    rest += stueck;
+    const teile = rest.split(/\r?\n/);
+    rest = teile.pop();
+    zeilen.push(...teile);
+  });
+  let vorschauFehler = '';
+  vorschau.stderr.on('data', (stueck) => { vorschauFehler += stueck; });
+  async function befehl(zeile) {
+    const vorher = zeilen.length;
+    vorschau.stdin.write(zeile + '\n');
+    const antwort = await warteAuf('Antwort der Vorschau', async () => zeilen[vorher], 10_000);
+    if (!antwort.startsWith('ok ')) throw new Error('Vorschau: ' + antwort);
+  }
+  async function vorschauBeenden() {
+    if (vorschau.exitCode !== null) return;
+    vorschau.stdin.end('ende\n');
+    const ende = Date.now() + 10_000;
+    while (vorschau.exitCode === null && Date.now() < ende) await schlaf(100);
+    if (vorschau.exitCode === null) vorschau.kill();
+  }
+
+  // Was im Anmeldefenster steht, und was eine Person dort tut
+  const LESEN = `(() => {
+    const text = (id) => (document.getElementById(id) || {}).textContent || '';
+    const feld = document.getElementById('feld-passwort');
+    return { titel: text('titel'), meldung: text('meldung'), passwort: feld ? feld.value : '',
+      knoepfe: [...document.querySelectorAll('#knoepfe button')].map((b) => b.textContent),
+      liste: [...document.querySelectorAll('#liste button')].map((b) => b.textContent) };
+  })()`;
+  const lesen = () => js('anmeldung', LESEN);
+  const anmeldenAls = (mail, passwort) => js('anmeldung', `(() => {
+    document.getElementById('feld-mail').value = ${JSON.stringify(mail)};
+    document.getElementById('feld-passwort').value = ${JSON.stringify(passwort)};
+    document.getElementById('formular').requestSubmit();
+    return true;
+  })()`);
+  const druecke = (label) => js('anmeldung', `(() => {
+    const knopf = [...document.querySelectorAll('#knoepfe button, #liste button')].find((b) => b.textContent === ${JSON.stringify(label)});
+    if (knopf) knopf.click();
+    return Boolean(knopf);
+  })()`);
+  const REITER = `(() => {
+    const alle = [...document.querySelectorAll('.space-tab')];
+    const name = (t) => t.id.replace(/^tab-/, '');
+    return { alle: alle.map(name), sichtbar: alle.filter((t) => !t.hidden && getComputedStyle(t).display !== 'none').map(name),
+      szene: Boolean(window.multiverseApp && window.multiverseApp.scene), konto: !document.getElementById('konto-btn').hidden };
+  })()`;
+  const reiter = () => js('haupt', REITER);
+  const nurErlaubt = (r, erlaubt) => Boolean(r) && r.sichtbar.length > 0 && r.sichtbar.every((id) => erlaubt.includes(id))
+    && erlaubt.every((id) => !r.alle.includes(id) || r.sichtbar.includes(id));
+  const bild = (art, name) => steuerung('/bild', { art, datei: path.join(bilder, name) });
+  const anmeldefensterDa = () => warteAuf('Anmeldefenster', async () => {
+    const s = await stand();
+    return s && arten(s).join() === 'anmeldung' && (await lesen()) && s;
+  });
+  const hauptfensterDa = (erlaubt) => warteAuf('Hauptfenster mit Reitern', async () => {
+    const s = await stand();
+    if (!s || arten(s).join() !== 'haupt') return null;
+    const r = await reiter();
+    return r && r.szene && nurErlaubt(r, erlaubt) ? { s, r } : null;
+  }, 60_000);
+
+  try {
+    await warteAuf('Vorschau des Zugangsdienstes', async () => {
+      if (vorschau.exitCode !== null) throw new Error('Vorschau beendet: ' + vorschauFehler.slice(-400));
+      try { return (await fetch(`http://127.0.0.1:${zugangPort}/gesund`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
+    }, 30_000);
+
+    // 1 ─ Start ohne Anmeldung
+    appStarten();
+    await anmeldefensterDa();
+    let fenster = await lesen();
+    punkt(1, 'Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster', fenster.titel === 'Anmelden' && fenster.knoepfe.join() === 'Anmelden', fenster.titel);
+    await schlaf(500);
+    await bild('anmeldung', '1-anmeldefenster.png');
+
+    // 2 ─ falsches Passwort
+    await anmeldenAls(BEN, FALSCH);
+    fenster = await warteAuf('Meldung nach falschem Passwort', async () => { const f = await lesen(); return f && f.meldung ? f : null; });
+    punkt(2, 'falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer',
+      /stimmt nicht/.test(fenster.meldung) && fenster.passwort === '' && arten(await stand()).join() === 'anmeldung', fenster.meldung);
+
+    // ein Konto in zwei Organisationen: die Wahl (nur fuer das Bild), dann wieder abmelden
+    await anmeldenAls(DAN, PASSWORT);
+    fenster = await warteAuf('Organisationswahl', async () => { const f = await lesen(); return f && f.liste.length ? f : null; });
+    await schlaf(300);
+    await bild('anmeldung', '2-organisationswahl.png');
+    const wahlGezeigt = fenster.titel === 'Organisation wählen' && fenster.liste.join() === 'Acme,Andere';
+    await druecke('Abmelden');
+    await warteAuf('wieder die Anmeldung', async () => { const f = await lesen(); return f && f.titel === 'Anmelden'; });
+
+    // 3 ─ richtiges Passwort
+    await anmeldenAls(BEN, PASSWORT);
+    const alle3 = ['ideas', 'marketing', 'sales'];
+    let haupt = await hauptfensterDa(alle3);
+    punkt(3, 'richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter',
+      wahlGezeigt && haupt.r.konto && haupt.r.alle.length > haupt.r.sichtbar.length,
+      `sichtbar ${haupt.r.sichtbar.join(',')} von ${haupt.r.alle.length}; Organisationswahl ${wahlGezeigt ? 'gezeigt' : 'FEHLT'}; Konto-Knopf ${haupt.r.konto ? 'da' : 'FEHLT'}`);
+    await schlaf(1500);
+    await bild('haupt', '3-hauptfenster-erlaubte-reiter.png');
+
+    // 4 ─ beenden und neu starten: angemeldet bleiben
+    await appBeenden();
+    appStarten();
+    haupt = await hauptfensterDa(alle3);
+    punkt(4, 'beenden und neu starten: kein Anmeldefenster',
+      haupt.s.gesehen.includes('haupt') && !haupt.s.gesehen.includes('anmeldung'), 'Fenster dieses Starts: ' + haupt.s.gesehen.join(','));
+
+    // 5 ─ der Rechner wurde neu gestartet (gespeicherter Rechnerstart verstellt)
+    const verstellt = await steuerung('/rechnerstart', { sekunden: -3600 });
+    await appBeenden();
+    appStarten();
+    await anmeldefensterDa();
+    fenster = await lesen();
+    punkt(5, 'Rechnerstart verstellt: Anmeldefenster mit der Neustart-Meldung',
+      Boolean(verstellt && verstellt.ok) && fenster.titel === 'Anmelden' && /neu gestartet/.test(fenster.meldung), fenster.meldung);
+
+    // 6 ─ ein Bereich wird entzogen, waehrend die App laeuft
+    await anmeldenAls(BEN, PASSWORT);
+    haupt = await hauptfensterDa(alle3);
+    const pidVorher = haupt.s.pid;
+    await befehl(`bereiche acme ${BEN} ideas,sales`);
+    const t6 = Date.now();
+    const danach = await warteAuf('Reiter Marketing weg', async () => { const r = await reiter(); return r && !r.sichtbar.includes('marketing') ? r : null; }, 80_000);
+    const s6 = await stand();
+    punkt(6, 'Bereich entzogen: der Reiter verschwindet, die App laeuft weiter',
+      nurErlaubt(danach, ['ideas', 'sales']) && s6.pid === pidVorher && Date.now() - t6 <= 70_000,
+      `nach ${Math.round((Date.now() - t6) / 1000)} s sichtbar ${danach.sichtbar.join(',')}`);
+
+    // 7 ─ gesperrt: die App startet neu ins Anmeldefenster
+    await befehl(`sperren acme ${BEN} Testsperre`);
+    const t7 = Date.now();
+    const gesperrt = await warteAuf('Neustart ins Anmeldefenster', async () => {
+      const s = await stand();
+      if (!s || s.pid === pidVorher || arten(s).join() !== 'anmeldung') return null;
+      const f = await lesen();
+      return f && f.titel ? { s, f } : null;
+    }, 90_000);
+    const sperreGezeigt = gesperrt.f.titel === 'Zugang gesperrt' && gesperrt.f.meldung === 'Testsperre' && !lebt(pidVorher);
+    await befehl(`entsperren acme ${BEN}`);
+    await befehl(`bereiche acme ${BEN} -`);
+    await druecke('Erneut versuchen');
+    haupt = await hauptfensterDa(alle3);
+    punkt(7, 'gesperrt: Neustart ins Anmeldefenster; entsperrt geht es mit "Erneut versuchen" weiter',
+      sperreGezeigt && haupt.s.pid === gesperrt.s.pid, `nach ${Math.round((Date.now() - t7) / 1000)} s: ${gesperrt.f.titel} / ${gesperrt.f.meldung}`);
+
+    // 8 ─ der Zugangsdienst ist weg
+    await appBeenden();
+    await vorschauBeenden();
+    appStarten();
+    haupt = await hauptfensterDa(alle3);
+    punkt(8, 'Zugangsdienst weg: die App startet mit den letzten Bereichen',
+      haupt.s.gesehen.includes('haupt') && !haupt.s.gesehen.includes('anmeldung'), 'sichtbar ' + haupt.r.sichtbar.join(','));
+    await appBeenden();
+
+    // 9 ─ das Passwort steht nirgends
+    const funde = [];
+    let dateien = 0;
+    const suche = [PASSWORT, FALSCH].flatMap((w) => [Buffer.from(w, 'utf8'), Buffer.from(w, 'utf16le')]);
+    const klartext = [Buffer.from(ERNEUERN, 'utf8'), Buffer.from(ERNEUERN, 'utf16le')];
+    const durchsuche = (pfad, muster, was) => {
+      for (const eintrag of fs.readdirSync(pfad, { withFileTypes: true })) {
+        const voll = path.join(pfad, eintrag.name);
+        if (eintrag.isDirectory()) { durchsuche(voll, muster, was); continue; }
+        let inhalt;
+        try { inhalt = fs.readFileSync(voll); } catch { continue; }
+        dateien += 1;
+        if (muster.some((m) => inhalt.includes(m))) funde.push(`${was} in ${path.relative(ordner, voll)}`);
+      }
+    };
+    durchsuche(ordner, suche, 'Passwort');
+    durchsuche(userData, klartext, 'Anmeldung im Klartext');
+    const gespeichert = fs.existsSync(path.join(userData, 'zugang', 'anmeldung.bin'));
+    punkt(9, 'Passwort in keiner Ausgabe und keiner Datei; die Anmeldung liegt nur verschluesselt im Profil',
+      funde.length === 0 && gespeichert && fs.statSync(log).size > 0, funde.length ? funde.join('; ') : `${dateien} Dateien durchsucht`);
+  } catch (err) {
+    abbruch = err;
+  } finally {
+    await appBeenden().catch(() => {});
+    for (const pid of pids) if (lebt(pid)) { try { process.kill(pid); } catch { /* schon weg */ } }
+    await vorschauBeenden().catch(() => {});
+    if (fehler === 0 && !abbruch && !process.env.BEWEIS_BEHALTEN) {
+      try { fs.rmSync(ordner, { recursive: true, force: true }); } catch { /* noch belegt */ }
+    } else {
+      console.log('Ordner des Laufs bleibt liegen: ' + ordner);
+    }
+  }
+  if (abbruch) {
+    console.log('ABBRUCH: ' + (abbruch && abbruch.message));
+    return abbruch.zeitlimit ? 2 : 1;
+  }
+  console.log(`${fehler === 0 ? 'BEWEIS OK' : 'BEWEIS FEHLGESCHLAGEN'} – Bilder: ${bilder}`);
+  return fehler === 0 ? 0 : 1;
+}
