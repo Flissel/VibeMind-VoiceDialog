@@ -17,7 +17,11 @@
  *   ROWBOAT_E2E_BILD          / --e2e-bild=          Ziel des Bildschirmfotos (Vorgabe: <tmp>/rowboat-direkt-e2e.png)
  * Das Token wird nie ausgegeben; jede Zeile wird vor der Ausgabe geschwaerzt.
  *
- * Prueft und druckt je eine Zeile (a bis h), dazu die Konsolenfehler und abgelehnten Kanaele.
+ * Prueft und druckt je eine Zeile (a bis j), dazu die Konsolenfehler und abgelehnten Kanaele:
+ *   i  die ECHTE Netzsperre des Stapels (rowboat-direkt-netzsperre.js) hat fonts.googleapis.com gesperrt, und hinter
+ *      ihr (onBeforeSendHeaders, nur beobachtend) kommt keine Netzanfrage mehr an
+ *   j  ENOENT aus dem Kern (workspace:readFile auf eine fehlende Datei): die Seite sieht keinen absoluten Pfad des
+ *      Test-Workdirs (Pfadschutz, rowboat-direkt-pfadschutz.js); Gegenprobe direkt am Kern, ob die rohe Meldung ihn hat
  * Exit 0 nur, wenn alle Pruefungen gelingen; 1 sonst, 2 bei Zeitlimit (120 s). Schliesst alles.
  *
  * Start: `npm run test:rowboat-direkt-e2e` (Electron direkt) oder `node tests-electron/rowboat-direkt-e2e.js`
@@ -163,6 +167,23 @@ function kuerze(text, max = 300) {
   return t.length > max ? `${t.slice(0, max)} …` : t;
 }
 
+/** Schreibweisen eines Ordners (\, /, JSON-verdoppelt), ohne Gross/klein. */
+function pfadVarianten(ordner) {
+  const o = String(ordner || '').replace(/[\\/]+$/, '');
+  if (!o) return [];
+  return [...new Set([o, o.replace(/\\/g, '/'), o.replace(/\//g, '\\'), o.replace(/\\/g, '\\\\')])].map((v) => v.toLowerCase());
+}
+function enthaeltPfad(text, ordner) {
+  const t = String(text).toLowerCase();
+  return pfadVarianten(ordner).some((v) => t.includes(v));
+}
+/** Nur fuer die Fehlerzeile: falls doch ein Pfad durchkommt, steht er nicht im Protokoll. */
+function schwaerzePfad(text, ordner) {
+  let t = String(text);
+  for (const v of pfadVarianten(ordner)) t = t.replace(new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[WORKDIR]');
+  return t;
+}
+
 /** Wartet, bis die Seite ein Ziel erfuellt (Ausdruck liefert truthy), hoechstens ms. */
 async function warteAufSeite(wc, ausdruck, ms) {
   const bis = Date.now() + ms;
@@ -207,14 +228,16 @@ async function beweis() {
   // Partition nur fuer diesen Test (persist:, aber im frischen Temp-Profil)
   const partition = `persist:vibemind-e2e-test-${process.pid}`;
   const sitzung = session.fromPartition(partition);
-  // Anfragen des Renderers nach aussen (http/https/ws) mitzaehlen und abbrechen. onBeforeRequest gehoert dem
-  // Rueckhalt (konzept-rahmen.js); onBeforeSendHeaders ist frei und sieht jede Netzanfrage, app:// nicht.
-  const fremdeAnfragen = [];
+  // Sperren tut die ECHTE Netzsperre (rowboat-direkt-netzsperre.js), die baueRowboatStapel als Vorfilter des
+  // Rueckhalts auf onBeforeRequest legt. Hier wird nur beobachtet, nichts abgebrochen: onBeforeSendHeaders kommt
+  // erst NACH onBeforeRequest – jede Netzanfrage, die hier noch ankommt, ist durch die Sperre gerutscht.
+  const durchgerutscht = [];
   sitzung.webRequest.onBeforeSendHeaders((details, callback) => {
     const url = String(details.url);
-    if (url.startsWith('app:')) return callback({});
-    fremdeAnfragen.push(url.slice(0, 100));
-    return callback({ cancel: true });
+    if (!url.startsWith('app:')) {
+      try { durchgerutscht.push(new URL(url).origin.slice(0, 100)); } catch { durchgerutscht.push('unlesbar'); }
+    }
+    callback({});
   });
 
   // Attrappe fuer shell: der Kern darf nichts im System oeffnen; jeder Versuch wird nur gezaehlt.
@@ -434,6 +457,38 @@ async function beweis() {
   }
   ergebnisse.push(pruefe('h', hOk, `Bildschirmfoto ${hText}`));
 
+  // i) Netzsperre: die Google-Fonts-Anfrage des Renderers hat die echte Sperre abgebrochen, nichts ist durchgerutscht
+  const gesperrt = stapel.netzSperre ? stapel.netzSperre.gesperrt() : [];
+  const fonts = gesperrt.find((x) => x.herkunft === 'https://fonts.googleapis.com');
+  ergebnisse.push(pruefe('i', Boolean(fonts) && durchgerutscht.length === 0,
+    `Netzsperre: fonts.googleapis.com ${fonts ? `gesperrt (${fonts.anzahl}x)` : 'NICHT gesperrt'}; `
+    + `alle gesperrten Herkuenfte: ${gesperrt.length ? gesperrt.map((x) => `${x.herkunft} (${x.anzahl}x)`).join(', ') : 'keine'}; `
+    + `durchgerutscht: ${durchgerutscht.length ? [...new Set(durchgerutscht)].join(', ') : 'nichts'}`));
+
+  // j) Pfadschutz: ENOENT aus dem Kern; die Seite sieht keinen absoluten Pfad des Test-Workdirs
+  const workdir = path.dirname(path.resolve(TOKEN_DATEI));
+  const FEHLT = 'knowledge/gibt-es-nicht-e2e.md';
+  let rohMitPfad = null;
+  try {
+    // Gegenprobe am Kern selbst (Hauptprozess, Token bleibt hier): enthaelt die rohe Meldung das Workdir?
+    const roh = await fetch(`${KERN_URL}/rpc/workspace:readFile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ path: FEHLT }),
+    });
+    const text = await roh.text();
+    rohMitPfad = enthaeltPfad(text, workdir);
+  } catch {
+    rohMitPfad = null;
+  }
+  const j = await wc.executeJavaScript(`window.ipc.invoke('workspace:readFile', { path: ${JSON.stringify(FEHLT)} })
+    .then(() => ({ ok: true }), (err) => ({ ok: false, meldung: String(err && err.message) }))`, true);
+  const seiteMitPfad = !j.ok && (enthaeltPfad(j.meldung, workdir) || enthaeltPfad(j.meldung, os.tmpdir()) || enthaeltPfad(j.meldung, os.homedir()));
+  ergebnisse.push(pruefe('j', !j.ok && !seiteMitPfad,
+    `ENOENT ${FEHLT}: rohe Kern-Meldung mit Workdir-Pfad: ${rohMitPfad === null ? 'unbekannt' : rohMitPfad ? 'ja' : 'nein'}; `
+    + `Seite: ${j.ok ? 'KEIN Fehler' : `„${kuerze(seiteMitPfad ? schwaerzePfad(j.meldung, workdir) : j.meldung, 220)}“`}; `
+    + `absoluter Pfad sichtbar: ${seiteMitPfad ? 'JA' : 'nein'}`));
+
   // Zusammenfassung: alle Konsolenfehler und Ablehnungen des ganzen Laufs (nach dem Start)
   const spaeter = konsole.filter((k) => k.t > ladeStart + RUHE_MS + 500 && k.level >= 3);
   for (const k of spaeter) zeile(`  Konsolenfehler spaeter [${k.quelle}]: ${kuerze(k.message)}`);
@@ -442,8 +497,6 @@ async function beweis() {
   zeile(`  invoke-Aufrufe gesamt: ${aufrufe.length}, gescheitert: ${aufrufe.filter((x) => !x.ok).length}; `
     + `Kanaele: ${[...new Set(aufrufe.map((x) => x.kanal))].length}`);
   zeile(`  Oeffnen-Versuche (shell-Attrappe): ${oeffnenVersuche.length}; abgefangene Navigationen: ${navigationen.length ? navigationen.join(', ') : 'keine'}`);
-  zeile(`  Netzanfragen des Renderers nach aussen (abgebrochen): ${fremdeAnfragen.length ? [...new Set(fremdeAnfragen)].join(', ') : 'keine'}`);
-
   const gut = ergebnisse.filter(Boolean).length;
   zeile(`ERGEBNIS: ${gut}/${ergebnisse.length} ok (Electron ${process.versions.electron})`);
   return gut === ergebnisse.length ? 0 : 1;

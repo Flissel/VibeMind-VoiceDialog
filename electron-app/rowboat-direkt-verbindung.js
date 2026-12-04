@@ -15,7 +15,8 @@
  *
  * API:
  *   const v = createRowboatDirektVerbindung({ baseUrl, token, clientName, clientVersion,
- *     fetch?, WebSocket?, timers?, logger?, zufall?, backoffMinMs?, backoffMaxMs?, welcomeTimeoutMs? })
+ *     fetch?, WebSocket?, timers?, logger?, zufall?, backoffMinMs?, backoffMaxMs?, welcomeTimeoutMs?,
+ *     entschaerfe? })   entschaerfe(text): Pfadschutz fuer Fehlertexte der Faehigkeiten (rowboat-direkt-pfadschutz.js)
  *   v.rpc(kanal, args, { timeoutMs })  -> Promise<Ergebnis>; Fehler: RowboatDirektFehler mit
  *        err.art in netz | zeit | auth | verboten | unbekannt | server, dazu err.status und err.code.
  *        `server` umfasst jede andere Nicht-OK-Antwort (5xx, aber auch 400/415); err.status trennt sie.
@@ -101,6 +102,8 @@ function createRowboatDirektVerbindung(opts = {}) {
   const backoffMinMs = opts.backoffMinMs || BACKOFF_MIN_MS;
   const backoffMaxMs = opts.backoffMaxMs || BACKOFF_MAX_MS;
   const welcomeTimeoutMs = opts.welcomeTimeoutMs || WELCOME_TIMEOUT_MS;
+  // Pfadschutz fuer Fehlertexte der Faehigkeiten (Antwort an den Kern); Vorgabe: unveraendert
+  const entschaerfe = typeof opts.entschaerfe === 'function' ? opts.entschaerfe : (text) => text;
   const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/events`;
   const anzeige = new URL(baseUrl).origin;
 
@@ -247,7 +250,12 @@ function createRowboatDirektVerbindung(opts = {}) {
     try {
       antworte(true, await handler(msg.payload));
     } catch (err) {
-      const text = kurz((err && err.message) || err || 'Fehler');
+      let text = kurz((err && err.message) || err || 'Fehler');
+      try {
+        text = String(entschaerfe(text));
+      } catch {
+        text = 'Fehler';
+      }
       log('warn', `Faehigkeit ${msg.capability} fehlgeschlagen: ${text}`);
       antworte(false, undefined, text || 'Fehler');
     }
