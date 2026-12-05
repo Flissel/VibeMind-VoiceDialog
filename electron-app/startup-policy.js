@@ -20,6 +20,23 @@ const STARTUP_SIDE_EFFECTS = Object.freeze([
   'zombie-kill',
 ]);
 
+// Startbloecke, die ein isolierter Start (Beweise) auf Wunsch zulassen darf: VIBEMIND_E2E_ISOLATED_BLOCKS.
+// Nur diese; ein anderer Name dort wird ignoriert. Die Nebenwirkungen oben bleiben im isolierten Start aus.
+const ISOLATED_OPT_IN_BLOCKS = Object.freeze(['External spaces']);
+
+function parseIsolatedBlocks(raw) {
+  const blocks = [];
+  const ignored = [];
+  if (typeof raw !== 'string') return { blocks, ignored };
+  for (const part of raw.split(',')) {
+    const name = part.trim();
+    if (!name) continue;
+    const list = ISOLATED_OPT_IN_BLOCKS.includes(name) ? blocks : ignored;
+    if (!list.includes(name)) list.push(name);
+  }
+  return { blocks, ignored };
+}
+
 function parseStartupAllow(raw) {
   const allowed = [];
   const unknown = [];
@@ -53,6 +70,7 @@ function createStartupPolicy(environment, options = {}) {
   const allowed = Object.freeze(isIsolatedStartup ? [] : parsed.allowed);
   const unknown = Object.freeze(parsed.unknown);
   const skipped = Object.freeze(STARTUP_SIDE_EFFECTS.filter((name) => !allowed.includes(name)));
+  const isolated = isIsolatedStartup ? parseIsolatedBlocks(environment.VIBEMIND_E2E_ISOLATED_BLOCKS) : { blocks: [], ignored: [] };
   let isolatedPreQuitCleanupDone = false;
   let shuttingDown = false;
 
@@ -82,6 +100,7 @@ function createStartupPolicy(environment, options = {}) {
     },
     logStartupProfile() {
       for (const name of unknown) logger.warn(`[Startprofil] unbekannter Name ignoriert: ${name}`);
+      for (const name of isolated.ignored) logger.warn(`[Startprofil] isolierter Start: Block nicht zulassbar, ignoriert: ${name}`);
       logger.log(formatStartupProfileLine(allowed));
     },
     logSkipped(name, wouldHaveDone) {
@@ -101,7 +120,7 @@ function createStartupPolicy(environment, options = {}) {
       };
     },
     async runExternalStartup(name, start) {
-      if (isIsolatedStartup) return false;
+      if (isIsolatedStartup && !isolated.blocks.includes(name)) return false;
       if (shuttingDown) {
         logger.log(`[Startprofil] Startblock "${name}" uebersprungen – App wird beendet`);
         return false;
@@ -157,6 +176,7 @@ function createStartupAudit() {
 module.exports = {
   buildPythonBackendEnv,
   DOCKER_BOOTSTRAP_MARKER,
+  ISOLATED_OPT_IN_BLOCKS,
   ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER,
   STARTUP_SIDE_EFFECTS,
   createStartupAudit,

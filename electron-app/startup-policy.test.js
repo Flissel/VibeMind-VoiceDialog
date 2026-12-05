@@ -3,6 +3,7 @@ const test = require('node:test');
 
 const {
   DOCKER_BOOTSTRAP_MARKER,
+  ISOLATED_OPT_IN_BLOCKS,
   ISOLATED_PRE_QUIT_VIDEO_CLEANUP_MARKER,
   STARTUP_SIDE_EFFECTS,
   createStartupAudit,
@@ -176,6 +177,63 @@ test('VIBEMIND_E2E_ISOLATED_STARTUP schlaegt die Erlaubnisliste', () => {
   });
   assert.equal(policy.isAllowed('docker-cleanup'), false);
   assert.deepEqual([...policy.allowed], []);
+});
+
+test('isolierter Start ohne VIBEMIND_E2E_ISOLATED_BLOCKS: auch "External spaces" bleibt aus', async () => {
+  const policy = createStartupPolicy({ VIBEMIND_E2E_ISOLATED_STARTUP: 'true' });
+  const calls = [];
+  assert.equal(await policy.runExternalStartup('External spaces', async () => calls.push('external')), false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...ISOLATED_OPT_IN_BLOCKS], ['External spaces']);
+  assert.equal(Object.isFrozen(ISOLATED_OPT_IN_BLOCKS), true);
+});
+
+test('isolierter Start laesst einen erlaubten Block auf Wunsch zu, sonst nichts', async () => {
+  const policy = createStartupPolicy({
+    VIBEMIND_E2E_ISOLATED_STARTUP: 'true',
+    VIBEMIND_E2E_ISOLATED_BLOCKS: ' External spaces , Docker bootstrap,Python backend,,',
+    VIBEMIND_STARTUP_ALLOW: 'docker-cleanup',
+  }, { logger: recordingLogger() });
+  const calls = [];
+  for (const name of ['Docker bootstrap', 'External spaces', 'Python backend', 'Anliegen']) {
+    await policy.runExternalStartup(name, async () => calls.push(name));
+  }
+  assert.deepEqual(calls, ['External spaces']);
+  assert.equal(policy.isIsolatedStartup, true);
+  assert.deepEqual([...policy.allowed], []); // die Nebenwirkungen bleiben alle aus
+  assert.equal(policy.isAllowed('docker-cleanup'), false);
+});
+
+test('ein zugelassener Block verhaelt sich wie ein normaler: Fehler gefangen, beim Beenden uebersprungen', async () => {
+  const logger = recordingLogger();
+  const policy = createStartupPolicy({ VIBEMIND_E2E_ISOLATED_STARTUP: 'true', VIBEMIND_E2E_ISOLATED_BLOCKS: 'External spaces' }, { logger });
+  assert.equal(await policy.runExternalStartup('External spaces', async () => { throw new Error('kaputt'); }), false);
+  assert.ok(logger.lines.some(([level, msg]) => level === 'error' && msg === '[Startprofil] Startblock "External spaces" fehlgeschlagen: kaputt'));
+  policy.beginShutdown();
+  const calls = [];
+  assert.equal(await policy.runExternalStartup('External spaces', async () => calls.push('external')), false);
+  assert.deepEqual(calls, []);
+});
+
+test('nicht zugelassene Namen in VIBEMIND_E2E_ISOLATED_BLOCKS: einmal gewarnt, nur der Name', () => {
+  const logger = recordingLogger();
+  const policy = createStartupPolicy({
+    VIBEMIND_E2E_ISOLATED_STARTUP: 'true',
+    VIBEMIND_E2E_ISOLATED_BLOCKS: 'Python backend, External spaces, Python backend',
+  }, { logger });
+  policy.logStartupProfile();
+  const warnings = logger.lines.filter(([level]) => level === 'warn').map(([, msg]) => msg);
+  assert.deepEqual(warnings, ['[Startprofil] isolierter Start: Block nicht zulassbar, ignoriert: Python backend']);
+});
+
+test('VIBEMIND_E2E_ISOLATED_BLOCKS wirkt nur im isolierten Start', async () => {
+  const logger = recordingLogger();
+  const policy = createStartupPolicy({ VIBEMIND_E2E_ISOLATED_BLOCKS: 'Python backend' }, { logger });
+  const calls = [];
+  assert.equal(await policy.runExternalStartup('Python backend', async () => calls.push('python')), true);
+  assert.deepEqual(calls, ['python']);
+  policy.logStartupProfile();
+  assert.deepEqual(logger.lines.filter(([level]) => level === 'warn'), []);
 });
 
 test('Log-Zeile hat das Spec-Format', () => {
