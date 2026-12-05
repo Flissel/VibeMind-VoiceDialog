@@ -13,7 +13,7 @@ const { appKeyForSpace } = require('./task-navigation');
 
 test('the external spaces are listed once, each with its own place', () => {
     // OpenFang is not among them: it lives in the Agent Farm.
-    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders']);
+    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders', 'abrechnung']);
     const places = new Set(EXTERNAL_SPACES.map((s) => s.position.join(',')));
     assert.equal(places.size, EXTERNAL_SPACES.length);
 });
@@ -24,7 +24,7 @@ test('addresses come from the environment; private hosts are not written into th
 
     const none = resolveSpaces({});
     assert.equal(none.find((s) => s.id === 'marketing').url, 'http://127.0.0.1:5510/mockup/');
-    for (const id of ['sales', 'learning', 'events']) assert.equal(none.find((s) => s.id === id).url, '', id);
+    for (const id of ['sales', 'learning', 'events', 'abrechnung']) assert.equal(none.find((s) => s.id === id).url, '', id);
 
     const set = resolveSpaces({ SALES_UI_URL: ' https://sales.example.test:8445/ ', EVENT_UI_URL: 'javascript:alert(1)' });
     assert.equal(set.find((s) => s.id === 'sales').url, 'https://sales.example.test:8445/');
@@ -460,6 +460,101 @@ test('the key path names its variable in the log, never the value', () => {
     const { log } = signInManager(undefined);
     assert.ok(log.list.includes('[ExternalSpaces] Marketing: Schluessel aus MARKETING_UI_KEY wird mitgegeben'), log.list.join('\n'));
     assert.doesNotMatch(log.list.join('\n'), /erfunden-456/);
+});
+
+// ---- Abrechnung: a service of its own, set up nowhere yet; it takes the sign-in like Marketing ----
+
+const abrechnungOf = (env) => resolveSpaces(env).find((s) => s.id === 'abrechnung');
+
+test('Abrechnung is listed with its names, takes the sign-in and has no address of its own', () => {
+    const entry = EXTERNAL_SPACES.find((s) => s.id === 'abrechnung');
+    assert.equal(entry.label, 'Abrechnung');
+    assert.equal(entry.urlEnv, 'ABRECHNUNG_UI_URL');
+    assert.equal('defaultUrl' in entry, false, 'the service runs nowhere yet: no address in the code');
+    assert.equal(String(entry.expectTitle), String(/Abrechnung/i));
+    assert.equal(entry.bearerEnv, 'ABRECHNUNG_UI_KEY');
+    assert.equal(entry.anmeldung, true);
+    assert.deepEqual(entry.agent, { name: 'Abrechnung', slug: 'abrechnung', role: 'Preise und Angebote' });
+    assert.match(entry.hint, /noch nicht eingerichtet/, 'the card says the service is not set up yet');
+    assert.match(entry.hint, /ß|ä|ö|ü/, 'German with real umlauts, as the other entries');
+
+    assert.equal(abrechnungOf({}).url, '', 'without ABRECHNUNG_UI_URL there is no address');
+    assert.equal(describeForRenderer({}).find((s) => s.id === 'abrechnung').configured, false);
+    assert.equal(abrechnungOf({ ABRECHNUNG_UI_URL: ' https://abrechnung.example.test/ ' }).url, 'https://abrechnung.example.test/');
+    assert.equal(abrechnungOf({ ABRECHNUNG_UI_URL: 'javascript:alert(1)' }).url, '', 'only http and https count');
+
+    const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', ABRECHNUNG_UI_KEY: 'erfunden-789' };
+    const text = JSON.stringify(describeForRenderer(env));
+    assert.doesNotMatch(text, /example\.test|erfunden-789|ABRECHNUNG_UI_KEY|ABRECHNUNG_UI_URL/, 'the renderer learns neither address nor key');
+    assert.equal(describeForRenderer(env).find((s) => s.id === 'abrechnung').configured, true);
+});
+
+test('Abrechnung: with the sign-in on the sign-in goes instead of the key, only over https or to this machine', () => {
+    const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', ABRECHNUNG_UI_KEY: 'erfunden-789' };
+    const abrechnung = abrechnungOf(env);
+
+    const key = authFor(abrechnung, env, null);
+    assert.equal(key.art, 'schluessel', 'sign-in off: the key goes, as for Marketing');
+    assert.equal(key.header(), 'Bearer erfunden-789');
+
+    const signIn = authFor(abrechnung, env, () => 'a1');
+    assert.equal(signIn.art, 'anmeldung');
+    assert.equal(signIn.header(), 'Bearer a1');
+    assert.deepEqual(signIn.urls, ['https://abrechnung.example.test/*', 'wss://abrechnung.example.test/*']);
+    assert.equal(authFor(abrechnung, env, () => '').header(), '', 'no sign-in right now: nothing, and never the key instead');
+
+    const log = lines();
+    assert.equal(authFor(abrechnungOf({ ABRECHNUNG_UI_URL: 'http://abrechnung.example.test/' }), env, () => 'a1', log), null,
+        'plain http to another machine: nothing');
+    assert.equal(log.list.length, 1);
+    assert.match(log.list[0], /Abrechnung/);
+    assert.doesNotMatch(log.list[0], /example\.test|a1|erfunden-789/);
+    for (const address of ['http://127.0.0.1:8176/', 'http://localhost:8176/', 'http://[::1]:8176/']) {
+        assert.equal(authFor(abrechnungOf({ ABRECHNUNG_UI_URL: address }), {}, () => 'a1').header(), 'Bearer a1', address);
+    }
+    assert.equal(authFor(abrechnungOf({}), env, () => 'a1'), null, 'without an address nothing is sent anywhere');
+});
+
+test('Abrechnung shows only when the access service names the area "abrechnung"', () => {
+    const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/' };
+    assert.deepEqual(describeForRenderer(env, ['ideas', 'marketing']).map((s) => s.id), ['marketing'], 'not named: no tab');
+    assert.deepEqual(describeForRenderer(env, ['abrechnung']).map((s) => s.id), ['abrechnung']);
+    assert.ok(describeForRenderer(env, null).some((s) => s.id === 'abrechnung'), 'sign-in off: shown as before');
+
+    const electron = fakeElectron();
+    const erlaubt = { liste: ['marketing'] };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt: () => erlaubt.liste, bearer: () => 'a1',
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.has('abrechnung'), false);
+    assert.equal(manager.show('abrechnung'), false);
+    assert.equal(electron.made.length, 0, 'no view is even made');
+    erlaubt.liste = ['abrechnung'];
+    assert.equal(manager.show('abrechnung'), true);
+    assert.equal(electron.made[0].options.webPreferences.partition, 'persist:space-abrechnung');
+    assert.equal(electron.made[0].hooks.length, 1, 'the view gets the sign-in hook, as Marketing');
+});
+
+test('Abrechnung without an address shows the status card that says the service is not set up yet', async () => {
+    const electron = fakeElectron();
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env: {},
+        overlayDeps: { logger: { warn() {}, log() {} } },
+    });
+    let loading;
+    const original = manager._load.bind(manager);
+    manager._load = (id) => { loading = original(id); return loading; };
+    const shown = [];
+    const view = () => electron.made[electron.made.length - 1];
+    manager.show('abrechnung');
+    view().webContents.loadURL = async (url) => { shown.push(url); };
+    await loading;
+    await manager._load('abrechnung');
+    assert.deepEqual(manager._targets(manager.spaces.get('abrechnung')), [], 'nothing to check, nothing to send');
+    const card = decodeURIComponent(shown[shown.length - 1].slice('data:text/html;charset=utf-8,'.length));
+    assert.match(card, /data-status-todo="1">[^<]*noch nicht eingerichtet/);
+    assert.equal(manager.views.get('abrechnung').result.ok, false);
 });
 
 // ---- custom spaces (custom-spaces.js) ----

@@ -41,6 +41,7 @@ test('the indicator top right names the agent of Lernen and Auftraege in German,
     for (const [id, [, agent]] of Object.entries(shown)) {
         assert.doesNotMatch(agent, /^(Learning|Orders)$/, `${id}: no English key on screen`);
     }
+    nav.syncSpace('orders');
     assert.equal(elements['agent-indicator'].className, 'agent-indicator orders', 'the colour class still follows the key');
 });
 
