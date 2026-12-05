@@ -32,7 +32,8 @@
  *     Titelpruefung der App vor dem Laden besteht also), der ueber die Anmeldung einliess (zugang),
  *     nicht ueber den Schluessel (alt)
  *  11 ada ist Admin von acme: der Reiter Verwaltung ist sichtbar und zeigt die Verwaltung der Vorschau, eingetreten
- *     ueber die App ("Angemeldet über die App", ohne Formular und ohne Abmelden), mit den Mitgliedern
+ *     ueber die App ("Angemeldet über die App", ohne Formular und ohne Abmelden), mit den Mitgliedern; die Seite
+ *     liegt am Ursprung des Dienstes (VIBEMIND_ZUGANG_URL traegt hier einen Pfad, der wegfaellt) mit ?app=1
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -273,7 +274,8 @@ async function lauf() {
     CUSTOM_SPACES_DATEI: path.join(ordner, 'custom-spaces.json'),
     VIBEMIND_ENV_FILE: leereEnv,
     VIBEMIND_ANMELDUNG: 'an',
-    VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}`,
+    // mit einem Pfad, den der Dienst nicht hat: es zaehlt nur der Ursprung (Anmeldung wie Reiter Verwaltung, Punkt 11)
+    VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}/zugang/`,
     MARKETING_UI_URL: `http://127.0.0.1:${probePort}/`,
     MARKETING_UI_KEY: altSchluessel,
     BEWEIS_USERDATA: userData, BEWEIS_PORT: String(steuerPort), BEWEIS_SCHLUESSEL: schluessel, BEWEIS_LOG: log,
@@ -556,7 +558,7 @@ async function lauf() {
     const VERWALTUNG_LESEN = `(() => {
       const $ = (id) => document.getElementById(id);
       const weg = (id) => Boolean($(id)) && $(id).hidden && getComputedStyle($(id)).display === 'none';
-      return { pfad: location.pathname, port: location.port, wer: ($('wer') || {}).textContent || '',
+      return { pfad: location.pathname, frage: location.search, port: location.port, wer: ($('wer') || {}).textContent || '',
         anmeldenWeg: weg('anmelden'), abmeldenWeg: weg('abmelden'),
         zeilen: document.querySelectorAll('#mitglieder tr').length,
         meldung: $('meldung') && !$('meldung').hidden ? $('meldung').textContent : '' };
@@ -574,8 +576,9 @@ async function lauf() {
     }, 30_000);
     const w11 = seite11 || ((await steuerung('/inhalt-js', { titel: VERWALTUNG_TITEL, code: VERWALTUNG_LESEN })) || {}).wert || null;
     if (w11) { await schlaf(500); await steuerung('/bild', { titel: VERWALTUNG_TITEL, datei: path.join(bilder, '11-verwaltung.png') }); }
-    // die Verwaltung der Vorschau: ihre Seite, an ihrem Port (gedruckt wird nur ja/nein, nie die Adresse)
-    const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.port === String(zugangPort);
+    // die Verwaltung der Vorschau: ihre Seite am Ursprung (der Pfad /zugang/ aus VIBEMIND_ZUGANG_URL faellt weg),
+    // an ihrem Port, mit dem Zeichen app=1 (gedruckt wird nur ja/nein, nie die Adresse)
+    const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.frage === '?app=1' && w11.port === String(zugangPort);
     punkt(11, 'ada ist Admin von acme: Reiter Verwaltung sichtbar, zeigt die Verwaltung der Vorschau, eingetreten ueber die App, mit Mitgliedern',
       sichtbar11 && reiter11 === true && vonVorschau11 && w11.wer.startsWith('Angemeldet über die App')
         && w11.anmeldenWeg && w11.abmeldenWeg && w11.zeilen >= 1,

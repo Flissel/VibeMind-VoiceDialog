@@ -18,6 +18,7 @@ const path = require('node:path');
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('./custom-spaces');
+const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
@@ -87,7 +88,9 @@ const EXTERNAL_SPACES = Object.freeze([
     // the admins of the signed-in organisation, never with the sign-in off.
     // Placed west of Events: at least 8 units from every space (space-models.test.js).
     id: 'verwaltung', label: 'Verwaltung', icon: '\u{1F511}', color: 0x90a4ae, position: [-26, 0, 18],
-    urlEnv: 'VIBEMIND_ZUGANG_URL', urlPfad: 'verwaltung', expectTitle: /verwalten/i,
+    // The page sits on the origin of the service (it loads /web/... and /v1/... from there); app=1 is a
+    // plain marker, no secret: the page then never shows its own password form.
+    urlEnv: 'VIBEMIND_ZUGANG_URL', urlPfad: '/verwaltung?app=1', expectTitle: /verwalten/i,
     // No bearerEnv: the page goes only with the sign-in of the app.
     anmeldung: true,
     hint: 'Die Seite kommt vom Zugangsdienst. Ist er nicht erreichbar, den Reiter später erneut öffnen.',
@@ -115,21 +118,32 @@ function parsePaths(value) {
     .filter((entry) => PAGE.test(entry) && !entry.startsWith('//') && !entry.split('/').includes('..'));
 }
 
-/** A page below a base address: "https://h/zugang" + "verwaltung" -> "https://h/zugang/verwaltung". */
-function withPath(base, urlPfad) {
-  if (!base || !urlPfad) return base;
-  return new URL(urlPfad, base.endsWith('/') ? base : base + '/').href;
+/**
+ * A page on the origin of a service address, by the rule of the sign-in (zugang-einstellungen.js
+ * adresseVon: only the origin counts, https or plain http to this machine): "https://h/zugang/" +
+ * "/verwaltung?app=1" -> "https://h/verwaltung?app=1". '' when the address does not count.
+ */
+function onOrigin(value, urlPfad) {
+  const origin = adresseVon(value);
+  return origin ? new URL(urlPfad, origin).href : '';
+}
+
+/** The address of a listed space from the environment, '' when none is configured. */
+function addressOf(space, env) {
+  if (!space.urlEnv) return '';
+  if (space.urlPfad) return onOrigin(env[space.urlEnv], space.urlPfad);
+  return cleanUrl(env[space.urlEnv]) || cleanUrl(space.defaultUrl);
 }
 
 /**
  * The spaces with their resolved address ('' when none is configured). A space with `urlPfad` gets
- * that page below the address of its urlEnv (the address names a service, not the page). The custom
+ * that page on the origin of its urlEnv (the address names a service, not the page). The custom
  * spaces of the extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
  */
 function resolveSpaces(env = process.env, logger = console) {
   const listed = EXTERNAL_SPACES.map((space) => ({
     ...space,
-    url: space.urlEnv ? withPath(cleanUrl(env[space.urlEnv]) || cleanUrl(space.defaultUrl), space.urlPfad) : '',
+    url: addressOf(space, env),
     file: space.localPage ? path.join(__dirname, space.localPage) : '', // a page shipped with the app
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
   }));

@@ -578,7 +578,7 @@ test('Verwaltung is listed with its names, takes only the sign-in, has no key an
     assert.equal(entry.icon, '\u{1F511}');
     assert.equal(entry.color, 0x90a4ae);
     assert.equal(entry.urlEnv, 'VIBEMIND_ZUGANG_URL');
-    assert.equal(entry.urlPfad, 'verwaltung');
+    assert.equal(entry.urlPfad, '/verwaltung?app=1');
     assert.equal('defaultUrl' in entry, false);
     assert.equal(String(entry.expectTitle), String(/verwalten/i));
     assert.equal('bearerEnv' in entry, false, 'no key: the page goes only with the sign-in of the app');
@@ -588,14 +588,23 @@ test('Verwaltung is listed with its names, takes only the sign-in, has no key an
     assert.equal(EXTERNAL_SPACES.findIndex((s) => s.id === 'verwaltung'), EXTERNAL_SPACES.findIndex((s) => s.id === 'abrechnung') + 1, 'after Abrechnung');
 });
 
-test('Verwaltung: the page path goes onto the address of the access service', () => {
+test('Verwaltung: the page sits on the origin of the access service, as the sign-in takes it', () => {
+    // The sign-in (zugang-einstellungen.js adresseVon) uses only the origin of VIBEMIND_ZUGANG_URL, and the
+    // page loads /web/... and /v1/... from there. A path in the variable must not move the tab elsewhere.
     const v = verwaltungOf;
-    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' }).url, 'https://h.example.invalid:8173/verwaltung');
-    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang/' }).url, 'https://h.example.invalid/zugang/verwaltung'); // Review Focus 1
-    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang' }).url, 'https://h.example.invalid/zugang/verwaltung');
-    assert.equal(v({ VIBEMIND_ZUGANG_URL: ' http://127.0.0.1:8173/ ' }).url, 'http://127.0.0.1:8173/verwaltung');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' }).url, 'https://h.example.invalid:8173/verwaltung?app=1');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang/' }).url, 'https://h.example.invalid/verwaltung?app=1');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang?x=1#y' }).url, 'https://h.example.invalid/verwaltung?app=1');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: ' http://127.0.0.1:8173/ ' }).url, 'http://127.0.0.1:8173/verwaltung?app=1');
     assert.equal(v({}).url, '');
     assert.equal(v({ VIBEMIND_ZUGANG_URL: 'javascript:alert(1)' }).url, '', 'only http and https count');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'kein ziel' }).url, '', 'an invalid address gives none');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'http://h.example.invalid:8173' }).url, '', 'plain http only to this machine, as for the sign-in');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://wer:pw@h.example.invalid' }).url, '', 'no user in the address, as for the sign-in');
+    const { adresseVon } = require('./zugang-einstellungen');
+    for (const base of ['https://h.example.invalid/zugang/', 'http://127.0.0.1:8173/a/b']) {
+        assert.equal(new URL(v({ VIBEMIND_ZUGANG_URL: base }).url).origin, adresseVon(base).origin, 'the same origin the sign-in goes to');
+    }
     assert.equal(resolveSpaces({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' }).find((s) => s.id === 'sales').url, '',
         'a space without urlPfad is not touched');
 });
