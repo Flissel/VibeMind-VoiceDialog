@@ -6,8 +6,16 @@
  * nachgestellten Daten (vibemind-os: spaces/zugang/tests/vorschau.py, nur 127.0.0.1). Eine laufende
  * VibeMind-App wird nicht beruehrt: anderes Profil, kein Debug-Port, keine .env.
  *
- * Prueft und druckt je Punkt eine Zeile (ok / FEHLER):
- *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert
+ * Dazu der Probedienst (vibemind-os: spaces/zugang/tests/probedienst.py, Stufe melden, Bereich marketing, Titel
+ * "Marketing Probedienst") als Marketing-Dienst der App: MARKETING_UI_URL zeigt auf ihn, MARKETING_UI_KEY ist sein
+ * alter Schluessel (zufaellig je Lauf, nur in einer Datei des Lauf-Ordners). Je Anfrage schreibt er
+ * "probe <status> <ueber>". Damit der Reiter sich oeffnen kann, laesst der abgeschirmte Start nur den Block
+ * "External spaces" zu (VIBEMIND_E2E_ISOLATED_BLOCKS); die eigenen Spaces kommen aus dem Lauf-Ordner
+ * (CUSTOM_SPACES_DATEI), nie aus der Datei des Nutzers.
+ *
+ * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkt 10 laeuft zwischen 7 und 8, solange die Vorschau lebt:
+ *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert;
+ *     der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung
  *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
  *   2 falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer
  *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter
@@ -16,7 +24,12 @@
  *   6 ein Bereich wird entzogen: der Reiter verschwindet, die App laeuft weiter
  *   7 gesperrt: die App startet neu ins Anmeldefenster; entsperrt geht es mit "Erneut versuchen" weiter
  *   8 Zugangsdienst weg: die App startet mit den letzten Bereichen
- *   9 das Passwort steht in keiner Ausgabe und in keiner Datei des Profils, die Anmeldung nicht im Klartext
+ *   9 das Passwort steht in keiner Ausgabe und in keiner Datei des Profils, die Anmeldung nicht im Klartext;
+ *     die Ausgabe des Probedienstes hat nur Zeilen "probe <status> <ueber>" (stdout) und die gebuendelte Zeile
+ *     des Einlasses "zugang-einlass ..." (stderr), ohne Wert und ohne Adresse
+ *  10 angemeldet als ada: der Marketing-Reiter zeigt den Probedienst (Titel "Marketing Probedienst"; die
+ *     Titelpruefung der App vor dem Laden besteht also), der ueber die Anmeldung einliess (zugang),
+ *     nicht ueber den Schluessel (alt)
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -51,7 +64,7 @@ function imElectron() {
     LAUFPRUEFUNG.schreibeAbbruch(pruefung.ok ? 'nur ueber den Lauf starten (node tests-electron/anmeldung-beweis.js)' : pruefung.meldung);
     process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
   }
-  const { app, BrowserWindow, safeStorage } = require('electron');
+  const { app, BrowserWindow, safeStorage, webContents } = require('electron');
   app.setPath('userData', userData); // vor allem anderen: das echte Profil bleibt unberuehrt
   app.setAppPath(APP);               // main.js laedt seine Seiten relativ zum App-Ordner
   process.chdir(APP);
@@ -88,6 +101,8 @@ function imElectron() {
       pid: process.pid,
       gesehen,
       fenster: BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => ({ art: artVon(w), sichtbar: w.isVisible() })),
+      // jeder Web-Inhalt (auch die Ansicht eines Reiters): Adresse und Titel; der Lauf druckt nie eine Adresse
+      inhalte: webContents.getAllWebContents().filter((w) => !w.isDestroyed()).map((w) => ({ adresse: w.getURL(), titel: w.getTitle() })),
     }),
     '/js': async ({ art, code }) => {
       const win = fenster(art);
@@ -155,6 +170,7 @@ async function lauf() {
   }
 
   // Erfundene Werte der Vorschau (tests/hilfen.py); das Passwort darf nirgends auftauchen (Punkt 9).
+  const ADA = 'ada@example.invalid'; // nur in acme, mit dem Bereich marketing
   const BEN = 'ben@example.invalid';
   const DAN = 'dan@example.invalid';
   const PASSWORT = 'ein-langes-passwort';
@@ -179,7 +195,13 @@ async function lauf() {
   });
   const zugangPort = await freierPort();
   const steuerPort = await freierPort();
+  const probePort = await freierPort();
   const schluessel = crypto.randomBytes(24).toString('hex');
+  // Der alte Schluessel des Probedienstes: nur in dieser Datei und in der Umgebung der App, nie gedruckt
+  const altSchluessel = crypto.randomBytes(24).toString('hex');
+  const altDatei = path.join(ordner, 'alt-schluessel');
+  fs.writeFileSync(altDatei, altSchluessel);
+  const profilAda = path.join(ordner, 'profil-ada');
   const schlaf = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const beginn = Date.now();
   let fehler = 0;
@@ -235,9 +257,15 @@ async function lauf() {
   Object.assign(umgebung, {
     TEMP: temp, TMP: temp, TMPDIR: temp,
     VIBEMIND_E2E_ISOLATED_STARTUP: 'true',
+    // nur dieser Block, damit sich der Marketing-Reiter oeffnen kann (startup-policy.js)
+    VIBEMIND_E2E_ISOLATED_BLOCKS: 'External spaces',
+    // die eigenen Spaces aus dem Lauf-Ordner (es gibt sie nicht), nie die Datei des Nutzers
+    CUSTOM_SPACES_DATEI: path.join(ordner, 'custom-spaces.json'),
     VIBEMIND_ENV_FILE: leereEnv,
     VIBEMIND_ANMELDUNG: 'an',
     VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}`,
+    MARKETING_UI_URL: `http://127.0.0.1:${probePort}/`,
+    MARKETING_UI_KEY: altSchluessel,
     BEWEIS_USERDATA: userData, BEWEIS_PORT: String(steuerPort), BEWEIS_SCHLUESSEL: schluessel, BEWEIS_LOG: log,
     ...(process.env.BEWEIS_PAKETE ? { BEWEIS_PAKETE: process.env.BEWEIS_PAKETE } : {}),
   });
@@ -282,6 +310,56 @@ async function lauf() {
     while (vorschau.exitCode === null && Date.now() < ende) await schlaf(100);
     if (vorschau.exitCode === null) vorschau.kill();
   }
+
+  // Der Probedienst hinter dem Einlass, als Marketing-Dienst der App; er endet, wenn seine Standardeingabe schliesst.
+  // Sein Titel enthaelt "Marketing": die App prueft ihn vor dem Laden (expectTitle in external-spaces.js).
+  const PROBE_TITEL = 'Marketing Probedienst';
+  let probe = null;
+  const probeZeilen = [];
+  let probeRest = '';
+  let probeFehler = '';
+  function probeStarten() {
+    probe = spawn(python, ['-m', 'spaces.zugang.tests.probedienst', '--port', String(probePort), '--bereich', 'marketing',
+      '--alt-schluessel-datei', altDatei, '--ende-bei-eof', '--titel', PROBE_TITEL], {
+      cwd: zugangOrdner, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      env: { ...process.env, VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}`, VIBEMIND_ZUGANG_ORGANISATION: 'acme',
+        VIBEMIND_ZUGANG_STUFE_PROBE: 'melden' },
+    });
+    probe.stdout.on('data', (stueck) => {
+      probeRest += stueck;
+      const teile = probeRest.split(/\r?\n/);
+      probeRest = teile.pop();
+      probeZeilen.push(...teile);
+    });
+    probe.stderr.on('data', (stueck) => { probeFehler += stueck; });
+  }
+  async function probeBeenden() {
+    if (!probe || probe.exitCode !== null) return;
+    probe.stdin.end();
+    const ende = Date.now() + 10_000;
+    while (probe.exitCode === null && Date.now() < ende) await schlaf(100);
+    if (probe.exitCode === null) probe.kill();
+  }
+  const probeSeit = (vorher) => probeZeilen.slice(vorher);
+  const PROBE_ZEILE = /^probe \d{3} (zugang|alt|-)$/;
+  const EINLASS_ZEILE = /^zugang-einlass dienst=probe stufe=melden art=[a-z_]+ ueber=(alt|-) anzahl=\d+$/;
+  // fuer die Ausgabe des Laufs: nur Zeilen in der erwarteten Form, alles andere nur gezaehlt
+  const probeKurz = (zeilen) => {
+    const fremd = zeilen.filter((z) => !PROBE_ZEILE.test(z)).length;
+    const gut = zeilen.filter((z) => PROBE_ZEILE.test(z));
+    return (gut.length ? gut.join(', ') : 'keine Anfrage') + (fremd ? `, ${fremd} andere Zeilen` : '');
+  };
+  // Den Marketing-Reiter oeffnen, wie eine Person es tut: auf den Reiter klicken
+  const marketingOeffnen = () => js('haupt', `(() => {
+    const reiter = document.getElementById('tab-marketing');
+    if (reiter) reiter.click();
+    return Boolean(reiter);
+  })()`);
+  // Wartet, bis `pruefen` wahr ist; nach der Frist falsch statt Abbruch, damit der Punkt als FEHLER zaehlt
+  const wartenOderNicht = (was, pruefen, ms) => warteAuf(was, pruefen, ms).catch((err) => {
+    if (Date.now() - beginn > ZEITLIMIT_MS) throw err;
+    return null;
+  });
 
   // Was im Anmeldefenster steht, und was eine Person dort tut
   const LESEN = `(() => {
@@ -329,8 +407,14 @@ async function lauf() {
       if (vorschau.exitCode !== null) throw new Error('Vorschau beendet: ' + vorschauFehler.slice(-400));
       try { return (await fetch(`http://127.0.0.1:${zugangPort}/gesund`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
     }, 30_000);
+    probeStarten();
+    await warteAuf('Probedienst', async () => {
+      if (probe.exitCode !== null) throw new Error('Probedienst beendet: ' + probeFehler.slice(-400));
+      try { return (await fetch(`http://127.0.0.1:${probePort}/gesund`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
+    }, 30_000);
 
     // 0 ─ Schalter aus: die App wie vor der Anmeldung
+    const vor0 = probeZeilen.length;
     appStarten({ VIBEMIND_ANMELDUNG: 'aus' });
     const ohne = await warteAuf('Hauptfenster ohne Anmeldung', async () => {
       const s = await stand();
@@ -339,9 +423,16 @@ async function lauf() {
       return r && r.szene && !r.sichtbar.includes('clawport') ? { s, r } : null;
     }, 60_000);
     const fehlen = ohne.r.alle.filter((id) => !ohne.r.sichtbar.includes(id));
-    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert',
-      !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && fehlen.join() === 'clawport' && !fs.existsSync(path.join(userData, 'zugang')),
-      `${ohne.r.sichtbar.length} von ${ohne.r.alle.length} Reitern, verborgen nur ${fehlen.join(',')}`);
+    const reiter0 = await marketingOeffnen();
+    const alt0 = await wartenOderNicht('Probedienst: Schluessel', async () => probeSeit(vor0).includes('probe 200 alt'), 30_000);
+    await schlaf(1000); // was nach dem Einlass noch kommt, zaehlt mit
+    const seit0 = probeSeit(vor0);
+    const zugang0 = seit0.filter((z) => / zugang$/.test(z)).length;
+    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert; Marketing mit dem Schluessel',
+      !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && fehlen.join() === 'clawport' && !fs.existsSync(path.join(userData, 'zugang'))
+        && reiter0 === true && Boolean(alt0) && zugang0 === 0,
+      `${ohne.r.sichtbar.length} von ${ohne.r.alle.length} Reitern, verborgen nur ${fehlen.join(',')}; `
+        + `Probedienst: ${probeKurz(seit0)}`);
     await appBeenden();
 
     // 1 ─ Start ohne Anmeldung
@@ -422,6 +513,28 @@ async function lauf() {
     punkt(7, 'gesperrt: Neustart ins Anmeldefenster; entsperrt geht es mit "Erneut versuchen" weiter',
       sperreGezeigt && haupt.s.pid === gesperrt.s.pid, `nach ${Math.round((Date.now() - t7) / 1000)} s: ${gesperrt.f.titel} / ${gesperrt.f.meldung}`);
 
+    // 10 ─ angemeldet als ada (eigenes Profil): der Marketing-Reiter oeffnet sich mit der Anmeldung.
+    //      Laeuft vor 8, weil der Probedienst die Vorschau fragt und Punkt 8 sie beendet.
+    await appBeenden();
+    const vor10 = probeZeilen.length;
+    appStarten({ BEWEIS_USERDATA: profilAda });
+    await anmeldefensterDa();
+    await anmeldenAls(ADA, PASSWORT);
+    await hauptfensterDa(alle3);
+    const reiter10 = await marketingOeffnen();
+    const offen10 = await wartenOderNicht('Probedienst im Marketing-Reiter', async () => {
+      const s = await stand();
+      return s && s.inhalte.some((i) => i.titel === PROBE_TITEL) ? s : null;
+    }, 30_000);
+    await schlaf(1000); // was nach dem Laden noch kommt, zaehlt mit
+    const seit10 = probeSeit(vor10);
+    const s10 = offen10 || (await stand());
+    // ein Inhalt ohne Titel nennt seine Adresse als Titel: die wird nicht gedruckt
+    const titel10 = s10 ? s10.inhalte.map((i) => (/:\/\/|^[a-z-]+:|127\.0\.0\.1|localhost/i.test(i.titel) ? '(ohne Titel)' : i.titel)).filter(Boolean) : [];
+    punkt(10, 'angemeldet als ada: der Marketing-Reiter zeigt den Probedienst, eingelassen ueber die Anmeldung, nicht ueber den Schluessel',
+      reiter10 === true && Boolean(offen10) && seit10.includes('probe 200 zugang') && !seit10.includes('probe 200 alt'),
+      `Titel: ${titel10.join(' | ') || 'keiner'}; Probedienst: ${probeKurz(seit10)}`);
+
     // 8 ─ der Zugangsdienst ist weg
     await appBeenden();
     await vorschauBeenden();
@@ -448,15 +561,35 @@ async function lauf() {
     };
     durchsuche(ordner, suche, 'Passwort');
     durchsuche(userData, klartext, 'Anmeldung im Klartext');
+    if (fs.existsSync(profilAda)) durchsuche(profilAda, klartext, 'Anmeldung im Klartext');
+    // Die Ausgabe des Probedienstes (stdout und stderr): nur "probe <status> <ueber>", kein Passwort, kein
+    // Schluessel, keine Anmeldung, keine Adresse
+    await probeBeenden();
+    const probeAusgabe = probeZeilen.concat(probeRest ? [probeRest] : []);
+    const probeText = Buffer.from(probeAusgabe.join('\n') + '\n' + probeFehler, 'utf8');
+    const geheim = [PASSWORT, FALSCH, altSchluessel, ERNEUERN, 'Bearer', 'eyJ', '127.0.0.1', 'localhost', String(probePort), String(zugangPort)];
+    for (const wert of geheim) if (probeText.includes(Buffer.from(wert, 'utf8'))) funde.push('ein geheimer Wert oder eine Adresse in der Ausgabe des Probedienstes');
+    // stderr: nur die gebuendelte Zeile des Einlasses (einlass.py, Stufe melden), auch sie ohne Wert und Adresse
+    const einlassZeilen = probeFehler.split(/\r?\n/).filter((z) => z.trim());
+    const probeFremd = probeAusgabe.filter((z) => !PROBE_ZEILE.test(z)).length + einlassZeilen.filter((z) => !EINLASS_ZEILE.test(z)).length;
+    if (probeFremd) funde.push(`${probeFremd} Zeilen anderer Form in der Ausgabe des Probedienstes`);
+    // Der alte Schluessel steht nur in seiner eigenen Datei, sonst nirgends im Ordner des Laufs
+    const vorher9 = funde.length;
+    durchsuche(ordner, [Buffer.from(altSchluessel, 'utf8'), Buffer.from(altSchluessel, 'utf16le')], 'Schluessel');
+    for (let i = funde.length - 1; i >= vorher9; i--) if (funde[i] === `Schluessel in ${path.relative(ordner, altDatei)}`) funde.splice(i, 1);
     const gespeichert = fs.existsSync(path.join(userData, 'zugang', 'anmeldung.bin'));
-    punkt(9, 'Passwort in keiner Ausgabe und keiner Datei; die Anmeldung liegt nur verschluesselt im Profil',
-      funde.length === 0 && gespeichert && fs.statSync(log).size > 0, funde.length ? funde.join('; ') : `${dateien} Dateien durchsucht`);
+    punkt(9, 'Passwort und Schluessel in keiner Ausgabe und keiner Datei; die Anmeldung liegt nur verschluesselt im Profil; der Probedienst druckt keinen Wert',
+      funde.length === 0 && gespeichert && fs.statSync(log).size > 0 && probeAusgabe.length > 0,
+      funde.length ? [...new Set(funde)].join('; ')
+        : `${dateien} Dateien und ${probeAusgabe.length + einlassZeilen.length} Zeilen des Probedienstes durchsucht; Einlass meldete: `
+          + `${einlassZeilen.map((z) => z.replace(/^zugang-einlass /, '')).join(', ') || 'nichts'}`);
   } catch (err) {
     abbruch = err;
   } finally {
     await appBeenden().catch(() => {});
     for (const pid of pids) if (lebt(pid)) { try { process.kill(pid); } catch { /* schon weg */ } }
     await vorschauBeenden().catch(() => {});
+    await probeBeenden().catch(() => {});
     if (fehler === 0 && !abbruch && !process.env.BEWEIS_BEHALTEN) {
       try { fs.rmSync(ordner, { recursive: true, force: true }); } catch { /* noch belegt */ }
     } else {
