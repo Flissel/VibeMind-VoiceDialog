@@ -4,8 +4,9 @@
  * Fehlgeschlagen, Archiv; finished reels play in the card).
  *
  * The marketing page is the one the Marketing space already embeds (external-spaces.js): same
- * address (MARKETING_UI_URL), same key (MARKETING_UI_KEY as Bearer), added here in the main
- * process and only to requests of that page itself; the page never sees the key. It runs in its
+ * address (MARKETING_UI_URL), same key (MARKETING_UI_KEY as Bearer) or, with the sign-in of the app
+ * on, that sign-in instead, added here in the main process and only to requests of that page itself;
+ * the page never sees the value. It runs in its
  * own session (one request listener per session), stays on its own origin and opens anything else
  * in the browser. No new interface of the service is used.
  *
@@ -24,13 +25,16 @@ const MARKETING_PARTITION = 'persist:video-marketing';
 const MARKETING_PFAD = '/oberflaeche/reels';
 const HINT = 'Die Videos kommen vom Marketing-Dienst, der außerhalb der App läuft. Sobald er gestartet ist, „Aus dem Marketing" erneut wählen.';
 
-/** Where the reels of the marketing service are, with its key; null when no address is known. */
-function marketingTarget(env = process.env) {
+/**
+ * Where the reels of the marketing service are, with its key or the sign-in of the app (bearer, see
+ * authFor in external-spaces.js); null when no address is known.
+ */
+function marketingTarget(env = process.env, bearer = null, logger = console) {
   const space = resolveSpaces(env).find((s) => s.id === 'marketing');
   if (!space || !space.url) return null;
   let url;
   try { url = new URL(MARKETING_PFAD, space.url); } catch (_) { return null; }
-  return { url: url.href, origin: url.origin, auth: authFor(space, env) };
+  return { url: url.href, origin: url.origin, auth: authFor(space, env, bearer, logger) };
 }
 
 function quelleOf(value) {
@@ -38,12 +42,16 @@ function quelleOf(value) {
 }
 
 class VideoQuellen {
-  constructor({ mainWindow, BrowserView, shell, env = process.env, logger = console, overlayDeps = {}, topOffset = 75 } = {}) {
+  constructor({ mainWindow, BrowserView, shell, env = process.env, logger = console, overlayDeps = {}, topOffset = 75, bearer = null } = {}) {
     this.mainWindow = mainWindow;
     this.BrowserView = BrowserView;
     this.shell = shell;
     this.env = env;
+    // () => the sign-in of this run ('' while there is none), or null when the sign-in is off
+    this.bearer = typeof bearer === 'function' ? bearer : null;
     this.logger = logger;
+    // authFor writes with log(); the logger of the Video manager has info and warn
+    this._authLog = { log: (message) => this.logger.warn(message) };
     this.overlayDeps = overlayDeps;
     this.topOffset = topOffset;
     this.quelle = 'laura';
@@ -77,16 +85,17 @@ class VideoQuellen {
 
   _marketing() {
     if (this.marketingView) return this.marketingView;
-    const target = marketingTarget(this.env);
+    const target = marketingTarget(this.env, this.bearer, this._authLog);
     const view = new this.BrowserView({
       webPreferences: { partition: MARKETING_PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     this.marketingView = view;
     const auth = target && target.auth;
     if (auth) {
+      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header
       view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        callback({ requestHeaders: fromOwnPage(details, auth.origins)
-          ? withAuthorization(details.requestHeaders, auth.header) : details.requestHeaders });
+        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
+        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
       });
     }
     const origins = auth ? auth.origins : (target ? [target.origin] : []);
@@ -106,9 +115,9 @@ class VideoQuellen {
   }
 
   _loadMarketing() {
-    const target = marketingTarget(this.env);
-    const targets = target ? [{ kind: 'url', url: target.url,
-      ...(target.auth ? { headers: { Authorization: target.auth.header } } : {}) }] : [];
+    const target = marketingTarget(this.env, this.bearer, this._authLog);
+    const header = target && target.auth ? target.auth.header() : '';
+    const targets = target ? [{ kind: 'url', url: target.url, ...(header ? { headers: { Authorization: header } } : {}) }] : [];
     this.marketingResult = null;
     this.marketingReady = loadOverlay(this.marketingView.webContents, { space: 'Aus dem Marketing', targets, hint: HINT },
       { ...this.overlayDeps, onResult: (result) => { this.marketingResult = result; } });

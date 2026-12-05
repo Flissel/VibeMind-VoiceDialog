@@ -46,7 +46,7 @@ test('a key is attached to the address of its own space only, and never override
     const sales = resolveSpaces({ SALES_UI_URL: 'https://sales.example.test/' }).find((s) => s.id === 'sales');
 
     const auth = authFor(openfang, env);
-    assert.equal(auth.header, 'Bearer geheim-123');
+    assert.equal(auth.header(), 'Bearer geheim-123');
     assert.deepEqual(auth.urls, [
         'http://127.0.0.1:4200/*', 'ws://127.0.0.1:4200/*', 'http://localhost:4200/*', 'ws://localhost:4200/*',
     ]);
@@ -240,7 +240,7 @@ test('main process, preload, scene and page are wired to the one manager', () =>
     const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
     const main = read('main.js');
 
-    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche \}\)/);
+    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche, bearer: [^\n]+\}\)/);
     assert.match(main, /ipcMain\.handle\('get-external-spaces'/);
     assert.match(main, /ipcMain\.on\('show-external-space'/);
     // Every other overlay hides the external ones when it opens.
@@ -259,7 +259,7 @@ test('Marketing sends its key to its own address only; without the variable noth
     assert.equal(marketing.bearerEnv, 'MARKETING_UI_KEY');
 
     const auth = authFor(marketing, env);
-    assert.equal(auth.header, 'Bearer erfunden-456');
+    assert.equal(auth.header(), 'Bearer erfunden-456');
     assert.deepEqual(auth.urls, ['https://marketing.example.test:8460/*', 'wss://marketing.example.test:8460/*']);
     for (const other of ['https://sales.example.test/', 'https://marketing.example.test/', 'http://marketing.example.test:8460/']) {
         assert.ok(!auth.urls.some((pattern) => other.startsWith(pattern.slice(0, -1))), other);
@@ -336,6 +336,130 @@ test('the key goes only with requests of the space\'s own page; a view with a ke
     salesView._load = (id) => { salesView.views.get(id).result = { ok: true }; };
     salesView.show('sales');
     assert.equal(electron.made[1].webContents.handlers['will-navigate'], undefined);
+});
+
+// ---- the sign-in of the app (anmeldung-start.js) instead of the fixed key ----
+
+const KEY_ENV = { MARKETING_UI_URL: 'https://marketing.example.test/mockup/', MARKETING_UI_KEY: 'erfunden-456' };
+const marketingOf = (env) => resolveSpaces(env).find((s) => s.id === 'marketing');
+const lines = () => { const list = []; return { list, log: (m) => list.push(String(m)) }; };
+
+test('authFor: without a sign-in the key goes as before', () => {
+    const marketing = marketingOf(KEY_ENV);
+    for (const bearer of [null, undefined]) {
+        const auth = authFor(marketing, KEY_ENV, bearer);
+        assert.equal(auth.art, 'schluessel');
+        assert.equal(typeof auth.header, 'function');
+        assert.equal(auth.header(), 'Bearer erfunden-456');
+        assert.equal(auth.header(), 'Bearer erfunden-456', 'the same value on every call');
+        assert.deepEqual(auth.origins, ['https://marketing.example.test']);
+    }
+    // a space with a key but without the mark keeps sending its key, even with a sign-in
+    const probe = { id: 'probe', label: 'Probe', bearerEnv: 'OPENFANG_API_KEY', url: 'http://127.0.0.1:4200/' };
+    const auth = authFor(probe, { OPENFANG_API_KEY: 'geheim-123' }, () => 'a1');
+    assert.equal(auth.art, 'schluessel');
+    assert.equal(auth.header(), 'Bearer geheim-123');
+});
+
+test('authFor: with a sign-in the marketing space sends the sign-in, never the key', () => {
+    const marketing = marketingOf(KEY_ENV);
+    assert.equal(marketing.anmeldung, true, 'the marketing service takes the sign-in');
+    const auth = authFor(marketing, KEY_ENV, () => 'a1');
+    assert.equal(auth.art, 'anmeldung');
+    assert.equal(auth.header(), 'Bearer a1');
+    assert.deepEqual(auth.origins, ['https://marketing.example.test']);
+    assert.deepEqual(auth.urls, ['https://marketing.example.test/*', 'wss://marketing.example.test/*']);
+    assert.doesNotMatch(auth.header(), /erfunden-456/);
+
+    const none = authFor(marketing, KEY_ENV, () => '');
+    assert.equal(none.art, 'anmeldung');
+    assert.equal(none.header(), '', 'no sign-in right now: nothing, and never the key instead');
+    assert.equal(authFor(marketing, { MARKETING_UI_URL: KEY_ENV.MARKETING_UI_URL }, () => 'a1').header(), 'Bearer a1',
+        'the sign-in does not need the key in the environment');
+});
+
+test('authFor: the header follows a renewed sign-in', () => {
+    let current = 'a1';
+    const auth = authFor(marketingOf(KEY_ENV), KEY_ENV, () => current);
+    assert.equal(auth.header(), 'Bearer a1');
+    current = 'a2';
+    assert.equal(auth.header(), 'Bearer a2');
+});
+
+test('authFor: the sign-in does not travel over plain http to another machine', () => {
+    const log = lines();
+    const plain = marketingOf({ MARKETING_UI_URL: 'http://marketing.example.test/' });
+    assert.equal(authFor(plain, { MARKETING_UI_KEY: 'erfunden-456' }, () => 'a1', log), null);
+    assert.equal(log.list.length, 1, 'one line in the log');
+    assert.match(log.list[0], /Marketing/);
+    assert.doesNotMatch(log.list[0], /example\.test|:\/\/|a1|erfunden-456/, 'no address, no value');
+
+    for (const address of ['https://marketing.example.test/', 'http://127.0.0.1:5510/', 'http://localhost:5510/', 'http://[::1]:5510/']) {
+        const auth = authFor(marketingOf({ MARKETING_UI_URL: address }), {}, () => 'a1', log);
+        assert.ok(auth, address);
+        assert.equal(auth.header(), 'Bearer a1', address);
+    }
+    assert.equal(log.list.length, 1, 'nothing more is logged for the allowed ways');
+});
+
+test('authFor: a space without the mark keeps its own way', () => {
+    const env = { ...KEY_ENV, SALES_UI_URL: 'https://sales.example.test/', LEARNING_UI_URL: 'https://l.example.test/', EVENT_UI_URL: 'https://e.example.test/' };
+    for (const id of ['sales', 'learning', 'events']) {
+        assert.equal(authFor(resolveSpaces(env).find((s) => s.id === id), env, () => 'a1'), null, id);
+    }
+});
+
+function signInManager(bearer, env = KEY_ENV) {
+    const electron = fakeElectron();
+    const log = lines();
+    const checks = [];
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env, bearer,
+    });
+    manager._load = (id) => { checks.push(manager._targets(manager.spaces.get(id))); manager.views.get(id).result = { ok: true }; };
+    manager.show('marketing');
+    return { electron, log, checks, manager, view: electron.made[0] };
+}
+
+test('the view asks for the header on every request', () => {
+    let current = 'a1';
+    const { view, log, checks, manager } = signInManager(() => current);
+    const own = 'https://marketing.example.test/mockup/';
+    const page = (url) => ({ getURL: () => url });
+    const send = (details) => { let sent; view.hooks[0].handler(details, (r) => { sent = r; }); return sent.requestHeaders; };
+
+    assert.equal(view.hooks.length, 1);
+    assert.equal(checks[0][0].headers.Authorization, 'Bearer a1', 'the check before loading sends the sign-in too');
+    assert.equal(send({ requestHeaders: {}, resourceType: 'xhr', webContents: page(own), frame: { url: own } }).Authorization, 'Bearer a1');
+    current = 'a2';
+    assert.equal(send({ requestHeaders: {}, resourceType: 'xhr', webContents: page(own), frame: { url: own } }).Authorization, 'Bearer a2');
+    assert.equal(manager._targets(manager.spaces.get('marketing'))[0].headers.Authorization, 'Bearer a2');
+    assert.deepEqual(send({ requestHeaders: { Accept: '*/*' }, resourceType: 'xhr', webContents: page('https://fremd.example.test/') }),
+        { Accept: '*/*' }, 'a foreign page gets nothing');
+
+    // the view stays on its own address, as with the key
+    let stopped = false;
+    view.webContents.handlers['will-navigate']({ preventDefault: () => { stopped = true; } }, 'https://fremd.example.test/');
+    assert.equal(stopped, true);
+    assert.ok(log.list.includes('[ExternalSpaces] Marketing: Anmeldung wird mitgegeben'), log.list.join('\n'));
+    assert.doesNotMatch(log.list.join('\n'), /a1|a2|erfunden-456|MARKETING_UI_KEY|example\.test/);
+});
+
+test('no header is set while there is no valid sign-in', () => {
+    const { view, checks } = signInManager(() => '');
+    const own = 'https://marketing.example.test/mockup/';
+    let sent;
+    view.hooks[0].handler({ requestHeaders: { Accept: '*/*' }, resourceType: 'xhr', webContents: { getURL: () => own }, frame: { url: own } }, (r) => { sent = r; });
+    assert.deepEqual(sent.requestHeaders, { Accept: '*/*' }, 'no Authorization, and not the key');
+    view.hooks[0].handler({ requestHeaders: {}, resourceType: 'mainFrame', webContents: { getURL: () => '' } }, (r) => { sent = r; });
+    assert.deepEqual(sent.requestHeaders, {});
+    assert.equal(checks[0][0].headers, undefined, 'the check before loading sends nothing either');
+});
+
+test('the key path names its variable in the log, never the value', () => {
+    const { log } = signInManager(undefined);
+    assert.ok(log.list.includes('[ExternalSpaces] Marketing: Schluessel aus MARKETING_UI_KEY wird mitgegeben'), log.list.join('\n'));
+    assert.doesNotMatch(log.list.join('\n'), /erfunden-456/);
 });
 
 // ---- custom spaces (custom-spaces.js) ----
@@ -742,7 +866,7 @@ test('applyCustomSpacesChange: reloads, refreshes the manager and tells the wind
 
 test('main.js watches the custom spaces file after the manager is made and closes the watch on shutdown', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-    const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche })');
+    const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: ');
     const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });');
     const watch = main.indexOf('const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);');
     const first = main.indexOf('followCustom.onChange();', watch);

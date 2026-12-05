@@ -86,6 +86,7 @@ class VideoManager {
       ? new VideoQuellen({
         mainWindow: this.mainWindow, BrowserView: this.BrowserView, shell: this.shell,
         env: dependencies.env || process.env, logger: this.logger, overlayDeps: this._overlayDeps, topOffset: this.topOffset,
+        bearer: dependencies.bearer || null,
       })
       : null;
 

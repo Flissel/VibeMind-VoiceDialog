@@ -60,7 +60,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 test('the reels page of the marketing service, at the address and with the key of the Marketing space', () => {
   const t = marketingTarget(ENV);
   assert.equal(t.url, 'https://marketing.example.test/oberflaeche/reels');
-  assert.equal(t.auth.header, 'Bearer test-marketing-ui-key');
+  assert.equal(t.auth.header(), 'Bearer test-marketing-ui-key');
   assert.deepEqual(t.auth.origins, ['https://marketing.example.test']);
   assert.equal(marketingTarget({ MARKETING_UI_URL: 'http://127.0.0.1:5510/x/' }).auth, null, 'no key, no header');
   assert.equal(quelleOf('marketing'), 'marketing');
@@ -110,6 +110,63 @@ test('"Aus dem Marketing" shows the reels page in its own session, with the key 
 
   assert.equal(v.chooseSource(bar.webContents, 'laura'), true);
   assert.deepEqual(h.attached(), [bar, laura]);
+});
+
+test('video sources use the sign-in the same way', async () => {
+  let current = 'a1';
+  const bearer = () => current;
+  const t = marketingTarget(ENV, bearer);
+  assert.equal(t.auth.art, 'anmeldung');
+  assert.equal(t.auth.header(), 'Bearer a1');
+  const lines = [];
+  assert.equal(marketingTarget({ MARKETING_UI_URL: 'http://marketing.example.test/x/' }, bearer, { log: (m) => lines.push(m) }).auth, null,
+    'never over plain http to another machine');
+  assert.equal(lines.length, 1);
+
+  const h = harness();
+  const checked = [];
+  const overlayDeps = { ...h.overlayDeps, fetchImpl: async (url, options) => { checked.push(options.headers); return h.overlayDeps.fetchImpl(url, options); } };
+  const q = new VideoQuellen({ mainWindow: h.mainWindow, BrowserView: h.FakeBrowserView, shell: h.shell, env: ENV, logger: quiet, overlayDeps, bearer });
+  q.show({ setBounds() {} });
+  const [bar] = h.views;
+  assert.equal(q.choose(bar.webContents, 'marketing'), true);
+  const mk = h.views[1];
+  await q.marketingReady;
+  assert.deepEqual(checked.at(-1), { Authorization: 'Bearer a1' }, 'the check before loading sends the sign-in');
+
+  const reels = 'https://marketing.example.test/oberflaeche/reels';
+  const ask = (details) => new Promise((r) => mk.headerFn(details, r));
+  assert.equal((await ask({ resourceType: 'media', requestHeaders: {}, frame: { url: reels } })).requestHeaders.Authorization, 'Bearer a1');
+  current = 'a2';
+  assert.equal((await ask({ resourceType: 'media', requestHeaders: {}, frame: { url: reels } })).requestHeaders.Authorization, 'Bearer a2',
+    'asked on every request');
+  assert.equal((await ask({ resourceType: 'subFrame', requestHeaders: {}, frame: { url: 'https://fremd.example.test/' } })).requestHeaders.Authorization, undefined);
+  current = '';
+  const without = await ask({ resourceType: 'media', requestHeaders: { Accept: '*/*' }, frame: { url: reels } });
+  assert.deepEqual(without.requestHeaders, { Accept: '*/*' }, 'no sign-in right now: no header, and not the key');
+
+  let prevented = false;
+  mk.handlers['will-navigate']({ preventDefault: () => { prevented = true; } }, 'https://fremd.example.test/x');
+  assert.equal(prevented, true, 'stays on its own address');
+
+  // plain http to another machine: no hook, no header; the Video manager's logger (info, warn) gets one line
+  const h2 = harness();
+  const warned = [];
+  const plain = new VideoQuellen({ mainWindow: h2.mainWindow, BrowserView: h2.FakeBrowserView, shell: h2.shell,
+    env: { MARKETING_UI_URL: 'http://marketing.example.test/x/' }, logger: { info() {}, warn: (m) => warned.push(m) }, overlayDeps: h2.overlayDeps, bearer });
+  plain.show({ setBounds() {} });
+  plain.choose(h2.views[0].webContents, 'marketing');
+  await plain.marketingReady;
+  assert.equal(h2.views[1].headerFn, undefined);
+  assert.ok(warned.length >= 1);
+  assert.doesNotMatch(warned.join('\n'), /example\.test|:\/\/|a1/);
+
+  // the Video manager hands its bearer dependency on to the video sources
+  const h3 = harness();
+  const withSignIn = new VideoManager(h3.mainWindow, { BrowserView: h3.FakeBrowserView, shell: h3.shell, logger: quiet, env: ENV,
+    rendererPath: 'C:\\Laura\\index.html', overlayDeps: h3.overlayDeps, bearer });
+  assert.equal(withSignIn.quellen.bearer, bearer);
+  assert.equal(manager(h3).quellen.bearer, null, 'without it the sign-in is off');
 });
 
 test('only the bar may switch; leaving the space hides everything; the choice stays for the next visit', () => {

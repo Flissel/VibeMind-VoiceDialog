@@ -183,7 +183,7 @@ test('one place per port: a second entry with the same port is dropped, the late
 
 test('nothing but the five checked fields reaches the space; the fixed place is used', () => {
     const hostile = entry({
-        preload: 'boese.js', bearerEnv: 'PATH', access: 'learning-huelle', localPage: 'x/index.html', position: [1, 2, 3],
+        preload: 'boese.js', bearerEnv: 'PATH', anmeldung: true, access: 'learning-huelle', localPage: 'x/index.html', position: [1, 2, 3],
         look: 'body{display:none}', pathsEnv: 'PATH', urlEnv: 'PATH', defaultUrl: 'http://192.0.2.9/', expectTitle: '.',
         hint: 'eigener Text', agent: { name: 'Fremd', slug: 'sales', role: 'x' }, file: 'C:\\x', paths: ['/'], custom: false,
         __proto__: { preload: 'geerbt.js' },
@@ -193,7 +193,7 @@ test('nothing but the five checked fields reaches the space; the fixed place is 
     assert.equal(result.length, 1);
     const space = result[0];
     assert.deepEqual(Object.keys(space).sort(), ['agent', 'color', 'custom', 'fassung', 'file', 'hint', 'icon', 'id', 'label', 'paths', 'position', 'url'].sort());
-    for (const name of ['preload', 'bearerEnv', 'access', 'localPage', 'look', 'pathsEnv', 'urlEnv', 'defaultUrl', 'expectTitle']) {
+    for (const name of ['preload', 'bearerEnv', 'anmeldung', 'access', 'localPage', 'look', 'pathsEnv', 'urlEnv', 'defaultUrl', 'expectTitle']) {
         assert.equal(Object.hasOwn(space, name), false, name);
     }
     assert.deepEqual(space.position, CUSTOM_PLACES[6201]);
@@ -204,6 +204,13 @@ test('nothing but the five checked fields reaches the space; the fixed place is 
     assert.equal(space.custom, true);
     assert.equal(Object.getPrototypeOf(space).preload, undefined);
     assert.notEqual(space.position, CUSTOM_PLACES[6201], 'a copy, so nobody changes the table');
+});
+
+test('a custom space cannot ask for the sign-in', () => {
+    const { result } = read(list(entry({ anmeldung: true, bearerEnv: 'PATH' })));
+    assert.equal(result.length, 1);
+    assert.equal(Object.hasOwn(result[0], 'anmeldung'), false, 'the field is dropped like bearerEnv');
+    assert.equal(result[0].anmeldung, undefined);
 });
 
 test('a space without the custom prefix in its id never gets through, whatever it is called elsewhere', () => {

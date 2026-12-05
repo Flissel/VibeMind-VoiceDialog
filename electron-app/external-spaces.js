@@ -47,6 +47,7 @@ const EXTERNAL_SPACES = Object.freeze([
     id: 'marketing', label: 'Marketing', icon: '\u{1F4E3}', color: 0xff7eb6, position: [24, 0, 20],
     urlEnv: 'MARKETING_UI_URL', defaultUrl: 'http://127.0.0.1:5510/mockup/', expectTitle: /Marketing/i,
     bearerEnv: 'MARKETING_UI_KEY', // the service answers 401 without it
+    anmeldung: true, // the service takes the sign-in of the app; with the sign-in on, it goes instead of the key
     hint: 'Die Seite kommt vom Marketing-Dienst, der außerhalb der App läuft. Sobald er gestartet ist, den Reiter erneut öffnen.',
     agent: { name: 'Marketing', slug: 'marketing', role: 'Kampagnen und Inhalte' },
   },
@@ -229,15 +230,39 @@ function describeForRenderer(env = process.env, erlaubt = null) {
   }));
 }
 
+/** The two local names and the local IPv6 address: the sign-in may go there over plain http. */
+const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
+
 /**
  * URL patterns and header for the key of a space, or null when it has none.
  * The patterns cover only the origin of the space's own address (http and websocket).
+ * header() gives the value for one request, '' when there is nothing to send (then no header is set).
+ *
+ * bearer: null while the sign-in is off, else () => the sign-in of this run ('' while there is none).
+ * A space marked `anmeldung` then gets the sign-in (art 'anmeldung'), read anew on every call, so a
+ * renewed one goes at once; its key is not sent, not even in place of a missing sign-in. The sign-in
+ * goes only over https or to this machine; another address gets nothing (one log line, no address).
+ * Every other space keeps its key as before (art 'schluessel').
  */
-function authFor(space, env = process.env) {
-  if (!space.bearerEnv || !space.url) return null;
+function authFor(space, env = process.env, bearer = null, logger = console) {
+  if (!space.url) return null;
+  if (typeof bearer === 'function' && space.anmeldung) {
+    const address = new URL(space.url);
+    if (address.protocol !== 'https:' && !OWN_MACHINE.includes(address.hostname)) {
+      logger.log(`[ExternalSpaces] ${space.label || space.id}: Anmeldung geht nur verschluesselt oder an diesen Rechner, wird nicht mitgegeben`);
+      return null;
+    }
+    const header = () => {
+      const value = bearer();
+      return typeof value === 'string' && value ? `Bearer ${value}` : '';
+    };
+    return { ...ownOrigins(space.url), header, art: 'anmeldung' };
+  }
+  if (!space.bearerEnv) return null;
   const key = typeof env[space.bearerEnv] === 'string' ? env[space.bearerEnv].trim() : '';
   if (!key) return null;
-  return { ...ownOrigins(space.url), header: `Bearer ${key}` };
+  const value = `Bearer ${key}`;
+  return { ...ownOrigins(space.url), header: () => value, art: 'schluessel' };
 }
 
 /** The patterns and origins of an address; the two local names count as one place. */
@@ -344,7 +369,7 @@ function backTarget(places, active) {
   return -1;
 }
 
-/** Adds the key unless the page already sent its own Authorization header. */
+/** Adds the header (key or sign-in) unless the page already sent its own Authorization header. */
 function withAuthorization(requestHeaders, header) {
   const has = Object.keys(requestHeaders || {}).some((name) => name.toLowerCase() === 'authorization');
   return has ? requestHeaders : { ...requestHeaders, Authorization: header };
@@ -373,6 +398,8 @@ class ExternalSpaceManager {
     this._now = dependencies.now || Date.now;
     // () => the spaces the signed-in person may use, or null when the sign-in is off
     this._erlaubt = dependencies.erlaubt || (() => null);
+    // () => the sign-in of this run ('' while there is none), or null when the sign-in is off (authFor)
+    this._bearer = typeof dependencies.bearer === 'function' ? dependencies.bearer : null;
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
@@ -431,12 +458,11 @@ class ExternalSpaceManager {
     // the access cookie it would see the refusal (403) that the signed-in page never gets.
     const cookie = this._issued.get(space.id);
     if (cookie) target.headers = { Cookie: `${cookie.name}=${cookie.value}` };
-    // The same for a key: the view sends it (onBeforeSendHeaders), so the check sends it too.
-    // The target is the space's own address or a page of it, never another origin.
-    const auth = authFor(space, this._env);
-    if (auth && new URL(target.url).origin === new URL(space.url).origin) {
-      target.headers = { ...(target.headers || {}), Authorization: auth.header };
-    }
+    // The same for a key or the sign-in: the view sends it (onBeforeSendHeaders), so the check sends
+    // it too. The target is the space's own address or a page of it, never another origin.
+    const auth = authFor(space, this._env, this._bearer, this._log);
+    const header = auth && new URL(target.url).origin === new URL(space.url).origin ? auth.header() : '';
+    if (header) target.headers = { ...(target.headers || {}), Authorization: header };
     return [target];
   }
 
@@ -460,16 +486,17 @@ class ExternalSpaceManager {
       applyVibeMindLook(view.webContents, space.id, { extraCss: space.look, accentRgb: rgbOf(space.color),
         logger: { warn: (m) => this._log.log(m) } });
     }
-    const auth = authFor(space, this._env);
+    const auth = authFor(space, this._env, this._bearer, this._log);
     if (auth) {
+      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header
       view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        callback({ requestHeaders: fromOwnPage(details, auth.origins)
-          ? withAuthorization(details.requestHeaders, auth.header) : details.requestHeaders });
+        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
+        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
       });
-      this._log.log(`[ExternalSpaces] ${space.label}: Schluessel aus ${space.bearerEnv} wird mitgegeben`);
+      this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
     }
-    // A view that carries a key, and the view of a custom space (generated code), stays on its own
-    // origin; another address opens in the browser. No header is added for a custom space.
+    // A view that carries a key or the sign-in, and the view of a custom space (generated code), stays
+    // on its own origin; another address opens in the browser. No header is added for a custom space.
     const stayOn = auth ? auth.origins : (space.custom && space.url ? ownOrigins(space.url).origins : null);
     if (stayOn) {
       const stay = (event, url) => {

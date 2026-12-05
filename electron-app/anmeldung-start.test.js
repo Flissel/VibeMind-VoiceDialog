@@ -278,12 +278,20 @@ test('main.js: the sign-in comes before anything else of the app starts, the win
     assert.match(main, /ipcMain\.handle\('get-space-switches', \(\) => verborgeneBereiche\(process\.env, erlaubteBereiche\(\), allSpaceIds\(process\.env\)\)\)/);
     assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\)\)\)/);
     assert.match(main, /ipcMain\.handle\('get-start-space'/);
-    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche \}\)/);
+    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche, bearer: /);
     assert.match(main, /followCustomSpaces\(\{ env: process\.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche \}\)/);
 
     // the timer of the session ends with the app
     const quit = main.indexOf("app.on('before-quit'");
     assert.match(main.slice(quit, quit + 400), /if \(anmeldung\) anmeldung\.stoppen\(\);/);
+});
+
+test('main.js hands the sign-in to the spaces', () => {
+    const main = read('main.js');
+    const bearer = 'bearer: anmeldung.an ? () => anmeldung.bearer() : null';
+    assert.ok(main.includes(`externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, ${bearer} });`), 'the external spaces');
+    assert.ok(main.includes(`videoManager = new VideoManager(mainWindow, { ${bearer} });`), 'the video sources');
+    assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*bearer: dependencies\.bearer/, 'handed on to the video sources');
 });
 
 test('main.js: only the main window may ask for the account and open its menu', () => {

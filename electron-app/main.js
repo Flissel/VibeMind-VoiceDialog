@@ -3268,7 +3268,7 @@ app.whenReady().then(async () => {
         mirofishManager = new MiroFishManager(mainWindow);
     });
     await startupPolicy.runExternalStartup('External spaces', async () => {
-        externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche });
+        externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: anmeldung.an ? () => anmeldung.bearer() : null });
         // The custom spaces file may change while the app runs (custom-spaces-watch.js)
         const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });
         const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);
@@ -3325,7 +3325,7 @@ app.whenReady().then(async () => {
         console.error('[Main] Laura-Host nicht installiert:', err.message);
     }
     try {
-        videoManager = new VideoManager(mainWindow);
+        videoManager = new VideoManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null });
         console.log('[Main] Laura host and VideoManager initialized');
     } catch (err) {
         console.error('[Main] VideoManager nicht verfuegbar:', err.message);
