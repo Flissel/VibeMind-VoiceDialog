@@ -107,7 +107,7 @@ function menue({ zustand, mehrereOrganisationen, tun = {} }) {
 
 /** Switched on without an access service: there is nothing to sign in to, the window only says so. */
 function ruhendeSitzung() {
-  const leer = () => ({ stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '' });
+  const leer = () => ({ stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false });
   const nichts = async () => leer();
   return {
     starten: nichts, erneutVersuchen: nichts, anmelden: nichts, organisationWaehlen: nichts, andereOrganisation: nichts,

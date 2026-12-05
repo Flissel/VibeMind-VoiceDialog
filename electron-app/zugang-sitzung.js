@@ -41,6 +41,7 @@ const TEXT = Object.freeze({
 function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, zeitgeber = { setTimeout, clearTimeout } }) {
   let anmeldung = null;      // what the store holds: tokens, mail, organisation, spaces
   let organisationen = [];   // of the account, as last answered
+  let betreiber = false;     // operator of the whole service, as answered with the organisations of this start
   let stufe = 'offen';
   let meldung = '';
   let wecker = null;
@@ -56,7 +57,16 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
     organisationen: organisationen.map((o) => ({ slug: o.slug, name: o.name })),
     bereiche: anmeldung && stufe === 'angemeldet' ? [...anmeldung.bereiche] : [],
     meldung,
+    verwalten: darfVerwalten(),
   });
+
+  /** Only while signed in: operator, or admin of exactly the chosen organisation. */
+  function darfVerwalten() {
+    if (stufe !== 'angemeldet' || !anmeldung || !anmeldung.organisation) return false;
+    if (betreiber) return true;
+    const gewaehlt = organisationen.find((o) => o.slug === anmeldung.organisation.slug);
+    return Boolean(gewaehlt && gewaehlt.admin === true);
+  }
 
   /** One thing at a time: a timer tick never runs into a sign-in or a sign-out. */
   function nacheinander(tun) {
@@ -91,6 +101,7 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
   function vergessen() {
     anmeldung = null;
     organisationen = [];
+    betreiber = false;
     try {
       speicher.verwerfen();
     } catch (_) { /* a file that stays is refused when it is read */ }
@@ -192,6 +203,7 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
       return ohneAntwort();
     }
     organisationen = o.organisationen;
+    betreiber = o.betreiber === true;
     if (!organisationen.length) {
       await abmeldenStill();
       return setze('offen', TEXT.keineOrganisation);
@@ -208,6 +220,7 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
 
   async function starten() {
     wecken(null);
+    betreiber = false; // only an answer of this start makes an operator
     const gespeichert = speicher.lesen();
     if (!gespeichert) {
       anmeldung = null;
@@ -233,6 +246,7 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
 
   async function anmelden(mail, passwort) {
     wecken(null);
+    betreiber = false;
     const adresse = String(mail || '').trim().toLowerCase();
     const r = await client.anmelden(adresse, passwort);
     if (!r.ok) {

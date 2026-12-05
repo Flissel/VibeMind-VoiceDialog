@@ -75,7 +75,7 @@ function welt({ ablage = null, wahl = '' } = {}) {
 test('rule 1: nothing stored means the sign-in window', async () => {
     const w = welt();
     const bild = await w.sitzung.starten();
-    assert.deepEqual(bild, { stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '' });
+    assert.deepEqual(bild, { stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false });
     assert.deepEqual(w.rufe, []);
     assert.equal(w.sitzung.bearer(), '');
 });
@@ -445,6 +445,79 @@ test('the password is kept nowhere', async () => {
     await w.sitzung.anmelden('ada@example.invalid', 'streng-geheim-9');
     assert.ok(!JSON.stringify(w.ablage).includes('streng-geheim-9'));
     assert.ok(!JSON.stringify(w.sitzung.zustand()).includes('streng-geheim-9'));
+});
+
+test('verwalten: Betreiber, nicht Admin der gewaehlten Organisation', async () => {
+    const w = welt();
+    w.antwort.organisationen = () => ({ ok: true, betreiber: true, organisationen: [ACME] });
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.equal(bild.verwalten, true);
+    assert.equal(w.sitzung.zustand().verwalten, true);
+});
+
+test('verwalten: Admin der gewaehlten Organisation', async () => {
+    const w = welt();
+    w.organisationen = [ZWEI];
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.deepEqual(bild.organisation, { slug: 'zwei', name: 'Zwei' });
+    assert.equal(bild.verwalten, true);
+});
+
+test('verwalten: nur Mitglied', async () => {
+    const w = welt();
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.equal(bild.verwalten, false);
+});
+
+test('verwalten: Admin einer anderen Organisation als der gewaehlten', async () => {
+    const w = welt({ wahl: 'acme' });
+    w.organisationen = [ACME, ZWEI];
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.deepEqual(bild.organisation, { slug: 'acme', name: 'Acme' });
+    assert.equal(bild.verwalten, false);
+});
+
+test('verwalten: Stufe wahl', async () => {
+    const w = welt();
+    w.antwort.organisationen = () => ({ ok: true, betreiber: true, organisationen: [ACME, ZWEI] });
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'wahl');
+    assert.equal(bild.verwalten, false);
+});
+
+test('verwalten: Start ohne Antwort mit gespeicherter Anmeldung', async () => {
+    const w = welt({ ablage: gespeichert() });
+    w.antwort.organisationen = () => AUS;
+    const bild = await w.sitzung.starten();
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.equal(bild.verwalten, false);
+});
+
+test('verwalten: Betreiber wird beim Abmelden und neuen Anmelden vergessen', async () => {
+    const w = welt();
+    w.antwort.organisationen = () => ({ ok: true, betreiber: true, organisationen: [ACME] });
+    assert.equal((await w.sitzung.anmelden('ada@example.invalid', 'geheim')).verwalten, true);
+    await w.sitzung.abmelden();
+    assert.equal(w.sitzung.zustand().verwalten, false);
+
+    // a second person without the role: the flag of the first one does not carry over
+    await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    w.antwort.organisationen = () => ({ ok: true, betreiber: false, organisationen: [ACME] });
+    const zweite = await w.sitzung.anmelden('ben@example.invalid', 'geheim');
+    assert.equal(zweite.stufe, 'angemeldet');
+    assert.equal(zweite.verwalten, false);
+
+    // a new start without an answer does not keep an operator flag from earlier in this run
+    w.antwort.organisationen = () => ({ ok: true, betreiber: true, organisationen: [ACME] });
+    assert.equal((await w.sitzung.anmelden('ada@example.invalid', 'geheim')).verwalten, true);
+    w.antwort.organisationen = () => AUS;
+    const ohne = await w.sitzung.erneutVersuchen();
+    assert.equal(ohne.stufe, 'angemeldet');
+    assert.equal(ohne.verwalten, false);
 });
 
 test('stopping clears the timer', async () => {
