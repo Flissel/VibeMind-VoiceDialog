@@ -82,6 +82,17 @@ const EXTERNAL_SPACES = Object.freeze([
     hint: 'Die Seite kommt vom Abrechnungs-Dienst, der außerhalb der App läuft. Ist keine Adresse eingetragen, ist er noch nicht eingerichtet; sobald er läuft, den Reiter erneut öffnen.',
     agent: { name: 'Abrechnung', slug: 'abrechnung', role: 'Preise und Angebote' },
   },
+  {
+    // The admin page of the access service. A role space (zugang-bereiche.js): only for the operator and
+    // the admins of the signed-in organisation, never with the sign-in off.
+    // Placed west of Events: at least 8 units from every space (space-models.test.js).
+    id: 'verwaltung', label: 'Verwaltung', icon: '\u{1F511}', color: 0x90a4ae, position: [-26, 0, 18],
+    urlEnv: 'VIBEMIND_ZUGANG_URL', urlPfad: 'verwaltung', expectTitle: /verwalten/i,
+    // No bearerEnv: the page goes only with the sign-in of the app.
+    anmeldung: true,
+    hint: 'Die Seite kommt vom Zugangsdienst. Ist er nicht erreichbar, den Reiter später erneut öffnen.',
+    agent: { name: 'Verwaltung', slug: 'verwaltung', role: 'Organisationen, Mitglieder, Schlüssel' },
+  },
 ]);
 
 function cleanUrl(value) {
@@ -104,14 +115,21 @@ function parsePaths(value) {
     .filter((entry) => PAGE.test(entry) && !entry.startsWith('//') && !entry.split('/').includes('..'));
 }
 
+/** A page below a base address: "https://h/zugang" + "verwaltung" -> "https://h/zugang/verwaltung". */
+function withPath(base, urlPfad) {
+  if (!base || !urlPfad) return base;
+  return new URL(urlPfad, base.endsWith('/') ? base : base + '/').href;
+}
+
 /**
- * The spaces with their resolved address ('' when none is configured). The custom spaces of the
- * extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
+ * The spaces with their resolved address ('' when none is configured). A space with `urlPfad` gets
+ * that page below the address of its urlEnv (the address names a service, not the page). The custom
+ * spaces of the extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
  */
 function resolveSpaces(env = process.env, logger = console) {
   const listed = EXTERNAL_SPACES.map((space) => ({
     ...space,
-    url: space.urlEnv ? cleanUrl(env[space.urlEnv]) || cleanUrl(space.defaultUrl) : '',
+    url: space.urlEnv ? withPath(cleanUrl(env[space.urlEnv]) || cleanUrl(space.defaultUrl), space.urlPfad) : '',
     file: space.localPage ? path.join(__dirname, space.localPage) : '', // a page shipped with the app
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
   }));
@@ -422,8 +440,8 @@ class ExternalSpaceManager {
   has(id) { return this.spaces.has(id) && this._allowed(id); }
 
   _allowed(id) {
-    const erlaubt = this._erlaubt();
-    return erlaubt === null || erlaubt === undefined || erlaubt.includes(id);
+    // the same rule as for the page: with the sign-in off everything but the role spaces (zugang-bereiche.js)
+    return erlaubteExterne([{ id }], this._erlaubt()).length === 1;
   }
 
   /** A space taken away while it is on screen leaves the screen. Returns its id or null. */

@@ -13,7 +13,7 @@ const { appKeyForSpace } = require('./task-navigation');
 
 test('the external spaces are listed once, each with its own place', () => {
     // OpenFang is not among them: it lives in the Agent Farm.
-    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders', 'abrechnung']);
+    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders', 'abrechnung', 'verwaltung']);
     const places = new Set(EXTERNAL_SPACES.map((s) => s.position.join(',')));
     assert.equal(places.size, EXTERNAL_SPACES.length);
 });
@@ -566,6 +566,58 @@ test('Abrechnung without an address shows the status card that says the service 
     const card = decodeURIComponent(shown[shown.length - 1].slice('data:text/html;charset=utf-8,'.length));
     assert.match(card, /data-status-todo="1">[^<]*noch nicht eingerichtet/);
     assert.equal(manager.views.get('abrechnung').result.ok, false);
+});
+
+// ---- Verwaltung: the admin page of the access service, for operators and admins of the organisation ----
+
+const verwaltungOf = (env) => resolveSpaces(env).find((s) => s.id === 'verwaltung');
+
+test('Verwaltung is listed with its names, takes only the sign-in, has no key and no address of its own', () => {
+    const entry = EXTERNAL_SPACES.find((s) => s.id === 'verwaltung');
+    assert.equal(entry.label, 'Verwaltung');
+    assert.equal(entry.icon, '\u{1F511}');
+    assert.equal(entry.color, 0x90a4ae);
+    assert.equal(entry.urlEnv, 'VIBEMIND_ZUGANG_URL');
+    assert.equal(entry.urlPfad, 'verwaltung');
+    assert.equal('defaultUrl' in entry, false);
+    assert.equal(String(entry.expectTitle), String(/verwalten/i));
+    assert.equal('bearerEnv' in entry, false, 'no key: the page goes only with the sign-in of the app');
+    assert.equal(entry.anmeldung, true);
+    assert.equal(entry.hint, 'Die Seite kommt vom Zugangsdienst. Ist er nicht erreichbar, den Reiter später erneut öffnen.');
+    assert.deepEqual(entry.agent, { name: 'Verwaltung', slug: 'verwaltung', role: 'Organisationen, Mitglieder, Schlüssel' });
+    assert.equal(EXTERNAL_SPACES.findIndex((s) => s.id === 'verwaltung'), EXTERNAL_SPACES.findIndex((s) => s.id === 'abrechnung') + 1, 'after Abrechnung');
+});
+
+test('Verwaltung: the page path goes onto the address of the access service', () => {
+    const v = verwaltungOf;
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' }).url, 'https://h.example.invalid:8173/verwaltung');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang/' }).url, 'https://h.example.invalid/zugang/verwaltung'); // Review Focus 1
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid/zugang' }).url, 'https://h.example.invalid/zugang/verwaltung');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: ' http://127.0.0.1:8173/ ' }).url, 'http://127.0.0.1:8173/verwaltung');
+    assert.equal(v({}).url, '');
+    assert.equal(v({ VIBEMIND_ZUGANG_URL: 'javascript:alert(1)' }).url, '', 'only http and https count');
+    assert.equal(resolveSpaces({ VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' }).find((s) => s.id === 'sales').url, '',
+        'a space without urlPfad is not touched');
+});
+
+test('Verwaltung: the sign-in goes along, with the sign-in off nothing goes', () => {
+    const env = { VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' };
+    const auth = authFor(verwaltungOf(env), {}, () => 'a1', { log() {} });
+    assert.equal(auth.art, 'anmeldung');
+    assert.equal(auth.header(), 'Bearer a1');
+    assert.deepEqual(auth.urls, ['https://h.example.invalid:8173/*', 'wss://h.example.invalid:8173/*']);
+    assert.equal(authFor(verwaltungOf(env), {}, null), null); // Anmeldung aus: nichts
+    assert.equal(authFor(verwaltungOf({}), {}, () => 'a1'), null, 'without an address nothing is sent anywhere');
+});
+
+test('Verwaltung is named to the page only when the list the app goes by holds it', () => {
+    const env = { VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' };
+    assert.equal(describeForRenderer(env).some((s) => s.id === 'verwaltung'), false, 'sign-in off: no tab');
+    assert.equal(describeForRenderer(env, ['ideas', 'sales']).some((s) => s.id === 'verwaltung'), false);
+    const named = describeForRenderer(env, ['verwaltung']);
+    assert.deepEqual(named.map((s) => s.id), ['verwaltung']);
+    assert.equal(named[0].configured, true);
+    assert.doesNotMatch(JSON.stringify(named), /example\.invalid|VIBEMIND_ZUGANG_URL|urlPfad/, 'the renderer learns no address');
 });
 
 // ---- custom spaces (custom-spaces.js) ----

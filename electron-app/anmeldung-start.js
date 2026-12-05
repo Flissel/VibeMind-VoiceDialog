@@ -11,11 +11,12 @@
  *                          away -> it disappears at once. A space added shows after the next start.
  *
  * Switched off (VIBEMIND_ANMELDUNG, the default) nothing is built and every answer is the one the app
- * gave before the sign-in existed: `erlaubt()` is null, which hides nothing.
+ * gave before the sign-in existed: `erlaubt()` is null, which hides nothing but the role spaces
+ * (Verwaltung, zugang-bereiche.js), which exist only with the sign-in.
  */
 const path = require('node:path');
 const einstellungenLesen = require('./zugang-einstellungen').lesen;
-const { verborgeneBereiche, startBereich } = require('./zugang-bereiche');
+const { verborgeneBereiche, startBereich, mitRolle } = require('./zugang-bereiche');
 
 const KEIN_KONTO = Object.freeze({ an: false, mail: '', organisation: '' });
 
@@ -59,7 +60,8 @@ async function vorDemStart({ einstellungen, sitzung, fenster, logger = console }
   }
   if (bild.stufe !== 'angemeldet') bild = await fenster.zeigen('anmelden');
   if (!bild || bild.stufe !== 'angemeldet') return { erlaubt: [], beenden: true };
-  return { erlaubt: [...bild.bereiche], beenden: false };
+  // the areas of the organisation, and Verwaltung only by the role (never from those areas)
+  return { erlaubt: mitRolle(bild.bereiche, bild.verwalten), beenden: false };
 }
 
 function nachDemFenster({ fenster }) {
@@ -83,7 +85,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
       neuStarten(app);
       return;
     }
-    if (!grenze.einschraenken(bild.bereiche)) return;
+    if (!grenze.einschraenken(mitRolle(bild.bereiche, bild.verwalten))) return;
     const ids = alle();
     const hidden = verborgeneBereiche(env, grenze.liste(), ids);
     const fenster = hauptfenster();

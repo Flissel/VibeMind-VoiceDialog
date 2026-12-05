@@ -68,6 +68,40 @@ test('a stored sign-in that still holds: no window at all', async () => {
     assert.deepEqual(fenster.rufe, []);
 });
 
+test('Verwaltung comes with the role, never from the areas of the organisation', async () => {
+    const mitRolle = { ...bild('angemeldet', ['ideas']), verwalten: true };
+    const start = await vorDemStart({ einstellungen: AN, sitzung: fakeSitzung(mitRolle), fenster: fakeFenster(bild('offen')), logger: stumm });
+    assert.deepEqual(start, { erlaubt: ['ideas', 'verwaltung'], beenden: false });
+
+    const ohneRolle = { ...bild('angemeldet', ['ideas', 'verwaltung']), verwalten: false };
+    const ohne = await vorDemStart({ einstellungen: AN, sitzung: fakeSitzung(ohneRolle), fenster: fakeFenster(bild('offen')), logger: stumm });
+    assert.deepEqual(ohne, { erlaubt: ['ideas'], beenden: false });
+
+    // signed in through the window: the same
+    const imFenster = await vorDemStart({ einstellungen: AN, sitzung: fakeSitzung(bild('offen')), fenster: fakeFenster(mitRolle), logger: stumm });
+    assert.deepEqual(imFenster, { erlaubt: ['ideas', 'verwaltung'], beenden: false });
+});
+
+test('Verwaltung while the app runs: the same picture takes nothing away, the role gone takes it away', () => {
+    const mitRolle = { ...bild('angemeldet', ['ideas']), verwalten: true };
+    const sitzung = fakeSitzung(mitRolle);
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'verwaltung']);
+    const gesendet = [];
+    const fenster = { isDestroyed: () => false, webContents: { send: (...args) => gesendet.push(args) } };
+    const manager = { geschlossen: 0, closeDisallowed() { this.geschlossen += 1; } };
+    beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, hauptfenster: () => fenster, externe: () => manager, env: {}, alle: () => ['ideas', 'verwaltung'] });
+
+    sitzung.melde(mitRolle);
+    assert.deepEqual(gesendet, [], 'the same picture: no space_switches_changed');
+    assert.deepEqual(grenze.liste(), ['ideas', 'verwaltung']);
+
+    sitzung.melde({ ...bild('angemeldet', ['ideas', 'verwaltung']), verwalten: false });
+    assert.deepEqual(grenze.liste(), ['ideas'], 'a "verwaltung" among the areas does not keep it');
+    assert.deepEqual(gesendet, [['python-message', { type: 'space_switches_changed', hidden: ['clawport', 'verwaltung'], start: 'ideas' }]]);
+    assert.equal(manager.geschlossen, 1);
+});
+
 test('review focus 1: vorDemStart returns while the window is still open; only nachDemFenster closes it', async () => {
     const sitzung = fakeSitzung(bild('offen'));
     const fenster = fakeFenster(bild('angemeldet', ['ideas']));

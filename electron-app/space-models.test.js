@@ -5,13 +5,14 @@ const path = require('node:path');
 
 const THREE = require('./renderer/lib/three.min.js');
 const { build, triangles, FIGURES } = require('./renderer/space-models');
-const { describeForRenderer } = require('./external-spaces');
+const { describeForRenderer, allSpaceIds } = require('./external-spaces');
 const { sceneEntry } = require('./renderer/external-spaces');
 const { polishObject } = require('./renderer/scene-kit');
 const { pickSpace } = require('./renderer/space-pick');
 
-// The spaces as the renderer gets them from the main process (no address configured).
-const spaces = () => describeForRenderer({});
+// The spaces as the renderer gets them from the main process (no address configured), with every
+// space granted: the role space Verwaltung is named only then (zugang-bereiche.js), and it needs its place too.
+const spaces = () => describeForRenderer({}, allSpaceIds({}));
 const space = (id) => spaces().find((s) => s.id === id);
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
 
@@ -93,6 +94,22 @@ test('Abrechnung stands clear of every other space and of the custom places: at 
     for (const [ox, oz] of [...builtIn, ...listed, ...custom]) {
         const d = Math.hypot(x - ox, z - oz);
         assert.ok(d >= 8, `Abrechnung (${x}, ${z}) is ${d.toFixed(1)} from (${ox}, ${oz})`);
+    }
+});
+
+test('Verwaltung stands clear of every other space and of the custom places: at least 8 units apart', () => {
+    const { CUSTOM_PLACES } = require('./custom-spaces');
+    const builtIn = [...read('renderer', 'multiverse.js').matchAll(/position: new THREE\.Vector3\((-?[\d.]+), 0, (-?[\d.]+)\)/g)]
+        .map((m) => [Number(m[1]), Number(m[2])]);
+    assert.ok(builtIn.length >= 11, `built-in spaces ${builtIn.length}`);
+    const listed = spaces().filter((s) => s.id !== 'verwaltung').map((s) => [s.position[0], s.position[2]]);
+    assert.ok(listed.length >= 6, `listed spaces ${listed.length}`);
+    const custom = Object.values(CUSTOM_PLACES).map(([cx, , cz]) => [cx, cz]);
+    const [x, y, z] = space('verwaltung').position;
+    assert.equal(y, 0);
+    for (const [ox, oz] of [...builtIn, ...listed, ...custom]) {
+        const d = Math.hypot(x - ox, z - oz);
+        assert.ok(d >= 8, `Verwaltung (${x}, ${z}) is ${d.toFixed(1)} from (${ox}, ${oz})`);
     }
 });
 

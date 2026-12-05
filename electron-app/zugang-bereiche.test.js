@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { verborgen, erlaubteExterne, verborgeneBereiche, startBereich } = require('./zugang-bereiche');
+const { verborgen, erlaubteExterne, verborgeneBereiche, startBereich, ROLLEN_BEREICHE, mitRolle } = require('./zugang-bereiche');
 const {
     BUILT_IN_SPACE_IDS, EXTERNAL_SPACES, allSpaceIds, describeForRenderer, applyCustomSpacesChange, pythonMayForward, ExternalSpaceManager,
 } = require('./external-spaces');
@@ -20,7 +20,39 @@ test('of the external spaces only the allowed ones stay', () => {
     const spaces = [{ id: 'sales' }, { id: 'marketing' }, { id: 'custom-eins' }];
     assert.deepEqual(erlaubteExterne(spaces, ['marketing', 'custom-eins', 'ideas']), [{ id: 'marketing' }, { id: 'custom-eins' }]);
     assert.deepEqual(erlaubteExterne(spaces, []), []);
-    assert.equal(erlaubteExterne(spaces, null), spaces);
+    assert.deepEqual(erlaubteExterne(spaces, null), spaces);
+});
+
+test('the role space Verwaltung: only by the role, never from the list of the organisation, never with the sign-in off', () => {
+    assert.deepEqual(ROLLEN_BEREICHE, ['verwaltung']);
+    assert.ok(Object.isFrozen(ROLLEN_BEREICHE));
+    // sign-in off: the role space stays hidden, everything else as before
+    assert.deepEqual(verborgen(['ideas', 'verwaltung'], null), ['verwaltung']);                  // Review Focus 5
+    assert.deepEqual(verborgen(['ideas', 'verwaltung'], undefined), ['verwaltung']);
+    assert.deepEqual(erlaubteExterne([{ id: 'sales' }, { id: 'verwaltung' }], null).map((s) => s.id), ['sales']);
+    assert.deepEqual(verborgeneBereiche({}, null, ['ideas', 'clawport', 'verwaltung']), ['clawport', 'verwaltung']);
+    // sign-in on: the list the app goes by decides, as for every space
+    assert.deepEqual(verborgen(['ideas', 'verwaltung'], ['ideas', 'verwaltung']), []);
+    assert.deepEqual(erlaubteExterne([{ id: 'sales' }, { id: 'verwaltung' }], ['verwaltung']).map((s) => s.id), ['verwaltung']);
+    // the role decides, a "verwaltung" among the areas of the organisation never does
+    assert.deepEqual(mitRolle(['ideas', 'verwaltung'], false), ['ideas']);                       // Review Focus 3
+    assert.deepEqual(mitRolle(['ideas'], true), ['ideas', 'verwaltung']);
+    assert.deepEqual(mitRolle(['ideas', 'verwaltung'], true), ['ideas', 'verwaltung']);
+    assert.deepEqual(mitRolle(['verwaltung', 'ideas', 'verwaltung'], true), ['ideas', 'verwaltung'], 'once, at the end');
+    assert.deepEqual(mitRolle(['ideas'], undefined), ['ideas'], 'no answer about the role: no Verwaltung');
+});
+
+test('with the sign-in off the manager does not open Verwaltung either', () => {
+    const erlaubt = { liste: null };
+    const m = manager(erlaubt);
+    assert.equal(m.has('verwaltung'), false);
+    assert.equal(m.show('verwaltung'), false);
+    assert.equal(m.views.has('verwaltung'), false, 'no view is even made');
+    assert.equal(m.has('sales'), true, 'every other space as before');
+    erlaubt.liste = ['ideas', 'verwaltung'];
+    assert.equal(m.show('verwaltung'), true);
+    erlaubt.liste = ['ideas'];
+    assert.equal(m.closeDisallowed(), 'verwaltung', 'the role taken away: it leaves the screen');
 });
 
 test('everything hidden: the switches of the environment and what is not allowed, each id once', () => {
