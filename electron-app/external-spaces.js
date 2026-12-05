@@ -76,8 +76,9 @@ const EXTERNAL_SPACES = Object.freeze([
     // Placed between Sales and Marketing: at least 8 units from every space (space-models.test.js).
     id: 'abrechnung', label: 'Abrechnung', icon: '\u{1F9FE}', color: 0x4db6ac, position: [30, 0, 11],
     urlEnv: 'ABRECHNUNG_UI_URL', expectTitle: /Abrechnung/i,
-    bearerEnv: 'ABRECHNUNG_UI_KEY', // goes while the sign-in is off
-    anmeldung: true, // the service takes the sign-in of the app; with the sign-in on, it goes instead of the key
+    // No bearerEnv: the service key stays on the service machine and is never set in the app or in an
+    // environment other programs read. The tab works only with the sign-in of the app; with it off, nothing goes.
+    anmeldung: true, // the service takes the sign-in of the app
     hint: 'Die Seite kommt vom Abrechnungs-Dienst, der außerhalb der App läuft. Ist keine Adresse eingetragen, ist er noch nicht eingerichtet; sobald er läuft, den Reiter erneut öffnen.',
     agent: { name: 'Abrechnung', slug: 'abrechnung', role: 'Preise und Angebote' },
   },

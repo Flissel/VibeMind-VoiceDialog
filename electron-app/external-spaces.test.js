@@ -462,17 +462,17 @@ test('the key path names its variable in the log, never the value', () => {
     assert.doesNotMatch(log.list.join('\n'), /erfunden-456/);
 });
 
-// ---- Abrechnung: a service of its own, set up nowhere yet; it takes the sign-in like Marketing ----
+// ---- Abrechnung: a service of its own, set up nowhere yet; it takes only the sign-in of the app ----
 
 const abrechnungOf = (env) => resolveSpaces(env).find((s) => s.id === 'abrechnung');
 
-test('Abrechnung is listed with its names, takes the sign-in and has no address of its own', () => {
+test('Abrechnung is listed with its names, takes the sign-in, has no address and no key of its own', () => {
     const entry = EXTERNAL_SPACES.find((s) => s.id === 'abrechnung');
     assert.equal(entry.label, 'Abrechnung');
     assert.equal(entry.urlEnv, 'ABRECHNUNG_UI_URL');
     assert.equal('defaultUrl' in entry, false, 'the service runs nowhere yet: no address in the code');
     assert.equal(String(entry.expectTitle), String(/Abrechnung/i));
-    assert.equal(entry.bearerEnv, 'ABRECHNUNG_UI_KEY');
+    assert.equal('bearerEnv' in entry, false, 'the service key stays on the service machine, never in the app');
     assert.equal(entry.anmeldung, true);
     assert.deepEqual(entry.agent, { name: 'Abrechnung', slug: 'abrechnung', role: 'Preise und Angebote' });
     assert.match(entry.hint, /noch nicht eingerichtet/, 'the card says the service is not set up yet');
@@ -489,13 +489,11 @@ test('Abrechnung is listed with its names, takes the sign-in and has no address 
     assert.equal(describeForRenderer(env).find((s) => s.id === 'abrechnung').configured, true);
 });
 
-test('Abrechnung: with the sign-in on the sign-in goes instead of the key, only over https or to this machine', () => {
+test('Abrechnung: only the sign-in goes, only over https or to this machine; never a key from the environment', () => {
     const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', ABRECHNUNG_UI_KEY: 'erfunden-789' };
     const abrechnung = abrechnungOf(env);
 
-    const key = authFor(abrechnung, env, null);
-    assert.equal(key.art, 'schluessel', 'sign-in off: the key goes, as for Marketing');
-    assert.equal(key.header(), 'Bearer erfunden-789');
+    assert.equal(authFor(abrechnung, env, null), null, 'sign-in off: nothing goes, even with ABRECHNUNG_UI_KEY set');
 
     const signIn = authFor(abrechnung, env, () => 'a1');
     assert.equal(signIn.art, 'anmeldung');
@@ -534,6 +532,19 @@ test('Abrechnung shows only when the access service names the area "abrechnung"'
     assert.equal(manager.show('abrechnung'), true);
     assert.equal(electron.made[0].options.webPreferences.partition, 'persist:space-abrechnung');
     assert.equal(electron.made[0].hooks.length, 1, 'the view gets the sign-in hook, as Marketing');
+});
+
+test('Abrechnung with the sign-in off: the view sends no header at all, even with ABRECHNUNG_UI_KEY set', () => {
+    const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', ABRECHNUNG_UI_KEY: 'erfunden-789' };
+    const electron = fakeElectron();
+    const log = lines();
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env,
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.show('abrechnung'), true);
+    assert.equal(electron.made[0].hooks.length, 0, 'no header hook: neither a sign-in nor a key');
+    assert.doesNotMatch(log.list.join(' '), /Abrechnung: .*mitgegeben|erfunden-789/);
 });
 
 test('Abrechnung without an address shows the status card that says the service is not set up yet', async () => {
