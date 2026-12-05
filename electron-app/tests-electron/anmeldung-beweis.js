@@ -13,12 +13,13 @@
  * "External spaces" zu (VIBEMIND_E2E_ISOLATED_BLOCKS); die eigenen Spaces kommen aus dem Lauf-Ordner
  * (CUSTOM_SPACES_DATEI), nie aus der Datei des Nutzers.
  *
- * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkt 10 laeuft zwischen 7 und 8, solange die Vorschau lebt:
+ * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkte 10 und 11 laufen zwischen 7 und 8, solange die Vorschau lebt:
  *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert;
- *     der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung
+ *     der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung; kein Reiter Verwaltung
  *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
  *   2 falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer
- *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter
+ *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter; ben ist nur
+ *     Mitglied, also kein Reiter Verwaltung
  *   4 beenden und neu starten: kein Anmeldefenster
  *   5 gespeicherter Rechnerstart eine Stunde verstellt: Anmeldefenster mit der Neustart-Meldung
  *   6 ein Bereich wird entzogen: der Reiter verschwindet, die App laeuft weiter
@@ -30,6 +31,8 @@
  *  10 angemeldet als ada: der Marketing-Reiter zeigt den Probedienst (Titel "Marketing Probedienst"; die
  *     Titelpruefung der App vor dem Laden besteht also), der ueber die Anmeldung einliess (zugang),
  *     nicht ueber den Schluessel (alt)
+ *  11 ada ist Admin von acme: der Reiter Verwaltung ist sichtbar und zeigt die Verwaltung der Vorschau, eingetreten
+ *     ueber die App ("Angemeldet über die App", ohne Formular und ohne Abmelden), mit den Mitgliedern
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -95,6 +98,7 @@ function imElectron() {
     win.webContents.on('did-navigate', (_event, url) => gesehen.push(art(url)));
   });
   const fenster = (art) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && artVon(w) === art);
+  const inhaltMitTitel = (titel) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getTitle() === titel);
 
   const wege = {
     '/stand': async () => ({
@@ -109,10 +113,16 @@ function imElectron() {
       if (!win) return { fehlt: true };
       return { wert: await win.webContents.executeJavaScript(code, true) };
     },
-    '/bild': async ({ art, datei }) => {
-      const win = fenster(art);
-      if (!win) return { fehlt: true };
-      const bild = await win.webContents.capturePage();
+    // im Web-Inhalt mit diesem Titel (die Ansicht eines Reiters ist kein eigenes Fenster)
+    '/inhalt-js': async ({ titel, code }) => {
+      const inhalt = inhaltMitTitel(titel);
+      if (!inhalt) return { fehlt: true };
+      return { wert: await inhalt.executeJavaScript(code, true) };
+    },
+    '/bild': async ({ art, titel, datei }) => {
+      const quelle = titel ? inhaltMitTitel(titel) : (fenster(art) || {}).webContents;
+      if (!quelle) return { fehlt: true };
+      const bild = await quelle.capturePage();
       fs.writeFileSync(datei, bild.toPNG());
       return { breite: bild.getSize().width };
     },
@@ -428,11 +438,12 @@ async function lauf() {
     await schlaf(1000); // was nach dem Einlass noch kommt, zaehlt mit
     const seit0 = probeSeit(vor0);
     const zugang0 = seit0.filter((z) => / zugang$/.test(z)).length;
-    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert; Marketing mit dem Schluessel',
+    const verwaltung0 = ohne.r.alle.includes('verwaltung');
+    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert; Marketing mit dem Schluessel; kein Reiter Verwaltung',
       !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && fehlen.join() === 'clawport' && !fs.existsSync(path.join(userData, 'zugang'))
-        && reiter0 === true && Boolean(alt0) && zugang0 === 0,
+        && reiter0 === true && Boolean(alt0) && zugang0 === 0 && !verwaltung0,
       `${ohne.r.sichtbar.length} von ${ohne.r.alle.length} Reitern, verborgen nur ${fehlen.join(',')}; `
-        + `Probedienst: ${probeKurz(seit0)}`);
+        + `Reiter Verwaltung ${verwaltung0 ? 'DA' : 'keiner'}; Probedienst: ${probeKurz(seit0)}`);
     await appBeenden();
 
     // 1 ─ Start ohne Anmeldung
@@ -462,9 +473,12 @@ async function lauf() {
     await anmeldenAls(BEN, PASSWORT);
     const alle3 = ['ideas', 'marketing', 'sales'];
     let haupt = await hauptfensterDa(alle3);
-    punkt(3, 'richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter',
-      wahlGezeigt && haupt.r.konto && haupt.r.alle.length > haupt.r.sichtbar.length,
-      `sichtbar ${haupt.r.sichtbar.join(',')} von ${haupt.r.alle.length}; Organisationswahl ${wahlGezeigt ? 'gezeigt' : 'FEHLT'}; Konto-Knopf ${haupt.r.konto ? 'da' : 'FEHLT'}`);
+    // ben ist nur Mitglied von acme: der Reiter Verwaltung ist nicht einmal verborgen da
+    const verwaltung3 = haupt.r.alle.includes('verwaltung');
+    punkt(3, 'richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter; ben (nur Mitglied) ohne Reiter Verwaltung',
+      wahlGezeigt && haupt.r.konto && haupt.r.alle.length > haupt.r.sichtbar.length && !verwaltung3,
+      `sichtbar ${haupt.r.sichtbar.join(',')} von ${haupt.r.alle.length}; Organisationswahl ${wahlGezeigt ? 'gezeigt' : 'FEHLT'}; `
+        + `Konto-Knopf ${haupt.r.konto ? 'da' : 'FEHLT'}; Reiter Verwaltung ${verwaltung3 ? 'DA' : 'keiner'}`);
     await schlaf(1500);
     await bild('haupt', '3-hauptfenster-erlaubte-reiter.png');
 
@@ -520,7 +534,8 @@ async function lauf() {
     appStarten({ BEWEIS_USERDATA: profilAda });
     await anmeldefensterDa();
     await anmeldenAls(ADA, PASSWORT);
-    await hauptfensterDa(alle3);
+    // ada ist Admin von acme: zu den Bereichen der Organisation kommt der Reiter Verwaltung (Punkt 11)
+    const haupt10 = await hauptfensterDa([...alle3, 'verwaltung']);
     const reiter10 = await marketingOeffnen();
     const offen10 = await wartenOderNicht('Probedienst im Marketing-Reiter', async () => {
       const s = await stand();
@@ -534,6 +549,40 @@ async function lauf() {
     punkt(10, 'angemeldet als ada: der Marketing-Reiter zeigt den Probedienst, eingelassen ueber die Anmeldung, nicht ueber den Schluessel',
       reiter10 === true && Boolean(offen10) && seit10.includes('probe 200 zugang') && !seit10.includes('probe 200 alt'),
       `Titel: ${titel10.join(' | ') || 'keiner'}; Probedienst: ${probeKurz(seit10)}`);
+
+    // 11 ─ ada ist Admin von acme: der Reiter Verwaltung zeigt die Verwaltung der Vorschau, eingetreten ueber die App.
+    //      Gleiche App wie in Punkt 10; laeuft vor 8, weil die Seite die Vorschau fragt.
+    const VERWALTUNG_TITEL = 'Zugang verwalten'; // Titel der Seite; die App prueft ihn vor dem Laden (expectTitle)
+    const VERWALTUNG_LESEN = `(() => {
+      const $ = (id) => document.getElementById(id);
+      const weg = (id) => Boolean($(id)) && $(id).hidden && getComputedStyle($(id)).display === 'none';
+      return { pfad: location.pathname, port: location.port, wer: ($('wer') || {}).textContent || '',
+        anmeldenWeg: weg('anmelden'), abmeldenWeg: weg('abmelden'),
+        zeilen: document.querySelectorAll('#mitglieder tr').length,
+        meldung: $('meldung') && !$('meldung').hidden ? $('meldung').textContent : '' };
+    })()`;
+    const sichtbar11 = haupt10.r.sichtbar.includes('verwaltung');
+    const reiter11 = await js('haupt', `(() => {
+      const reiter = document.getElementById('tab-verwaltung');
+      if (reiter) reiter.click();
+      return Boolean(reiter);
+    })()`);
+    const seite11 = await wartenOderNicht('Verwaltung im Reiter', async () => {
+      const antwort = await steuerung('/inhalt-js', { titel: VERWALTUNG_TITEL, code: VERWALTUNG_LESEN });
+      const w = antwort && !antwort.fehlt ? antwort.wert : null;
+      return w && w.wer.startsWith('Angemeldet') && w.zeilen > 0 ? w : null;
+    }, 30_000);
+    const w11 = seite11 || ((await steuerung('/inhalt-js', { titel: VERWALTUNG_TITEL, code: VERWALTUNG_LESEN })) || {}).wert || null;
+    if (w11) { await schlaf(500); await steuerung('/bild', { titel: VERWALTUNG_TITEL, datei: path.join(bilder, '11-verwaltung.png') }); }
+    // die Verwaltung der Vorschau: ihre Seite, an ihrem Port (gedruckt wird nur ja/nein, nie die Adresse)
+    const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.port === String(zugangPort);
+    punkt(11, 'ada ist Admin von acme: Reiter Verwaltung sichtbar, zeigt die Verwaltung der Vorschau, eingetreten ueber die App, mit Mitgliedern',
+      sichtbar11 && reiter11 === true && vonVorschau11 && w11.wer.startsWith('Angemeldet über die App')
+        && w11.anmeldenWeg && w11.abmeldenWeg && w11.zeilen >= 1,
+      w11 ? `Reiter ${sichtbar11 ? 'sichtbar' : 'FEHLT'}; Seite der Vorschau ${vonVorschau11 ? 'ja' : 'NEIN'}; wer: ${w11.wer}; `
+        + `Anmelden ${w11.anmeldenWeg ? 'verborgen' : 'SICHTBAR'}, Abmelden ${w11.abmeldenWeg ? 'verborgen' : 'SICHTBAR'}; `
+        + `${w11.zeilen} Mitglieder-Zeilen${w11.meldung ? '; Meldung: ' + w11.meldung : ''}`
+        : `Reiter ${sichtbar11 ? 'sichtbar' : 'FEHLT'}; keine Seite mit dem Titel "${VERWALTUNG_TITEL}"`);
 
     // 8 ─ der Zugangsdienst ist weg
     await appBeenden();
