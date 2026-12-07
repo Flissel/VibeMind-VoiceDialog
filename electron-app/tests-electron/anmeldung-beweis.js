@@ -692,9 +692,9 @@ async function lauf() {
     const keks12 = Boolean(kekse12 && Array.isArray(kekse12.liste) && kekse12.liste.some((k) => k.name === 'lh_probe' && k.wert === '1'));
     if (offen12) await steuerung('/bild', { titel: LERNEN_TITEL, datei: path.join(bilder, '12-lernen.png') });
     const weiter12 = lernen.weiter.length === 1 && lernen.weiter[0] === '/web/';
-    punkt(12, 'Lernen oeffnet sich ueber den Einstieg: Titel "Lernen Beweis", Einstieg genau einmal mit dem Ausweis, /web/ nie mit Kopf, Cookie in persist:space-learning',
+    punkt(12, 'Lernen oeffnet sich ueber den Einstieg: Titel "Lernen Beweis", Einstieg genau einmal mit dem Ausweis und weiter=/web/, /web/ nie mit Kopf, Cookie in persist:space-learning',
       sichtbar12 && reiter12 === true && Boolean(offen12) && lernen.einstieg === 1 && lernen.mitKopf === 1 && lernen.ausweisGilt === 1
-        && lernen.web >= 1 && lernen.webMitKopf === 0 && keks12,
+        && weiter12 && lernen.web >= 1 && lernen.webMitKopf === 0 && keks12,
       `Reiter ${sichtbar12 ? 'sichtbar' : 'FEHLT'}; Titel ${offen12 ? LERNEN_TITEL : 'FEHLT'}; Einstieg ${lernen.einstieg}x, mit Kopf ${lernen.mitKopf}x, `
         + `Ausweis bestaetigt ${lernen.ausweisGilt}x, weiter /web/ ${weiter12 ? 'ja' : 'NEIN'}; /web/ ${lernen.web}x, mit Kopf ${lernen.webMitKopf}x; `
         + `Cookies der Partition: ${namen12.join(',') || 'keine'}`);
