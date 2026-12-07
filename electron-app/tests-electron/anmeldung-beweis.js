@@ -13,7 +13,15 @@
  * "External spaces" zu (VIBEMIND_E2E_ISOLATED_BLOCKS); die eigenen Spaces kommen aus dem Lauf-Ordner
  * (CUSTOM_SPACES_DATEI), nie aus der Datei des Nutzers.
  *
- * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkte 10 und 11 laufen zwischen 7 und 8, solange die Vorschau lebt:
+ * Dazu ein nachgestellter LearnHouse (hier im Lauf, nur 127.0.0.1) als Lernen-Dienst der App: LEARNING_UI_URL zeigt
+ * auf seine Web-Oberflaeche (/web/, Titel "Lernen Beweis"), LEARNING_EINSTIEG_URL auf seinen Einstieg
+ * (/api/v1/auth/vibemind/einstieg). Der Einstieg laesst die Anmeldung von der Auskunft der Vorschau bestaetigen (wie
+ * der echte), setzt das Cookie lh_probe=1 und leitet mit 302 auf /web/ weiter. Er druckt nichts; der Lauf druckt nur
+ * Zaehler. Damit ada den Bereich learning hat, startet die Vorschau mit einem Befehl mehr ("org-bereiche", nur in
+ * diesem Lauf, vibemind-os bleibt unveraendert); er erweitert die Bereiche von acme erst vor Punkt 10, nach allen
+ * Starts als ben.
+ *
+ * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkte 10 bis 12 laufen zwischen 7 und 8, solange die Vorschau lebt:
  *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert;
  *     der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung; kein Reiter Verwaltung
  *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
@@ -34,6 +42,9 @@
  *  11 ada ist Admin von acme: der Reiter Verwaltung ist sichtbar und zeigt die Verwaltung der Vorschau, eingetreten
  *     ueber die App ("Angemeldet über die App", ohne Formular und ohne Abmelden), mit den Mitgliedern; die Seite
  *     liegt am Ursprung des Dienstes (VIBEMIND_ZUGANG_URL traegt hier einen Pfad, der wegfaellt) mit ?app=1
+ *  12 Lernen oeffnet sich ueber den Einstieg: die Ansicht zeigt "Lernen Beweis"; der Einstieg wurde im ganzen Lauf
+ *     genau einmal gerufen, mit dem Ausweis der Anmeldung (die Pruefung vor dem Laden fragt /web/, nie den Einstieg);
+ *     /web/ sah nie einen Authorization-Kopf; das Cookie lh_probe liegt in der Partition persist:space-learning
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -68,7 +79,7 @@ function imElectron() {
     LAUFPRUEFUNG.schreibeAbbruch(pruefung.ok ? 'nur ueber den Lauf starten (node tests-electron/anmeldung-beweis.js)' : pruefung.meldung);
     process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
   }
-  const { app, BrowserWindow, safeStorage, webContents } = require('electron');
+  const { app, BrowserWindow, safeStorage, session, webContents } = require('electron');
   app.setPath('userData', userData); // vor allem anderen: das echte Profil bleibt unberuehrt
   app.setAppPath(APP);               // main.js laedt seine Seiten relativ zum App-Ordner
   process.chdir(APP);
@@ -135,6 +146,10 @@ function imElectron() {
       fs.writeFileSync(datei, safeStorage.encryptString(JSON.stringify(anmeldung)));
       return { ok: true };
     },
+    // die Cookies einer Partition fuer eine Adresse (Name und Wert); der Lauf druckt nur Namen
+    '/kekse': async ({ partition, url }) => ({
+      liste: (await session.fromPartition(partition).cookies.get({ url })).map((k) => ({ name: k.name, wert: k.value })),
+    }),
     '/ende': async () => {
       setImmediate(() => app.quit());
       return { ok: true };
@@ -207,6 +222,7 @@ async function lauf() {
   const zugangPort = await freierPort();
   const steuerPort = await freierPort();
   const probePort = await freierPort();
+  const lernenPort = await freierPort();
   const schluessel = crypto.randomBytes(24).toString('hex');
   // Der alte Schluessel des Probedienstes: nur in dieser Datei und in der Umgebung der App, nie gedruckt
   const altSchluessel = crypto.randomBytes(24).toString('hex');
@@ -278,6 +294,11 @@ async function lauf() {
     VIBEMIND_ZUGANG_URL: `http://127.0.0.1:${zugangPort}/zugang/`,
     MARKETING_UI_URL: `http://127.0.0.1:${probePort}/`,
     MARKETING_UI_KEY: altSchluessel,
+    // der nachgestellte LearnHouse (Punkt 12): die Web-Oberflaeche und sein Einstieg
+    LEARNING_UI_URL: `http://127.0.0.1:${lernenPort}/web/`,
+    LEARNING_EINSTIEG_URL: `http://127.0.0.1:${lernenPort}/api/v1/auth/vibemind/einstieg`,
+    // die Schluesseldatei der Lern-Huelle aus dem Lauf-Ordner (es gibt sie nicht), nie die des Nutzers
+    LEARNING_HUELLE_ENV: path.join(ordner, 'huelle.env'),
     BEWEIS_USERDATA: userData, BEWEIS_PORT: String(steuerPort), BEWEIS_SCHLUESSEL: schluessel, BEWEIS_LOG: log,
     ...(process.env.BEWEIS_PAKETE ? { BEWEIS_PAKETE: process.env.BEWEIS_PAKETE } : {}),
   });
@@ -296,8 +317,29 @@ async function lauf() {
     await warteAuf('Steuerung frei', async () => !(await stand()), 10_000);
   }
 
-  // Der Zugangsdienst mit nachgestellten Daten
-  const vorschau = spawn(python, ['-m', 'spaces.zugang.tests.vorschau', '--port', String(zugangPort), '--ende-bei-eof'],
+  // Der Zugangsdienst mit nachgestellten Daten. Ein Befehl mehr nur in diesem Lauf: "org-bereiche <organisation>
+  // <bereich,bereich>" setzt die Bereiche der Organisation (die Vorschau kennt nur die Ebene des Mitglieds, die
+  // einschraenkt, nie erweitert). Punkt 12 braucht learning fuer ada; vibemind-os bleibt unveraendert.
+  const VORSCHAU_MIT_ORG_BEREICHEN = [
+    'import sys',
+    'from spaces.zugang.regeln import bereich_gueltig',
+    'from spaces.zugang.tests import vorschau',
+    '_befehl = vorschau.befehl',
+    'def befehl(welt, zeile):',
+    '    teile = zeile.split()',
+    '    if teile[:1] != ["org-bereiche"]:',
+    '        return _befehl(welt, zeile)',
+    '    org = welt.speicher.organisation(teile[1]) if len(teile) == 3 else None',
+    '    bereiche = [b for b in teile[2].split(",") if b] if org is not None else []',
+    '    if org is None or not bereiche or not all(bereich_gueltig(b) for b in bereiche):',
+    '        return "fehler org-bereiche <organisation> <bereich,bereich>"',
+    '    alt = welt.speicher.regel(org.id, "organization", org.id)',
+    '    welt.speicher.regel_setzen(org.id, "organization", org.id, alt.gesperrt, bereiche, alt.meldung)',
+    '    return "ok org-bereiche " + ",".join(sorted(bereiche))',
+    'vorschau.befehl = befehl',
+    'vorschau.main(sys.argv[1:])',
+  ].join('\n');
+  const vorschau = spawn(python, ['-c', VORSCHAU_MIT_ORG_BEREICHEN, '--port', String(zugangPort), '--ende-bei-eof'],
     { cwd: zugangOrdner, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const zeilen = [];
   let rest = '';
@@ -361,6 +403,48 @@ async function lauf() {
     const gut = zeilen.filter((z) => PROBE_ZEILE.test(z));
     return (gut.length ? gut.join(', ') : 'keine Anfrage') + (fremd ? `, ${fremd} andere Zeilen` : '');
   };
+  // Der nachgestellte LearnHouse (Punkt 12). Er zaehlt nur; kein Wert und keine Adresse verlaesst ihn.
+  const LERNEN_TITEL = 'Lernen Beweis';
+  const EINSTIEG_PFAD = '/api/v1/auth/vibemind/einstieg';
+  // einstieg: alle Anfragen an den Einstieg; mitKopf: davon mit "Bearer <nicht leer>"; ausweisGilt: davon von der
+  // Auskunft der Vorschau bestaetigt (Mitglied von acme mit learning); weiter: wohin die App zurueck wollte;
+  // web / webMitKopf: Anfragen an /web/ und davon mit einem Authorization-Kopf
+  const lernen = { einstieg: 0, mitKopf: 0, ausweisGilt: 0, weiter: [], web: 0, webMitKopf: 0 };
+  const lernenDienst = http.createServer((req, res) => {
+    const adresse = new URL(req.url || '/', 'http://lernen.invalid');
+    const kopf = req.headers.authorization;
+    const seite = (status, titel) => res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      .end(`<!doctype html><html><head><title>${titel}</title></head><body><h1>${titel}</h1></body></html>`);
+    if (adresse.pathname === EINSTIEG_PFAD) {
+      lernen.einstieg += 1;
+      lernen.weiter.push(adresse.searchParams.get('weiter'));
+      const wert = typeof kopf === 'string' && kopf.startsWith('Bearer ') ? kopf.slice('Bearer '.length).trim() : '';
+      if (!wert) { seite(401, 'Kein Ausweis'); return; }
+      lernen.mitKopf += 1;
+      // wie der echte Einstieg: die Auskunft des Zugangsdienstes bestaetigt den Ausweis
+      fetch(`http://127.0.0.1:${zugangPort}/v1/zugang?organization=acme`, {
+        headers: { Authorization: `Bearer ${wert}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000),
+      }).then(async (antwort) => {
+        const a = antwort.ok ? await antwort.json() : null;
+        return Boolean(a && a.subject && a.subject.kind === 'member' && a.access && !a.access.blocked
+          && Array.isArray(a.access.spaces) && a.access.spaces.includes('learning'));
+      }).catch(() => false).then((gilt) => {
+        if (!gilt) { seite(403, 'Ausweis abgelehnt'); return; }
+        lernen.ausweisGilt += 1;
+        res.writeHead(302, { location: '/web/', 'set-cookie': 'lh_probe=1; Path=/; HttpOnly; SameSite=Lax',
+          'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end();
+      });
+      return;
+    }
+    if (adresse.pathname === '/web/') {
+      lernen.web += 1;
+      if (kopf !== undefined) lernen.webMitKopf += 1;
+      seite(200, LERNEN_TITEL);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
   // Den Marketing-Reiter oeffnen, wie eine Person es tut: auf den Reiter klicken
   const marketingOeffnen = () => js('haupt', `(() => {
     const reiter = document.getElementById('tab-marketing');
@@ -424,6 +508,7 @@ async function lauf() {
       if (probe.exitCode !== null) throw new Error('Probedienst beendet: ' + probeFehler.slice(-400));
       try { return (await fetch(`http://127.0.0.1:${probePort}/gesund`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
     }, 30_000);
+    await new Promise((resolve, reject) => { lernenDienst.once('error', reject); lernenDienst.listen(lernenPort, '127.0.0.1', resolve); });
 
     // 0 ─ Schalter aus: die App wie vor der Anmeldung
     const vor0 = probeZeilen.length;
@@ -532,12 +617,14 @@ async function lauf() {
     // 10 ─ angemeldet als ada (eigenes Profil): der Marketing-Reiter oeffnet sich mit der Anmeldung.
     //      Laeuft vor 8, weil der Probedienst die Vorschau fragt und Punkt 8 sie beendet.
     await appBeenden();
+    // acme bekommt dazu learning (Punkt 12); erst jetzt, nach allen Starts als ben, dessen Bereiche bleiben, wie sie waren
+    await befehl('org-bereiche acme ideas,learning,marketing,sales');
     const vor10 = probeZeilen.length;
     appStarten({ BEWEIS_USERDATA: profilAda });
     await anmeldefensterDa();
     await anmeldenAls(ADA, PASSWORT);
     // ada ist Admin von acme: zu den Bereichen der Organisation kommt der Reiter Verwaltung (Punkt 11)
-    const haupt10 = await hauptfensterDa([...alle3, 'verwaltung']);
+    const haupt10 = await hauptfensterDa([...alle3, 'learning', 'verwaltung']);
     const reiter10 = await marketingOeffnen();
     const offen10 = await wartenOderNicht('Probedienst im Marketing-Reiter', async () => {
       const s = await stand();
@@ -586,6 +673,31 @@ async function lauf() {
         + `Anmelden ${w11.anmeldenWeg ? 'verborgen' : 'SICHTBAR'}, Abmelden ${w11.abmeldenWeg ? 'verborgen' : 'SICHTBAR'}; `
         + `${w11.zeilen} Mitglieder-Zeilen${w11.meldung ? '; Meldung: ' + w11.meldung : ''}`
         : `Reiter ${sichtbar11 ? 'sichtbar' : 'FEHLT'}; keine Seite mit dem Titel "${VERWALTUNG_TITEL}"`);
+
+    // 12 ─ Lernen oeffnet sich ueber den Einstieg: gleiche App wie in 10 und 11 (ada); laeuft vor 8, weil der
+    //      Einstieg den Ausweis bei der Vorschau pruefen laesst
+    const sichtbar12 = haupt10.r.sichtbar.includes('learning');
+    const reiter12 = await js('haupt', `(() => {
+      const reiter = document.getElementById('tab-learning');
+      if (reiter) reiter.click();
+      return Boolean(reiter);
+    })()`);
+    const offen12 = await wartenOderNicht('Lernen im Reiter', async () => {
+      const s = await stand();
+      return s && s.inhalte.some((i) => i.titel === LERNEN_TITEL) ? s : null;
+    }, 30_000);
+    await schlaf(1000); // was nach dem Laden noch kommt, zaehlt mit
+    const kekse12 = await steuerung('/kekse', { partition: 'persist:space-learning', url: `http://127.0.0.1:${lernenPort}/web/` });
+    const namen12 = kekse12 && Array.isArray(kekse12.liste) ? kekse12.liste.map((k) => k.name) : [];
+    const keks12 = Boolean(kekse12 && Array.isArray(kekse12.liste) && kekse12.liste.some((k) => k.name === 'lh_probe' && k.wert === '1'));
+    if (offen12) await steuerung('/bild', { titel: LERNEN_TITEL, datei: path.join(bilder, '12-lernen.png') });
+    const weiter12 = lernen.weiter.length === 1 && lernen.weiter[0] === '/web/';
+    punkt(12, 'Lernen oeffnet sich ueber den Einstieg: Titel "Lernen Beweis", Einstieg genau einmal mit dem Ausweis, /web/ nie mit Kopf, Cookie in persist:space-learning',
+      sichtbar12 && reiter12 === true && Boolean(offen12) && lernen.einstieg === 1 && lernen.mitKopf === 1 && lernen.ausweisGilt === 1
+        && lernen.web >= 1 && lernen.webMitKopf === 0 && keks12,
+      `Reiter ${sichtbar12 ? 'sichtbar' : 'FEHLT'}; Titel ${offen12 ? LERNEN_TITEL : 'FEHLT'}; Einstieg ${lernen.einstieg}x, mit Kopf ${lernen.mitKopf}x, `
+        + `Ausweis bestaetigt ${lernen.ausweisGilt}x, weiter /web/ ${weiter12 ? 'ja' : 'NEIN'}; /web/ ${lernen.web}x, mit Kopf ${lernen.webMitKopf}x; `
+        + `Cookies der Partition: ${namen12.join(',') || 'keine'}`);
 
     // 8 ─ der Zugangsdienst ist weg
     await appBeenden();
@@ -642,6 +754,8 @@ async function lauf() {
     for (const pid of pids) if (lebt(pid)) { try { process.kill(pid); } catch { /* schon weg */ } }
     await vorschauBeenden().catch(() => {});
     await probeBeenden().catch(() => {});
+    lernenDienst.closeAllConnections();
+    lernenDienst.close();
     if (fehler === 0 && !abbruch && !process.env.BEWEIS_BEHALTEN) {
       try { fs.rmSync(ordner, { recursive: true, force: true }); } catch { /* noch belegt */ }
     } else {
