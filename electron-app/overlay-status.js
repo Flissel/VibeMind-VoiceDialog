@@ -95,15 +95,20 @@ async function checkOverlayTarget(target, deps = {}) {
   }
   if (target.kind !== 'url') throw new TypeError(`Unbekannte Zielart: ${target.kind}`);
 
-  let parsed;
-  try {
-    parsed = new URL(target.url);
-  } catch {
-    return { ok: false, reason: 'ungueltige URL', target: String(target.url) };
+  // target.checkUrl (optional): the address the check asks instead of target.url, which is only loaded
+  // (an address that must not be called twice, e.g. one that issues a session on every call).
+  for (const address of target.checkUrl ? [target.url, target.checkUrl] : [target.url]) {
+    let parsed;
+    try {
+      parsed = new URL(address);
+    } catch {
+      return { ok: false, reason: 'ungueltige URL', target: String(address) };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, reason: 'ungueltige URL', target: address };
+    }
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'ungueltige URL', target: target.url };
-  }
+  const checked = target.checkUrl || target.url;
 
   const timeoutMs = target.timeoutMs || DEFAULT_TIMEOUT_MS;
   let response;
@@ -111,33 +116,33 @@ async function checkOverlayTarget(target, deps = {}) {
     // target.headers: what the page itself will send (an access cookie), so the check sees what the page will see
     const options = { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' };
     if (target.headers) options.headers = target.headers;
-    response = await fetchImpl(target.url, options);
+    response = await fetchImpl(checked, options);
   } catch (err) {
     if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-      return { ok: false, reason: `keine Antwort in ${timeoutMs} ms`, target: target.url };
+      return { ok: false, reason: `keine Antwort in ${timeoutMs} ms`, target: checked };
     }
     const code = (err && err.cause && err.cause.code) || (err && err.message) || String(err);
-    return { ok: false, reason: `nicht erreichbar (${code})`, target: target.url };
+    return { ok: false, reason: `nicht erreichbar (${code})`, target: checked };
   }
   if (!response.ok) {
     await cancelBody(response);
-    return { ok: false, reason: `HTTP ${response.status}`, target: target.url };
+    return { ok: false, reason: `HTTP ${response.status}`, target: checked };
   }
   if (target.expectTitle) {
     let body;
     try {
       body = await response.text();
     } catch (err) {
-      return { ok: false, reason: `Antwort unvollstaendig (${err && err.name === 'TimeoutError' ? `keine Antwort in ${timeoutMs} ms` : err.message})`, target: target.url };
+      return { ok: false, reason: `Antwort unvollstaendig (${err && err.name === 'TimeoutError' ? `keine Antwort in ${timeoutMs} ms` : err.message})`, target: checked };
     }
     const title = extractTitle(body);
     if (!target.expectTitle.test(title)) {
-      return { ok: false, reason: `fremde App (Titel „${title || 'ohne Titel'}“)`, target: target.url };
+      return { ok: false, reason: `fremde App (Titel „${title || 'ohne Titel'}“)`, target: checked };
     }
   } else {
     await cancelBody(response);
   }
-  return { ok: true, target: target.url };
+  return { ok: true, target: checked };
 }
 
 // logName (optional): the name used in log lines instead of the space name; when given, the log

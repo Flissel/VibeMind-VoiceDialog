@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const THREE = require('./renderer/lib/three.min.js');
 const {
-    EXTERNAL_SPACES, resolveSpaces, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+    EXTERNAL_SPACES, resolveSpaces, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
 } = require('./external-spaces');
 const { sceneEntry, buildGate } = require('./renderer/external-spaces');
 const { pickSpace } = require('./renderer/space-pick');
@@ -627,6 +627,188 @@ test('Verwaltung is named to the page only when the list the app goes by holds i
     assert.deepEqual(named.map((s) => s.id), ['verwaltung']);
     assert.equal(named[0].configured, true);
     assert.doesNotMatch(JSON.stringify(named), /example\.invalid|VIBEMIND_ZUGANG_URL|urlPfad/, 'the renderer learns no address');
+});
+
+// ---- Lernen: the sign-in of the app goes once to the entry address of LearnHouse (einstiegFor) ----
+
+const EINSTIEG = 'https://api.example.invalid/api/v1/auth/vibemind/einstieg';
+const LEARN_WEB = 'https://web.example.invalid/';
+const LEARN_ENV = { LEARNING_UI_URL: LEARN_WEB, LEARNING_EINSTIEG_URL: EINSTIEG };
+const learningOf = (env) => resolveSpaces(env).find((s) => s.id === 'learning');
+
+/** A manager with the Lernen view open; the access cookie of learning-huelle is issued as `cookie`. */
+async function learningManager(bearer, env = LEARN_ENV, { cookie = null, realLoad = false, overlayDeps } = {}) {
+    const electron = fakeElectron();
+    const log = lines();
+    const checks = [];
+    const cookiesSet = [];
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env, bearer, overlayDeps,
+        accessCookies: { 'learning-huelle': async () => cookie },
+    });
+    let loading = null;
+    if (realLoad) {
+        const original = manager._load.bind(manager);
+        manager._load = (id) => { loading = original(id); return loading; };
+    } else {
+        manager._load = (id) => { checks.push(manager._targets(manager.spaces.get(id))); manager.views.get(id).result = { ok: true }; };
+    }
+    manager.show('learning');
+    const view = electron.made[0];
+    view.webContents.session.cookies = { set: async (c) => { cookiesSet.push(c); } };
+    const loaded = [];
+    view.webContents.loadURL = async (url) => { loaded.push(url); };
+    await manager.ready('learning');
+    if (loading) await loading;
+    return { electron, log, checks, manager, view, cookiesSet, loaded };
+}
+
+/** What the hook of the view does with one request: the request headers it lets through. */
+function sendThrough(view, details) {
+    let sent;
+    view.hooks[0].handler({ requestHeaders: {}, ...details }, (r) => { sent = r; });
+    return sent.requestHeaders;
+}
+
+test('einstieg: aus wie heute', async () => {
+    const learning = learningOf(LEARN_ENV);
+    assert.equal(learning.einstiegEnv, 'LEARNING_EINSTIEG_URL');
+    assert.equal(einstiegFor(learning, LEARN_ENV, null), null, 'sign-in off');
+    assert.equal(einstiegFor(learning, LEARN_ENV, undefined), null);
+    assert.equal(einstiegFor(learning, LEARN_ENV, 'w1'), null, 'not a function');
+    for (const value of [undefined, '', '   ']) {
+        assert.equal(einstiegFor(learning, { ...LEARN_ENV, LEARNING_EINSTIEG_URL: value }, () => 'w1'), null, String(value));
+    }
+    assert.equal(einstiegFor(learning, { ...LEARN_ENV, LEARNING_EINSTIEG_URL: 'javascript:alert(1)' }, () => 'w1'), null, 'only http(s)');
+    assert.equal(einstiegFor(learning, { ...LEARN_ENV, LEARNING_EINSTIEG_URL: 'kein url' }, () => 'w1'), null);
+    for (const id of ['sales', 'marketing', 'events', 'abrechnung', 'verwaltung']) {
+        const space = resolveSpaces({ ...LEARN_ENV, SALES_UI_URL: LEARN_WEB }).find((s) => s.id === id);
+        assert.equal(einstiegFor(space, { ...LEARN_ENV, SALES_UI_URL: LEARN_WEB }, () => 'w1'), null, `${id} has no entry address`);
+    }
+
+    // the app as before: no sign-in, or no entry address
+    const cookie = { url: LEARN_WEB, name: 'huelle', value: 'erfunden-h1' };
+    for (const [bearer, env] of [[null, LEARN_ENV], [() => 'w1', { LEARNING_UI_URL: LEARN_WEB, LEARNING_EINSTIEG_URL: '' }]]) {
+        const { view, checks, cookiesSet } = await learningManager(bearer, env, { cookie });
+        assert.equal(checks.length, 1);
+        assert.deepEqual(checks[0], [{ kind: 'url', url: LEARN_WEB, expectTitle: undefined, headers: { Cookie: 'huelle=erfunden-h1' } }],
+            'loads space.url, with the access cookie as today');
+        assert.equal(view.hooks.length, 0, 'no listener on the Lernen session');
+        assert.deepEqual(cookiesSet, [cookie], 'the access cookie of learning-huelle is set as before');
+    }
+});
+
+test('einstieg: erste Ladung ueber den Einstieg', async () => {
+    const cookie = { url: LEARN_WEB, name: 'huelle', value: 'erfunden-h1' };
+    const { checks, view, manager, cookiesSet, log } = await learningManager(() => 'w1', LEARN_ENV, { cookie });
+    assert.equal(checks[0].length, 1);
+    const [target] = checks[0];
+    assert.equal(target.url, `${EINSTIEG}?weiter=%2F`, 'the first load goes through the entry address');
+    assert.equal(target.checkUrl, LEARN_WEB, 'the check before loading looks at the web address, never at the entry');
+    assert.deepEqual(target.headers, { Cookie: 'huelle=erfunden-h1' }, 'the check sends the access cookie, never the sign-in');
+    assert.deepEqual(cookiesSet, [cookie]);
+
+    // a path waiting for the opening goes along as weiter, path and query, encoded
+    manager._pathOnOpen.set('learning', 'https://web.example.invalid/kurs/7?teil=2#a');
+    const [next] = manager._targets(manager.spaces.get('learning'));
+    assert.equal(next.url, `${EINSTIEG}?weiter=%2Fkurs%2F7%3Fteil%3D2`);
+    assert.equal(next.checkUrl, 'https://web.example.invalid/kurs/7?teil=2#a');
+
+    // space.url, will-navigate and the window handler stay as they are
+    assert.equal(manager.spaces.get('learning').url, LEARN_WEB);
+    assert.equal(view.webContents.handlers['will-navigate'], undefined);
+    assert.equal(view.webContents.handlers['will-redirect'], undefined);
+    assert.equal(typeof view.windowOpen, 'function');
+    assert.ok(log.list.includes('[ExternalSpaces] Lernen: Anmeldung ueber den Einstieg'), log.list.join('\n'));
+    assert.doesNotMatch(log.list.join('\n'), /example\.invalid|w1|erfunden/, 'no address, no value in the log');
+});
+
+test('einstieg: die Vorpruefung ruft nur die Web-Adresse ab, geladen wird der Einstieg', async () => {
+    const fetched = [];
+    const overlayDeps = {
+        logger: { warn() {}, log() {} },
+        fetchImpl: async (url, options) => { fetched.push({ url, options }); return { ok: true, status: 200, body: null }; },
+    };
+    const { loaded } = await learningManager(() => 'w1', LEARN_ENV, { realLoad: true, overlayDeps });
+    assert.deepEqual(fetched.map((f) => f.url), [LEARN_WEB], 'the entry address is never fetched by the check');
+    assert.equal(fetched[0].options.headers, undefined, 'no sign-in with the check');
+    assert.deepEqual(loaded, [`${EINSTIEG}?weiter=%2F`]);
+
+    // the service is not there: the status card, the entry is not called at all
+    fetched.length = 0;
+    overlayDeps.fetchImpl = async (url) => { fetched.push({ url }); throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); };
+    const down = await learningManager(() => 'w1', LEARN_ENV, { realLoad: true, overlayDeps });
+    assert.deepEqual(fetched.map((f) => f.url), [LEARN_WEB]);
+    assert.equal(down.loaded.length, 1);
+    assert.match(down.loaded[0], /^data:text\/html/, 'a status card, not the entry');
+});
+
+test('einstieg: Kopf nur an der Einstiegsadresse', async () => {
+    const { view } = await learningManager(() => 'w1');
+    assert.equal(view.hooks.length, 1);
+    assert.deepEqual(view.hooks[0].filter, { urls: [`${EINSTIEG}*`] });
+    assert.equal(sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'mainFrame' }).Authorization, 'Bearer w1');
+    assert.equal(sendThrough(view, { url: EINSTIEG, resourceType: 'mainFrame' }).Authorization, 'Bearer w1');
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}-x`, resourceType: 'mainFrame' }), {}, 'another address under the pattern: nothing');
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}/x`, resourceType: 'mainFrame' }), {});
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'xhr' }), {}, 'only the page load itself');
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'subFrame' }), {});
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'mainFrame', requestHeaders: { Authorization: 'Bearer eigen' } }),
+        { Authorization: 'Bearer eigen' }, 'a header of the request itself is not overridden');
+});
+
+test('einstieg: kein Kopf nach der Weiterleitung', async () => {
+    const { view } = await learningManager(() => 'w1');
+    const [pattern] = view.hooks[0].filter.urls;
+    assert.equal(view.hooks[0].filter.urls.length, 1, 'one pattern only');
+    const matches = (url) => url.startsWith(pattern.slice(0, -1));
+    assert.equal(matches(`${EINSTIEG}?weiter=%2F`), true);
+    for (const url of [LEARN_WEB, 'https://web.example.invalid/kurs/7', 'https://api.example.invalid/', 'https://api.example.invalid/api/v1/kurse']) {
+        assert.equal(matches(url), false, `${url} is not under the pattern`);
+    }
+    // even if the redirect target reached the hook, it would get nothing
+    assert.deepEqual(sendThrough(view, { url: LEARN_WEB, resourceType: 'mainFrame' }), {});
+});
+
+test('einstieg: Kopf je Anfrage frisch', async () => {
+    const values = ['w1', 'w2'];
+    let calls = 0;
+    const { view } = await learningManager(() => values[calls++] || '');
+    assert.equal(calls, 0, 'nothing is read before a request');
+    const first = sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'mainFrame' }).Authorization;
+    const second = sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'mainFrame' }).Authorization;
+    assert.equal(first, 'Bearer w1');
+    assert.equal(second, 'Bearer w2');
+    assert.deepEqual(sendThrough(view, { url: `${EINSTIEG}?weiter=%2F`, resourceType: 'mainFrame' }), {}, 'no sign-in right now: no header');
+});
+
+test('einstieg: http nur im Tailnet und nur zum eingestellten Rechner', () => {
+    const space = learningOf({ LEARNING_UI_URL: 'http://100.100.1.2:13000/' });
+    const log = lines();
+    const at = (address) => einstiegFor(space, { LEARNING_EINSTIEG_URL: address }, () => 'w1', log);
+    const same = at('http://100.100.1.2:1338/api/v1/auth/vibemind/einstieg');
+    assert.deepEqual({ url: same.url, pattern: same.pattern }, {
+        url: 'http://100.100.1.2:1338/api/v1/auth/vibemind/einstieg', pattern: 'http://100.100.1.2:1338/api/v1/auth/vibemind/einstieg*',
+    });
+    assert.equal(same.header(), 'Bearer w1');
+    assert.equal(log.list.length, 0);
+    assert.equal(at('http://100.100.1.3:1338/api/v1/auth/vibemind/einstieg'), null, 'another tailnet machine');
+    assert.equal(at('http://192.168.1.2:1338/api/v1/auth/vibemind/einstieg'), null, 'not in the tailnet');
+    assert.equal(at('http://100.128.1.2:1338/api/v1/auth/vibemind/einstieg'), null, 'just past the tailnet range');
+    assert.equal(log.list.length, 3, 'one line each');
+    for (const line of log.list) {
+        assert.match(line, /Lernen/);
+        assert.doesNotMatch(line, /:\/\/|100\.|192\.|w1/, 'no address, no value');
+    }
+    assert.ok(at('http://127.0.0.1:1338/api/v1/auth/vibemind/einstieg'), 'this machine');
+    assert.ok(at('http://localhost:1338/api/v1/auth/vibemind/einstieg'));
+    assert.ok(at('https://api.example.invalid/api/v1/auth/vibemind/einstieg'), 'https anywhere');
+    assert.equal(log.list.length, 3, 'nothing more is logged for the allowed ways');
+    // without query and fragment
+    assert.equal(at('https://api.example.invalid/e?x=1#y').url, 'https://api.example.invalid/e');
+    // a web address on plain http elsewhere is no tailnet machine to compare with
+    const plainWeb = learningOf({ LEARNING_UI_URL: 'http://192.168.1.2:13000/' });
+    assert.equal(einstiegFor(plainWeb, { LEARNING_EINSTIEG_URL: 'http://192.168.1.2:1338/e' }, () => 'w1', log), null);
 });
 
 // ---- custom spaces (custom-spaces.js) ----

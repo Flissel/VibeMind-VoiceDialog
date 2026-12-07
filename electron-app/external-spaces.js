@@ -56,6 +56,9 @@ const EXTERNAL_SPACES = Object.freeze([
     id: 'learning', label: 'Lernen', icon: '\u{1F393}', color: 0x9ccc65, position: [8, 0, 26],
     urlEnv: 'LEARNING_UI_URL',
     access: 'learning-huelle', // the page wants an access cookie; the app issues it (learning-access.js)
+    // With the sign-in on, the first load goes through this address of LearnHouse: it takes the sign-in
+    // of the app once and sends the page on to the web address, signed in (einstiegFor).
+    einstiegEnv: 'LEARNING_EINSTIEG_URL',
     agent: { name: 'Lernen', slug: 'learning', role: 'Kurse und Aufgaben' },
   },
   {
@@ -308,6 +311,70 @@ function authFor(space, env = process.env, bearer = null, logger = console) {
   return { ...ownOrigins(space.url), header: () => value, art: 'schluessel' };
 }
 
+/** True for an IPv4 address in the shared range of the tailnet (RFC 6598: first byte 100, second 64-127). */
+function inTailnet(hostname) {
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  return Boolean(parts) && Number(parts[1]) === 100 && Number(parts[2]) >= 64 && Number(parts[2]) <= 127;
+}
+
+/** The host of an address, '' when it is none. */
+function hostOf(text) {
+  try { return new URL(text).hostname; } catch (_) { return ''; }
+}
+
+/**
+ * The entry address of a space (space.einstiegEnv), through which its first load goes with the sign-in
+ * of the app, or null. LearnHouse turns the sign-in into a session of its own there and sends the page
+ * on to its web address; that redirect is not under the pattern and gets no header.
+ *
+ * { url: the address without query and fragment, pattern: url + '*' for webRequest,
+ *   header: () => 'Bearer …', read anew on every call ('' while there is no sign-in) }.
+ * null: no einstiegEnv, an empty value, the sign-in off (bearer no function), no http(s) address, or a
+ * way the sign-in may not travel. It goes over https, to this machine, or over plain http only to a
+ * tailnet address that is the machine of the space's own web address; anything else gets one log line
+ * without the address.
+ */
+function einstiegFor(space, env = process.env, bearer = null, logger = console) {
+  if (!space || !space.einstiegEnv) return null;
+  const text = typeof env[space.einstiegEnv] === 'string' ? env[space.einstiegEnv].trim() : '';
+  if (!text || typeof bearer !== 'function') return null;
+  let address;
+  try { address = new URL(text); } catch (_) { return null; }
+  if (address.protocol !== 'http:' && address.protocol !== 'https:') return null;
+  const allowed = address.protocol === 'https:' || OWN_MACHINE.includes(address.hostname)
+    || (inTailnet(address.hostname) && address.hostname === hostOf(space.url));
+  if (!allowed) {
+    logger.log(`[ExternalSpaces] ${space.label || space.id}: Einstieg geht nur verschluesselt, an diesen Rechner oder im Tailnet an den Rechner des Space, wird nicht genutzt`);
+    return null;
+  }
+  const url = `${address.origin}${address.pathname}`;
+  const header = () => {
+    const value = bearer();
+    return typeof value === 'string' && value ? `Bearer ${value}` : '';
+  };
+  return { url, pattern: `${url}*`, header };
+}
+
+/** Path and query of an address ("/kurs/7?teil=2"), '/' when it is none: where the entry sends the page on. */
+function pathAndQuery(text) {
+  try {
+    const url = new URL(text);
+    return `${url.pathname}${url.search}`;
+  } catch (_) {
+    return '/';
+  }
+}
+
+/** The address of a request without query and fragment; '' when it is none. */
+function withoutQuery(text) {
+  try {
+    const url = new URL(text);
+    return `${url.origin}${url.pathname}`;
+  } catch (_) {
+    return '';
+  }
+}
+
 /** The patterns and origins of an address; the two local names count as one place. */
 function ownOrigins(address) {
   const origin = new URL(address);
@@ -496,17 +563,35 @@ class ExternalSpaceManager {
     if (!space.url) return [];
     const onOpen = this._pathOnOpen.get(space.id);
     this._pathOnOpen.delete(space.id);
-    const target = { kind: 'url', url: onOpen || space.url, expectTitle: space.expectTitle };
+    const goal = onOpen || space.url;
+    const einstieg = this._einstieg(space);
+    // With an entry address the view loads it, and LearnHouse sends the page on to `weiter`. The check
+    // before loading stays on the web address (checkUrl): if the check called the entry, it would
+    // issue a second session.
+    const target = einstieg
+      ? { kind: 'url', url: `${einstieg.url}?weiter=${encodeURIComponent(pathAndQuery(goal))}`, checkUrl: goal, expectTitle: space.expectTitle }
+      : { kind: 'url', url: goal, expectTitle: space.expectTitle };
     // The check before loading runs in the main process, outside the view's session: without
     // the access cookie it would see the refusal (403) that the signed-in page never gets.
     const cookie = this._issued.get(space.id);
     if (cookie) target.headers = { Cookie: `${cookie.name}=${cookie.value}` };
     // The same for a key or the sign-in: the view sends it (onBeforeSendHeaders), so the check sends
     // it too. The target is the space's own address or a page of it, never another origin.
-    const auth = authFor(space, this._env, this._bearer, this._log);
-    const header = auth && new URL(target.url).origin === new URL(space.url).origin ? auth.header() : '';
+    // A space with an entry address has no key and no sign-in of authFor (see _einstieg); the check never
+    // carries the sign-in there.
+    const auth = einstieg ? null : authFor(space, this._env, this._bearer, this._log);
+    const header = auth && new URL(goal).origin === new URL(space.url).origin ? auth.header() : '';
     if (header) target.headers = { ...(target.headers || {}), Authorization: header };
     return [target];
+  }
+
+  /**
+   * The entry address of a listed space for this run, or null (einstiegFor). Not together with a key or
+   * the sign-in of authFor: a session has one header hook, and that combination is not supported.
+   */
+  _einstieg(space) {
+    if (!space || space.custom || space.file || !space.url || space.anmeldung || space.bearerEnv) return null;
+    return einstiegFor(space, this._env, this._bearer, this._log);
   }
 
   _create(id) {
@@ -537,6 +622,17 @@ class ExternalSpaceManager {
         callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
       });
       this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
+    }
+    // The entry address gets the sign-in, and only the page load to exactly that address (no query
+    // compared); header() on every request, '' sets nothing. The redirect to the web address is not
+    // under the pattern. Never together with auth (_einstieg), so this is the session's only hook.
+    const einstieg = auth ? null : this._einstieg(space);
+    if (einstieg) {
+      view.webContents.session.webRequest.onBeforeSendHeaders({ urls: [einstieg.pattern] }, (details, callback) => {
+        const header = details.resourceType === 'mainFrame' && withoutQuery(details.url) === einstieg.url ? einstieg.header() : '';
+        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
+      });
+      this._log.log(`[ExternalSpaces] ${space.label}: Anmeldung ueber den Einstieg`);
     }
     // A view that carries a key or the sign-in, and the view of a custom space (generated code), stays
     // on its own origin; another address opens in the browser. No header is added for a custom space.
@@ -927,6 +1023,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };
