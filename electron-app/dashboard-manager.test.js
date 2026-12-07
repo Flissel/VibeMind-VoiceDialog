@@ -138,6 +138,36 @@ test('Vorabpruefung traegt den Kopf', async () => {
     assert.equal(other.options.headers, undefined, 'another target gets no header');
 });
 
+/** A check that times out: the reason names the timeout the target was checked with. */
+function timingOut(h) {
+    h.overlayDeps.fetchImpl = async (url, options) => {
+        h.checked.push({ url, options });
+        throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    };
+}
+
+test('mit bearer: Vorabpruefung wartet 5000 ms auf den Einlass', async () => {
+    const h = harness();
+    timingOut(h);
+    const d = manager(h, { bearer: () => 'w1' });
+    d.createView();
+    await d.overlayReady;
+
+    assert.equal(h.checked[0].url, CODING);
+    assert.match(d.overlayResult.reason, /^keine Antwort in 5000 ms/, 'the coding target carries timeoutMs 5000');
+});
+
+test('ohne bearer: Vorabpruefung ohne eigene Wartezeit', async () => {
+    const h = harness();
+    timingOut(h);
+    const d = manager(h);
+    d.createView();
+    await d.overlayReady;
+
+    assert.equal(h.checked[0].url, CODING);
+    assert.match(d.overlayResult.reason, /^keine Antwort in 2000 ms/, 'no timeoutMs: the default as before');
+});
+
 test('ohne CODING_UI_URL bleibt alles wie heute, auch mit bearer', () => {
     const h = harness();
     manager(h, { env: {}, bearer: () => 'w1' }).createView();

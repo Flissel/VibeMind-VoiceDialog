@@ -97,7 +97,12 @@ class DashboardManager {
       // page will send (as external-spaces.js does), else it would see the 401 the page never gets.
       const target = { kind: 'url', url: this.codingUrl };
       const header = this._auth ? this._auth.header() : '';
-      if (header) target.headers = { Authorization: header };
+      if (header) {
+        target.headers = { Authorization: header };
+        // With a sign-in the service first asks the Zugangsdienst (up to 3 s on a cold cache), so the
+        // check waits longer than the default 2 s; without one the target stays as before.
+        target.timeoutMs = 5000;
+      }
       targets.push(target);
     }
     if (this.dashboardUrl) targets.push({ kind: 'url', url: this.dashboardUrl, expectTitle: /DaveLovable/i });
