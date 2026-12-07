@@ -3158,7 +3158,7 @@ app.whenReady().then(async () => {
     anmeldung.nachDemFenster();
 
     await startupPolicy.runExternalStartup('Dashboard manager', async () => {
-        dashboardManager = new DashboardManager(mainWindow);
+        dashboardManager = new DashboardManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null });
         // Forward engine log lines and structured progress to the dashboard renderer
         if (dockerManager && dashboardManager) {
             dockerManager.setLogCallback((logLine) => {

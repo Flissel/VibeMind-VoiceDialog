@@ -6,6 +6,7 @@
  */
 
 const { loadOverlay, resolveElectronParts } = require('./overlay-status');
+const { authFor, fromOwnPage, withAuthorization } = require('./external-spaces');
 const path = require('path');
 
 const _DM_C = '\x1b[97m', _RST = '\x1b[0m'; // White Bold (Dashboard)
@@ -55,6 +56,14 @@ class DashboardManager {
     // CODING_UI_URL holds a valid http(s) address, the tab shows that page first; without it
     // everything stays as before (like SALES_UI_URL for the Sales space).
     this.codingUrl = codingUiUrl(this._env);
+    this._log = dependencies.logger || console;
+    // The sign-in of the app for the Coding service: bearer is () => the sign-in of this run ('' while
+    // there is none), or null while the sign-in is off. Only with a function and CODING_UI_URL is there
+    // an auth (https or this machine only, see authFor); without it everything stays as before.
+    const bearer = typeof dependencies.bearer === 'function' ? dependencies.bearer : null;
+    this._auth = bearer && this.codingUrl
+      ? authFor({ id: 'projects', label: 'Project Space', url: this.codingUrl, anmeldung: true }, this._env, bearer, this._log)
+      : null;
     this.dashboardPath = dependencies.dashboardPath || path.join(__dirname, '..', 'python', 'spaces',
       'coding', 'Coding_engine', 'web-app', 'front', 'dist', 'index.html');
 
@@ -80,7 +89,14 @@ class DashboardManager {
   _startOverlay() {
     this.overlayResult = null;
     const targets = [];
-    if (this.codingUrl) targets.push({ kind: 'url', url: this.codingUrl });
+    if (this.codingUrl) {
+      // The check runs in the main process, outside the view's session: it sends the sign-in the
+      // page will send (as external-spaces.js does), else it would see the 401 the page never gets.
+      const target = { kind: 'url', url: this.codingUrl };
+      const header = this._auth ? this._auth.header() : '';
+      if (header) target.headers = { Authorization: header };
+      targets.push(target);
+    }
     if (this.dashboardUrl) targets.push({ kind: 'url', url: this.dashboardUrl, expectTitle: /DaveLovable/i });
     targets.push({ kind: 'file', path: this.dashboardPath });
     _dmLog('Pruefe und lade:', targets.map((t) => t.url || t.path).join(' | '));
@@ -100,14 +116,27 @@ class DashboardManager {
       return this.dashboardView;
     }
 
-    this.dashboardView = new this.BrowserView({
-      webPreferences: {
-        preload: path.join(__dirname, 'dashboard-preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
-      },
-    });
+    const webPreferences = {
+      preload: path.join(__dirname, 'dashboard-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    };
+    // With the sign-in the view gets a session of its own: a hook on the app's default session would
+    // replace another hook of that session.
+    if (this._auth) webPreferences.partition = 'persist:space-projects';
+    this.dashboardView = new this.BrowserView({ webPreferences });
+
+    const auth = this._auth;
+    if (auth) {
+      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
+      // Only the service's own page gets it, never another origin inside or behind the view.
+      this.dashboardView.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
+        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
+        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
+      });
+      this._log.log('[DashboardManager] Project Space: Anmeldung wird mitgegeben');
+    }
 
     this._startOverlay();
 
