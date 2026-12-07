@@ -28,6 +28,9 @@ function codingUiUrl(env = process.env) {
   }
 }
 
+// Sessions of the Project Space that already deny every permission (set up once per session).
+const sessionsDenied = new WeakSet();
+
 /** True only when DASHBOARD_DEVTOOLS is "1" or "true" (default off). */
 function dashboardDevTools(env = process.env) {
   const text = typeof env.DASHBOARD_DEVTOOLS === 'string' ? env.DASHBOARD_DEVTOOLS.trim().toLowerCase() : '';
@@ -129,6 +132,15 @@ class DashboardManager {
 
     const auth = this._auth;
     if (auth) {
+      // The own session has no permission rule of main.js (that sits on the default session): without
+      // one, Electron would grant every permission. The Project Space needs none, so all are denied,
+      // once per session and before the first load.
+      const ses = this.dashboardView.webContents.session;
+      if (!sessionsDenied.has(ses)) {
+        ses.setPermissionCheckHandler(() => false);
+        ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+        sessionsDenied.add(ses);
+      }
       // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
       // Only the service's own page gets it, never another origin inside or behind the view.
       this.dashboardView.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {

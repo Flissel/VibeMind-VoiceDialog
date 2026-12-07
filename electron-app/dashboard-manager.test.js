@@ -14,7 +14,11 @@ function harness() {
             this.options = options;
             this.hooks = [];
             this.webContents = {
-                session: { webRequest: { onBeforeSendHeaders: (filter, handler) => this.hooks.push({ filter, handler }) } },
+                session: {
+                    webRequest: { onBeforeSendHeaders: (filter, handler) => this.hooks.push({ filter, handler }) },
+                    setPermissionCheckHandler: (handler) => { this.checkHandler = handler; },
+                    setPermissionRequestHandler: (handler) => { this.requestHandler = handler; },
+                },
                 loadURL: async () => {}, loadFile: async () => {},
                 on() {}, openDevTools() {}, isDestroyed: () => false, send() {},
                 getURL: () => CODING,
@@ -74,6 +78,29 @@ test('mit bearer: eigene Sitzung und Kopf je Anfrage', () => {
     assert.equal(send(view, request).Authorization, 'Bearer w2', 'a renewed sign-in goes with the next request, no reload');
     wert = '';
     assert.equal(send(view, request).Authorization, undefined, 'no sign-in right now: no header');
+});
+
+test('mit bearer: Berechtigungen abgelehnt', () => {
+    const h = harness();
+    manager(h, { bearer: () => 'w1' }).createView();
+    const view = h.views[0];
+
+    assert.equal(typeof view.checkHandler, 'function', 'the own session gets a check handler');
+    assert.equal(typeof view.requestHandler, 'function', 'the own session gets a request handler');
+    for (const permission of ['geolocation', 'media', 'notifications']) {
+        let answer;
+        view.requestHandler(view.webContents, permission, (granted) => { answer = granted; });
+        assert.equal(answer, false, permission);
+        assert.equal(view.checkHandler(view.webContents, permission), false, permission);
+    }
+});
+
+test('ohne bearer: die Standard-Sitzung behaelt die Regel aus main.js', () => {
+    const h = harness();
+    manager(h).createView();
+
+    assert.equal(h.views[0].checkHandler, undefined);
+    assert.equal(h.views[0].requestHandler, undefined);
 });
 
 test('fremde Seite bekommt nichts', () => {
