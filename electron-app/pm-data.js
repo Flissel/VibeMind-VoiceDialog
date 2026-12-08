@@ -193,7 +193,7 @@ function boardOf(projects) {
 
 /**
  * What waits for the person, the most pressing first: drafts to release (oldest first), warnings,
- * signed contracts waiting for the phase change (at most 20, oldest first),
+ * signed contracts waiting for the phase change, questions from Sales (each at most 20, oldest first),
  * projects without an answer for QUIET_DAYS, proposed phase changes, mails without a project.
  * "Without an answer" is read from the last mails only: the newest mail of the project went out.
  */
@@ -216,17 +216,29 @@ function todayOf(projects, vorgaenge, nowMs) {
     }
     // A signed contract that waits for the phase change (pm-claw: hinweise of art vertrag_gemeldet).
     // Other arts belong to later parts and are skipped here; a broken slug or a missing number too.
+    // A question from Sales (pm-claw: hinweise of art frage_aus_sales). Only art, project and time
+    // come along; the wording is read in Telegram.
     const contracts = [];
+    const questions = [];
     for (const hint of Array.isArray(vorgaenge.hinweise) ? vorgaenge.hinweise : []) {
-      if (!hint || hint.art !== 'vertrag_gemeldet') continue;
-      const slug = text(hint.slug, 80);
-      const number = text(hint.angebotsnummer, 40);
-      if (!SLUG.test(slug) || !number) continue;
-      contracts.push({ art: 'vertrag', slug, title: `Vertrag unterschrieben · ${slug}`,
-        detail: `Angebot ${number} · nächste Phase: ${phaseName(text(hint.naechste_phase, 40))} · setzen im Chat`, zeit: text(hint.seit, 40) });
+      if (!hint) continue;
+      if (hint.art === 'vertrag_gemeldet') {
+        const slug = text(hint.slug, 80);
+        const number = text(hint.angebotsnummer, 40);
+        if (!SLUG.test(slug) || !number) continue;
+        contracts.push({ art: 'vertrag', slug, title: `Vertrag unterschrieben · ${slug}`,
+          detail: `Angebot ${number} · nächste Phase: ${phaseName(text(hint.naechste_phase, 40))} · setzen im Chat`, zeit: text(hint.seit, 40) });
+      } else if (hint.art === 'frage_aus_sales') {
+        const slug = text(hint.slug, 80);
+        if (!SLUG.test(slug)) continue;
+        questions.push({ art: 'frage', slug, title: `Frage aus Sales · ${slug}`, detail: 'Wortlaut in Telegram', zeit: text(hint.seit, 40) });
+      }
     }
-    contracts.sort((a, b) => (timeOf(a.zeit) || 0) - (timeOf(b.zeit) || 0));
+    const byTime = (a, b) => (timeOf(a.zeit) || 0) - (timeOf(b.zeit) || 0);
+    contracts.sort(byTime);
     items.push(...contracts.slice(0, 20));
+    questions.sort(byTime);
+    items.push(...questions.slice(0, 20));
     const newest = new Map();
     for (const mail of Array.isArray(vorgaenge.mails) ? vorgaenge.mails : []) {
       const slug = text(mail.slug, 80);

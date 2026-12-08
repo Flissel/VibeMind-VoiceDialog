@@ -272,6 +272,48 @@ test('Heute: broken contract hints are skipped', async () => {
     assert.equal(contracts[0].slug, 'projekt-24');
 });
 
+const frage = (extra = {}) => ({ art: 'frage_aus_sales', id_kurz: 'cd000003', slug: 'webshop', seit: '2026-11-22T09:00:00+00:00', text_laenge: 42, ...extra });
+
+test('Heute: a question from Sales gets its own line, the wording stays in Telegram', async () => {
+    const section = await heuteMit({ ...QUIET, hinweise: [frage()] });
+    assert.deepEqual(section.heute.map((p) => p.art), ['entwurf', 'entwurf', 'warnung', 'frage', 'still', 'phase', 'post']);
+    assert.deepEqual(section.heute.filter((p) => p.art === 'frage'), [{
+        art: 'frage', slug: 'webshop', title: 'Frage aus Sales · webshop', detail: 'Wortlaut in Telegram', zeit: '2026-11-22T09:00:00+00:00',
+    }]);
+});
+
+test('Heute: an unknown art of hint does not appear', async () => {
+    const section = await heuteMit({ ...QUIET, hinweise: [frage({ art: 'etwas_anderes' }), frage({ art: undefined }), null] });
+    assert.deepEqual(section.heute.map((p) => p.art), ['entwurf', 'entwurf', 'warnung', 'still', 'phase', 'post']);
+});
+
+test('Heute: the contract hints of Teil D stay unchanged next to questions', async () => {
+    const section = await heuteMit({ ...QUIET, hinweise: [frage(), vertrag()] });
+    assert.deepEqual(section.heute.map((p) => p.art), ['entwurf', 'entwurf', 'warnung', 'vertrag', 'frage', 'still', 'phase', 'post']);
+    assert.deepEqual(section.heute.find((p) => p.art === 'vertrag'), {
+        art: 'vertrag', slug: 'webshop', title: 'Vertrag unterschrieben · webshop',
+        detail: 'Angebot AN-2026-0001 · nächste Phase: Sicherung · setzen im Chat', zeit: '2026-11-20T09:00:00+00:00',
+    });
+});
+
+test('Heute: a question with a slug that does not fit SLUG does not appear', async () => {
+    const section = await heuteMit({ ...QUIET, hinweise: [frage({ slug: 'Kein Slug!' }), frage({ slug: undefined }), frage({ slug: '-webshop' })] });
+    assert.equal(section.heute.filter((p) => p.art === 'frage').length, 0);
+});
+
+test('Heute: questions oldest first, at most 20', async () => {
+    const many = Array.from({ length: 25 }, (_, i) => frage({
+        id_kurz: `cd0000${String(i).padStart(2, '0')}`, slug: `projekt-${String(i).padStart(2, '0')}`,
+        seit: `2026-11-${String(25 - i).padStart(2, '0')}T09:00:00+00:00`,
+    }));
+    const section = await heuteMit({ ...QUIET, hinweise: many });
+    const questions = section.heute.filter((p) => p.art === 'frage');
+    assert.equal(questions.length, 20);
+    const times = questions.map((p) => Date.parse(p.zeit));
+    assert.deepEqual(times, [...times].sort((a, b) => a - b), 'oldest first');
+    assert.equal(questions[0].slug, 'projekt-24');
+});
+
 test('Heute without the list of events: only what the digest knows', async () => {
     const { post } = fakePost(byTool({ digest: { status: 200, text: stream(DIGEST) }, vorgaenge_lesen: { status: 503, text: '' } }));
     const section = await createPmOverview({ env: ENV, post })();
