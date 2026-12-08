@@ -99,6 +99,20 @@ const EXTERNAL_SPACES = Object.freeze([
     hint: 'Die Seite kommt vom Zugangsdienst. Ist er nicht erreichbar, den Reiter später erneut öffnen.',
     agent: { name: 'Verwaltung', slug: 'verwaltung', role: 'Organisationen, Mitglieder, Schlüssel' },
   },
+  {
+    // Projects of the portfolio: intake, questions, notes, ranking. The service has no default address.
+    // Placed between Marketing and Lernen: at least 8 units from every space (space-models.test.js).
+    id: 'portfolio', label: 'Portfolio', icon: '\u{1F4BC}', color: 0xa1887f, position: [18, 0, 28],
+    // The title is checked at the start address only (overlay-status.js, before the first load); its
+    // own pages (Eingang, Fragen, Hinweise, ...) are reached from there without a check.
+    urlEnv: 'PORTFOLIO_UI_URL', expectTitle: /Portfolio/i,
+    // No bearerEnv: the service gives programs no key (403); the tab works only with the sign-in of the app.
+    anmeldung: true,
+    hint: 'Die Seite kommt vom Portfolio-Dienst, der außerhalb der App läuft. Ist keine Adresse eingetragen, ist er noch nicht eingerichtet; sobald er läuft, den Reiter erneut öffnen.',
+    // Shown as the name of the tab in the scene and the console only (as Verwaltung); the agent of the
+    // portfolio lives in the service itself, no chat goes to an agent of this name.
+    agent: { name: 'Portfolio', slug: 'portfolio', role: 'Projekte bewerten und ordnen' },
+  },
 ]);
 
 function cleanUrl(value) {
