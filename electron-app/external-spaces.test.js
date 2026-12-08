@@ -13,7 +13,7 @@ const { appKeyForSpace } = require('./task-navigation');
 
 test('the external spaces are listed once, each with its own place', () => {
     // OpenFang is not among them: it lives in the Agent Farm.
-    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders', 'abrechnung', 'verwaltung']);
+    assert.deepEqual(EXTERNAL_SPACES.map((s) => s.id), ['sales', 'marketing', 'learning', 'events', 'orders', 'abrechnung', 'verwaltung', 'portfolio']);
     const places = new Set(EXTERNAL_SPACES.map((s) => s.position.join(',')));
     assert.equal(places.size, EXTERNAL_SPACES.length);
 });
@@ -24,7 +24,7 @@ test('addresses come from the environment; private hosts are not written into th
 
     const none = resolveSpaces({});
     assert.equal(none.find((s) => s.id === 'marketing').url, 'http://127.0.0.1:5510/mockup/');
-    for (const id of ['sales', 'learning', 'events', 'abrechnung']) assert.equal(none.find((s) => s.id === id).url, '', id);
+    for (const id of ['sales', 'learning', 'events', 'abrechnung', 'portfolio']) assert.equal(none.find((s) => s.id === id).url, '', id);
 
     const set = resolveSpaces({ SALES_UI_URL: ' https://sales.example.test:8445/ ', EVENT_UI_URL: 'javascript:alert(1)' });
     assert.equal(set.find((s) => s.id === 'sales').url, 'https://sales.example.test:8445/');
@@ -627,6 +627,122 @@ test('Verwaltung is named to the page only when the list the app goes by holds i
     assert.deepEqual(named.map((s) => s.id), ['verwaltung']);
     assert.equal(named[0].configured, true);
     assert.doesNotMatch(JSON.stringify(named), /example\.invalid|VIBEMIND_ZUGANG_URL|urlPfad/, 'the renderer learns no address');
+});
+
+// ---- Portfolio: a service of its own with several pages; it takes only the sign-in of the app ----
+
+const portfolioOf = (env) => resolveSpaces(env).find((s) => s.id === 'portfolio');
+const PORTFOLIO_ENV = { PORTFOLIO_UI_URL: 'https://portfolio.example.test/', PORTFOLIO_UI_KEY: 'erfunden-321' };
+
+test('Portfolio is listed with its names, takes the sign-in, has no address and no key of its own', () => {
+    const entry = EXTERNAL_SPACES.find((s) => s.id === 'portfolio');
+    assert.equal(entry.label, 'Portfolio');
+    assert.equal(entry.icon, '\u{1F4BC}');
+    assert.equal(entry.urlEnv, 'PORTFOLIO_UI_URL');
+    assert.equal('defaultUrl' in entry, false, 'no address in the code');
+    assert.equal('urlPfad' in entry, false, 'the start page is the address itself');
+    assert.equal('pathsEnv' in entry, false, 'no pages for tasks to send the space to');
+    assert.equal(String(entry.expectTitle), String(/Portfolio/i));
+    assert.equal('bearerEnv' in entry, false, 'the service has no key for programs; only the sign-in of the app');
+    assert.equal(entry.anmeldung, true);
+    assert.match(entry.hint, /^Die Seite kommt vom Portfolio-Dienst, der außerhalb der App läuft\./);
+    assert.deepEqual(entry.agent, { name: 'Portfolio', slug: 'portfolio', role: 'Projekte bewerten und ordnen' });
+    assert.equal(EXTERNAL_SPACES.findIndex((s) => s.id === 'portfolio'), EXTERNAL_SPACES.length - 1, 'last, after Verwaltung');
+
+    const others = EXTERNAL_SPACES.filter((s) => s.id !== 'portfolio');
+    assert.ok(others.every((s) => s.icon !== entry.icon), 'a sign no other tab has');
+    assert.ok(others.every((s) => s.color !== entry.color), 'a colour of its own');
+    const scene = fs.readFileSync(path.join(__dirname, 'renderer', 'multiverse.js'), 'utf8');
+    assert.ok(!scene.includes('\u{1F4BC}') && !/\\u\{1F4BC\}/i.test(scene), 'no built-in space has the sign either');
+
+    assert.equal(portfolioOf({}).url, '', 'without PORTFOLIO_UI_URL there is no address');
+    assert.equal(describeForRenderer({}).find((s) => s.id === 'portfolio').configured, false);
+    assert.equal(portfolioOf({ PORTFOLIO_UI_URL: ' https://portfolio.example.test/ ' }).url, 'https://portfolio.example.test/');
+    assert.equal(portfolioOf({ PORTFOLIO_UI_URL: 'javascript:alert(1)' }).url, '', 'only http and https count');
+
+    const text = JSON.stringify(describeForRenderer(PORTFOLIO_ENV));
+    assert.doesNotMatch(text, /example\.test|erfunden-321|PORTFOLIO_UI_KEY|PORTFOLIO_UI_URL/, 'the renderer learns neither address nor key');
+    assert.equal(describeForRenderer(PORTFOLIO_ENV).find((s) => s.id === 'portfolio').configured, true);
+});
+
+test('Portfolio: only the sign-in goes, only over https or to this machine; never a key from the environment', () => {
+    const portfolio = portfolioOf(PORTFOLIO_ENV);
+
+    assert.equal(authFor(portfolio, PORTFOLIO_ENV, null), null, 'sign-in off: nothing goes, even with PORTFOLIO_UI_KEY set');
+
+    const signIn = authFor(portfolio, PORTFOLIO_ENV, () => 'p1');
+    assert.equal(signIn.art, 'anmeldung');
+    assert.equal(signIn.header(), 'Bearer p1');
+    assert.deepEqual(signIn.urls, ['https://portfolio.example.test/*', 'wss://portfolio.example.test/*']);
+    assert.equal(authFor(portfolio, PORTFOLIO_ENV, () => '').header(), '', 'no sign-in right now: nothing, and never a key instead');
+
+    const log = lines();
+    assert.equal(authFor(portfolioOf({ PORTFOLIO_UI_URL: 'http://portfolio.example.test/' }), PORTFOLIO_ENV, () => 'p1', log), null,
+        'plain http to another machine: nothing');
+    assert.equal(log.list.length, 1);
+    assert.match(log.list[0], /Portfolio/);
+    assert.doesNotMatch(log.list[0], /example\.test|p1|erfunden-321/);
+    for (const address of ['http://127.0.0.1:8177/', 'http://localhost:8177/', 'http://[::1]:8177/']) {
+        assert.equal(authFor(portfolioOf({ PORTFOLIO_UI_URL: address }), {}, () => 'p1').header(), 'Bearer p1', address);
+    }
+    assert.equal(authFor(portfolioOf({}), PORTFOLIO_ENV, () => 'p1'), null, 'without an address nothing is sent anywhere');
+});
+
+test('Portfolio shows only when the access service names the area "portfolio"', () => {
+    const env = { PORTFOLIO_UI_URL: 'https://portfolio.example.test/' };
+    assert.deepEqual(describeForRenderer(env, ['ideas', 'abrechnung']).map((s) => s.id), ['abrechnung'], 'not named: no tab');
+    assert.deepEqual(describeForRenderer(env, ['portfolio']).map((s) => s.id), ['portfolio']);
+
+    const electron = fakeElectron();
+    const erlaubt = { liste: ['abrechnung'] };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt: () => erlaubt.liste, bearer: () => 'p1',
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.has('portfolio'), false);
+    assert.equal(manager.show('portfolio'), false);
+    assert.equal(electron.made.length, 0, 'no view is even made');
+    erlaubt.liste = ['portfolio'];
+    assert.equal(manager.show('portfolio'), true);
+    assert.equal(electron.made[0].options.webPreferences.partition, 'persist:space-portfolio');
+    assert.equal(electron.made[0].hooks.length, 1, 'the view gets the sign-in hook');
+});
+
+test('Portfolio with the sign-in off: the view sends no header at all, even with PORTFOLIO_UI_KEY set', () => {
+    const electron = fakeElectron();
+    const log = lines();
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env: PORTFOLIO_ENV,
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.show('portfolio'), true);
+    assert.equal(electron.made[0].hooks.length, 0, 'no header hook: neither a sign-in nor a key');
+    assert.doesNotMatch(log.list.join(' '), /Portfolio: .*mitgegeben|erfunden-321/);
+});
+
+test('Portfolio: the title is checked at the start address only; its own pages (Eingang, Fragen, ...) open without a check', () => {
+    const env = { PORTFOLIO_UI_URL: 'https://portfolio.example.test/' };
+    const electron = fakeElectron();
+    const loaded = [];
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt: () => ['portfolio'], bearer: () => 'p1',
+    });
+    const [target] = manager._targets(manager.spaces.get('portfolio'));
+    assert.deepEqual(target, {
+        kind: 'url', url: 'https://portfolio.example.test/', expectTitle: /Portfolio/i, headers: { Authorization: 'Bearer p1' },
+    }, 'the check before loading: start address, title, sign-in');
+
+    manager._load = (id) => { loaded.push(id); manager.views.get(id).result = { ok: true }; };
+    assert.equal(manager.show('portfolio'), true);
+    const contents = electron.made[0].webContents;
+    for (const page of ['eingang', 'fragen', 'hinweise', 'projekt/7', 'rangfolge', 'verwaltung']) {
+        let stopped = false;
+        contents.handlers['will-navigate']({ preventDefault() { stopped = true; } }, `https://portfolio.example.test/${page}`);
+        assert.equal(stopped, false, `/${page} stays in the tab`);
+        contents.handlers['did-navigate'](null, `https://portfolio.example.test/${page}`);
+    }
+    assert.deepEqual(loaded, ['portfolio'], 'one check, at the start; moving between its pages checks nothing');
+    assert.equal(manager.goTo('portfolio', '/eingang'), false, 'no pages listed: a task cannot send the tab anywhere');
 });
 
 // ---- custom spaces (custom-spaces.js) ----
