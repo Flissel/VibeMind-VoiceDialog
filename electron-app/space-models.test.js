@@ -113,6 +113,22 @@ test('Verwaltung stands clear of every other space and of the custom places: at 
     }
 });
 
+test('Portfolio stands clear of every other space and of the custom places: at least 8 units apart', () => {
+    const { CUSTOM_PLACES } = require('./custom-spaces');
+    const builtIn = [...read('renderer', 'multiverse.js').matchAll(/position: new THREE\.Vector3\((-?[\d.]+), 0, (-?[\d.]+)\)/g)]
+        .map((m) => [Number(m[1]), Number(m[2])]);
+    assert.ok(builtIn.length >= 11, `built-in spaces ${builtIn.length}`);
+    const listed = spaces().filter((s) => s.id !== 'portfolio').map((s) => [s.position[0], s.position[2]]);
+    assert.ok(listed.length >= 7, `listed spaces ${listed.length}`);
+    const custom = Object.values(CUSTOM_PLACES).map(([cx, , cz]) => [cx, cz]);
+    const [x, y, z] = space('portfolio').position;
+    assert.equal(y, 0);
+    for (const [ox, oz] of [...builtIn, ...listed, ...custom]) {
+        const d = Math.hypot(x - ox, z - oz);
+        assert.ok(d >= 8, `Portfolio (${x}, ${z}) is ${d.toFixed(1)} from (${ox}, ${oz})`);
+    }
+});
+
 test('the table names a figure file for every space in it, and only for known spaces', () => {
     const known = spaces().map((s) => s.id);
     for (const [id, name] of Object.entries(FIGURES)) {
