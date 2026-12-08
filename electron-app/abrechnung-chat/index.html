@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Abrechnungs-Agent</title>
+<style>
+  /* The same variables as the page "Aufträge"; the app sets them to the VibeMind look (vibemind-look.js ORDERS_LOOK). */
+  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --line: #2a313c; --text: #e6edf3; --dim: #9aa4b2; --mark: #58a6ff; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; border-left: 1px solid var(--line); }
+  main { height: 100%; display: flex; flex-direction: column; padding: 14px 12px 12px; gap: 10px; }
+  h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .verlauf { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .nachricht { padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; }
+  .nachricht.ich { align-self: flex-end; background: #1f2a3a; }
+  .nachricht.agent { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
+  .nachricht.hinweis { align-self: center; color: var(--dim); font-size: 13px; text-align: center; }
+  .eingabe { display: flex; gap: 8px; align-items: flex-end; }
+  textarea { flex: 1; min-height: 64px; max-height: 40vh; resize: vertical; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  button { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--dim); }
+  button:disabled, textarea:disabled { opacity: .5; cursor: default; }
+  small { color: var(--dim); display: block; }
+</style>
+</head>
+<body>
+<main id="spalte"></main>
+<script>
+  // The chat with the agent "abrechnung" (Pipeline Teil C): what the person typed and sent, and the answers.
+  // Everything goes in as text (textContent), never as HTML: an answer may carry words of mails or of others.
+  // The two sentences below are the same words as TEXT.fehlgeschlagen and TEXT.neueSitzung in abrechnung-chat.js.
+  const FEHLGESCHLAGEN = 'Der Abrechnungs-Agent hat nicht geantwortet. Bitte noch einmal versuchen.';
+  const NEUE_SITZUNG = 'Verlauf neu begonnen: Die Sitzung des Abrechnungs-Agenten wurde zurückgesetzt, frühere Antworten kennt er nicht mehr.';
+
+  function element(name, klasse, text) {
+    const e = document.createElement(name);
+    if (klasse) e.className = klasse;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  const spalte = document.getElementById('spalte');
+  const kopf = element('h1', '', 'Abrechnungs-Agent');
+  const verlauf = element('div', 'verlauf');
+  verlauf.setAttribute('role', 'log');
+  verlauf.setAttribute('aria-live', 'polite');
+  const eingabe = element('textarea');
+  eingabe.placeholder = 'Nachricht an den Abrechnungs-Agenten (Strg+Enter sendet)';
+  eingabe.maxLength = 4000;
+  const senden = element('button', '', 'Senden');
+  senden.type = 'button';
+  const zeile = element('div', 'eingabe');
+  zeile.append(eingabe, senden);
+  const hinweis = element('small', '', 'Der Agent legt nur Entwürfe an. Senden und Vertrag bleiben bei Ihnen.');
+  spalte.append(kopf, verlauf, zeile, hinweis);
+
+  let laeuft = false;
+  let gesperrt = false;
+
+  function nachricht(art, text) {
+    const e = element('div', 'nachricht ' + art, text);
+    verlauf.append(e);
+    verlauf.scrollTop = verlauf.scrollHeight;
+    return e;
+  }
+
+  function sperren(an) {
+    senden.disabled = an;
+    eingabe.disabled = an;
+  }
+
+  async function schicken() {
+    const text = eingabe.value.trim();
+    if (!text || laeuft || gesperrt) return;
+    laeuft = true;
+    sperren(true);
+    nachricht('ich', text);
+    eingabe.value = '';
+    const wartet = nachricht('hinweis', 'Der Abrechnungs-Agent arbeitet …');
+    try {
+      const antwort = await window.abrechnungChat.senden(text);
+      wartet.remove();
+      // A reset in OpenFang: the agent no longer knows the old answers, so they go here too; the sentence just sent stays.
+      if (antwort && antwort.newSession) {
+        verlauf.replaceChildren();
+        nachricht('hinweis', NEUE_SITZUNG);
+        nachricht('ich', text);
+      }
+      if (antwort && antwort.ok) nachricht('agent', String(antwort.reply || ''));
+      else nachricht('hinweis', (antwort && typeof antwort.error === 'string' && antwort.error) || FEHLGESCHLAGEN);
+    } catch (_) {
+      wartet.remove();
+      nachricht('hinweis', FEHLGESCHLAGEN);
+    }
+    laeuft = false;
+    sperren(false);
+    eingabe.focus();
+  }
+
+  senden.addEventListener('click', schicken);
+  eingabe.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); schicken(); }
+  });
+
+  // The main process answers only this column (ownsChat); anything else gets "Nicht erlaubt.".
+  (async () => {
+    let stand = null;
+    try { stand = await window.abrechnungChat.stand(); } catch (_) { stand = null; }
+    if (!stand || stand.ok === false) {
+      gesperrt = true;
+      sperren(true);
+      nachricht('hinweis', (stand && typeof stand.error === 'string' && stand.error) || FEHLGESCHLAGEN);
+    }
+  })();
+</script>
+</body>
+</html>

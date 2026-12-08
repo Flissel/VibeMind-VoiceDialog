@@ -2224,6 +2224,22 @@ function setupIpcHandlers() {
         ? pmChatOf().send(text)
         : { ok: false, text: 'Nicht erlaubt.' }));
 
+    // The chat column of the tab "Abrechnung" talks with the OpenFang agent "abrechnung" (abrechnung-chat.js).
+    // Only that column may ask, and only while the person may use the tab; the page of the service has no
+    // bridge. The key of OpenFang stays here. The log names the agent, the status and the duration only.
+    const fromAbrechnungChat = (event) => Boolean(externalSpaces)
+        && externalSpaces.has('abrechnung') && externalSpaces.ownsChat('abrechnung', event.sender);
+    let abrechnungChat = null;
+    const abrechnungChatLog = (line) => { console.log(line); require('./protokoll-datei').protokollZeile('info', line); };
+    const abrechnungChatOf = () => abrechnungChat
+        || (abrechnungChat = require('./abrechnung-chat').createAbrechnungChat({ env: process.env, log: abrechnungChatLog }));
+    ipcMain.handle('abrechnung:chat-state', (event) => (fromAbrechnungChat(event)
+        ? abrechnungChatOf().state()
+        : { ok: false, error: 'Nicht erlaubt.' }));
+    ipcMain.handle('abrechnung:chat-send', (event, text) => (fromAbrechnungChat(event)
+        ? abrechnungChatOf().send(typeof text === 'string' ? text : '')
+        : { ok: false, error: 'Nicht erlaubt.' }));
+
     ipcMain.on('show-external-space', (_event, id) => {
         if (!externalSpaces || !externalSpaces.has(id)) return;
         // Mutual exclusion: hide all other BrowserViews

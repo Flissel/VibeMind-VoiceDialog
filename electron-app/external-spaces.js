@@ -85,6 +85,10 @@ const EXTERNAL_SPACES = Object.freeze([
     anmeldung: true, // the service takes the sign-in of the app
     hint: 'Die Seite kommt vom Abrechnungs-Dienst, der außerhalb der App läuft. Ist keine Adresse eingetragen, ist er noch nicht eingerichtet; sobald er läuft, den Reiter erneut öffnen.',
     agent: { name: 'Abrechnung', slug: 'abrechnung', role: 'Preise und Angebote' },
+    // A column on the right with the agent "abrechnung" (Pipeline Teil C): a page shipped with the app in a
+    // view of its own, with its own bridge. The page of the service stays without one. Only a listed space
+    // has this; a custom space is built from its own allow list (custom-spaces.js) and never gets it.
+    chat: { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380 },
   },
   {
     // The admin page of the access service. A role space (zugang-bereiche.js): only for the operator and
@@ -527,6 +531,7 @@ class ExternalSpaceManager {
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
+    this.column = null;       // the chat view on screen beside the page of the visible space, or null
     this.topOffset = 32 + 43; // titlebar + tab bar, as for the other overlays
     if (mainWindow) mainWindow.on('resize', () => this._updateBounds());
   }
@@ -554,6 +559,51 @@ class ExternalSpaceManager {
     if (!space || !space.file || !entry || !sender || entry.view.webContents !== sender) return false;
     const url = typeof sender.getURL === 'function' ? sender.getURL() : '';
     return typeof url === 'string' && url.startsWith('file:');
+  }
+
+  /**
+   * True when `sender` is the chat column of this space (its own view, a local file). Only a listed space
+   * has a column (_chatOf); the page of the service, another space and a column led elsewhere never count.
+   */
+  ownsChat(id, sender) {
+    const space = this.spaces.get(id);
+    const entry = this.views.get(id);
+    if (!space || !this._chatOf(space) || !entry || !entry.chat || !sender || entry.chat.webContents !== sender) return false;
+    const url = typeof sender.getURL === 'function' ? sender.getURL() : '';
+    return typeof url === 'string' && url.startsWith('file:');
+  }
+
+  /** The chat column of a space ({ seite, preload, breite }), or null. Never for a custom space. */
+  _chatOf(space) {
+    const chat = space && !space.custom ? space.chat : null;
+    return chat && typeof chat.seite === 'string' && typeof chat.preload === 'string' && Number.isInteger(chat.breite) && chat.breite > 0
+      ? chat : null;
+  }
+
+  /**
+   * The view of the chat column: a page shipped with the app with its own bridge, in a session of its own.
+   * It stays on its file and opens no window; it gets the VibeMind look with the colour of the tab.
+   */
+  _createChat(id) {
+    const space = this.spaces.get(id);
+    const chat = this._chatOf(space);
+    const file = path.join(__dirname, chat.seite);
+    const view = new this.BrowserView({ webPreferences: {
+      partition: `persist:space-${id}-chat`,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: path.join(__dirname, chat.preload),
+    } });
+    applyVibeMindLook(view.webContents, id, { extraCss: ORDERS_LOOK, accentRgb: rgbOf(space.color),
+      logger: { warn: (m) => this._log.log(m) } });
+    const own = require('node:url').pathToFileURL(file).href;
+    const stay = (event, url) => { if (url !== own) event.preventDefault(); };
+    view.webContents.on('will-navigate', stay);
+    view.webContents.on('will-redirect', stay);
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    view.webContents.loadFile(file);
+    return view;
   }
 
   /** Loads the start of a space; what the page does by itself in the next moments is its landing. */
@@ -745,6 +795,13 @@ class ExternalSpaceManager {
       this._startLoad(id); // a status card: look again, the service may be up now; or a path is waiting
     }
     this.mainWindow.setBrowserView(entry.view);
+    // The chat column goes on top of the page, on the right (a window that holds one view only gets none).
+    this.column = null;
+    if (this._chatOf(space) && typeof this.mainWindow.addBrowserView === 'function') {
+      if (!entry.chat) entry.chat = this._createChat(id);
+      this.mainWindow.addBrowserView(entry.chat);
+      this.column = entry.chat;
+    }
     this.visibleId = id;
     this._reportBar(id);
     this._log.log(`[ExternalSpaces] ${space.custom ? id : space.label} shown`);
@@ -817,7 +874,8 @@ class ExternalSpaceManager {
   /** True when `view` is the view of the space on screen (space-reload.js). */
   ownsView(view) {
     const entry = this.visibleId && this.views.get(this.visibleId);
-    return Boolean(view && entry && entry.view === view);
+    // Ctrl+R in the chat column reloads the page of the tab; the column keeps its history.
+    return Boolean(view && entry && (entry.view === view || (this.column && this.column === view)));
   }
 
   /**
@@ -909,7 +967,11 @@ class ExternalSpaceManager {
 
   hideAll() {
     if (!this.visibleId) return;
-    if (this.mainWindow) this.mainWindow.setBrowserView(null);
+    if (this.mainWindow) {
+      if (this.column && typeof this.mainWindow.removeBrowserView === 'function') this.mainWindow.removeBrowserView(this.column);
+      this.mainWindow.setBrowserView(null);
+    }
+    this.column = null;
     this.visibleId = null;
     this.barShown = false;
     this._sendBar({ space: null, verlassen: false, zurueck: false });
@@ -986,6 +1048,7 @@ class ExternalSpaceManager {
     if (onScreen) {
       this.hideAll();
     } else {
+      this.column = null;
       this.visibleId = null;
       this.barShown = false;
       this._sendBar({ space: null, verlassen: false, zurueck: false });
@@ -1014,11 +1077,13 @@ class ExternalSpaceManager {
     const entry = this.views.get(id);
     this.views.delete(id);
     for (const map of [this._ready, this._issued, this._pathOnOpen, this._wanted, this._places, this._landing]) map.delete(id);
-    const contents = entry && entry.view && entry.view.webContents;
-    try {
-      if (contents && typeof contents.close === 'function' && !(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) contents.close();
-    } catch (error) {
-      this._log.log(`[ExternalSpaces] ${id}: Ansicht nicht geschlossen (${error && error.name})`);
+    for (const view of [entry && entry.view, entry && entry.chat]) {
+      const contents = view && view.webContents;
+      try {
+        if (contents && typeof contents.close === 'function' && !(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) contents.close();
+      } catch (error) {
+        this._log.log(`[ExternalSpaces] ${id}: Ansicht nicht geschlossen (${error && error.name})`);
+      }
     }
   }
 
@@ -1027,7 +1092,16 @@ class ExternalSpaceManager {
     if (!entry || !this.mainWindow) return;
     const bounds = this.mainWindow.getContentBounds();
     const top = this.topOffset + (this.barShown ? BAR_HEIGHT : 0);
-    entry.view.setBounds({ x: 0, y: top, width: bounds.width, height: bounds.height - top });
+    const height = bounds.height - top;
+    const chat = this.column && entry.chat === this.column ? this._chatOf(this.spaces.get(this.visibleId)) : null;
+    if (!chat) {
+      entry.view.setBounds({ x: 0, y: top, width: bounds.width, height });
+      return;
+    }
+    // the page of the service on the left, the column on the right; both below the bar
+    const width = Math.max(0, bounds.width - chat.breite);
+    entry.view.setBounds({ x: 0, y: top, width, height });
+    this.column.setBounds({ x: width, y: top, width: bounds.width - width, height });
   }
 
   destroy() {

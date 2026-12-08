@@ -68,3 +68,18 @@ test('rowboat-direkt-preload.js loads in a sandbox without local requires (Direk
   // meldet sich erst bei getPathForFile).
   assert.deepEqual(sent, ['rowboat-direkt:kanaele'], 'beim Laden nur die Freigabeliste');
 });
+
+test('abrechnung-chat-preload.js loads in a sandbox and exposes exactly abrechnungChat with stand and senden', async () => {
+  const exposed = [];
+  const sent = [];
+  const invoked = [];
+  const electron = fakeElectron(exposed, sent);
+  electron.ipcRenderer.invoke = async (channel, ...args) => { invoked.push([channel, ...args]); return { ok: true }; };
+  assert.doesNotThrow(() => runInSandbox('abrechnung-chat-preload.js', electron));
+  assert.deepEqual(exposed.map((e) => e.name), ['abrechnungChat']);
+  assert.deepEqual(Object.keys(exposed[0].api).sort(), ['senden', 'stand']);
+  assert.deepEqual(sent, [], 'nothing is asked while loading');
+  await exposed[0].api.stand();
+  await exposed[0].api.senden({ toString: () => 'Satz' });
+  assert.deepEqual(invoked, [['abrechnung:chat-state'], ['abrechnung:chat-send', 'Satz']]);
+});

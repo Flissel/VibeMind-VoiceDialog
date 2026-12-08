@@ -1788,3 +1788,150 @@ test('a server redirect to another origin is held back like a navigation, for cu
     plain.show('sales');
     assert.equal(electron.made[electron.made.length - 1].webContents.handlers['will-redirect'], undefined);
 });
+
+// ---- Abrechnung: the chat column with the agent "abrechnung" (Pipeline Teil C, Aufgabe 8) ----
+
+const { pathToFileURL } = require('node:url');
+
+/** A window that holds several views, as Electron's: setBrowserView replaces all, addBrowserView adds one on top. */
+function columnElectron(width = 1200) {
+    const electron = fakeElectron();
+    class ColumnView extends electron.BrowserView {
+        constructor(options) {
+            super(options);
+            this.url = '';
+            this.css = [];
+            this.webContents.loadFile = (file) => { this.file = file; this.url = pathToFileURL(file).href; return Promise.resolve(); };
+            this.webContents.getURL = () => this.url;
+            this.webContents.insertCSS = (css) => { this.css.push(css); return Promise.resolve(); };
+        }
+    }
+    const opened = [];
+    const window = {
+        views: [], on() {}, isDestroyed: () => false, webContents: { send() {} },
+        setBrowserView(view) { this.views = view ? [view] : []; },
+        addBrowserView(view) { if (!this.views.includes(view)) this.views.push(view); },
+        removeBrowserView(view) { this.views = this.views.filter((v) => v !== view); },
+        getBrowserViews() { return [...this.views]; },
+        getContentBounds: () => ({ width, height: 900 }),
+    };
+    return { BrowserView: ColumnView, shell: { openExternal: (url) => opened.push(url) }, window, made: electron.made, opened };
+}
+
+function columnManager(electron, env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', SALES_UI_URL: 'https://sales.example.test/' }, erlaubt = () => ['abrechnung', 'sales', 'orders']) {
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt, bearer: () => 'a1',
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    return manager;
+}
+
+test('abrechnung has a chat column', async () => {
+    const entry = EXTERNAL_SPACES.find((s) => s.id === 'abrechnung');
+    assert.deepEqual(entry.chat, { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380 });
+
+    const electron = columnElectron(1200);
+    const manager = columnManager(electron);
+    assert.equal(manager.show('abrechnung'), true);
+    const views = electron.window.getBrowserViews();
+    assert.equal(views.length, 2, 'the page of the service and the column');
+    const [page, chat] = views;
+    assert.equal(page.options.webPreferences.partition, 'persist:space-abrechnung');
+    assert.equal(chat.options.webPreferences.partition, 'persist:space-abrechnung-chat');
+    assert.deepEqual(page.bounds, { x: 0, y: 75, width: 820, height: 825 });
+    assert.deepEqual(chat.bounds, { x: 820, y: 75, width: 380, height: 825 });
+
+    assert.equal(page.options.webPreferences.preload, undefined, 'the page of the service gets no bridge');
+    assert.deepEqual(chat.options.webPreferences, {
+        partition: 'persist:space-abrechnung-chat', contextIsolation: true, nodeIntegration: false, sandbox: true,
+        preload: path.join(__dirname, 'abrechnung-chat-preload.js'),
+    });
+    assert.equal(chat.file, path.join(__dirname, 'abrechnung-chat', 'index.html'));
+    assert.equal(chat.hooks.length, 0, 'the column sends no sign-in anywhere');
+
+    // the column stays on its file and opens no window, not even in the browser
+    const navigate = (url) => { let stopped = false; chat.webContents.handlers['will-navigate']({ preventDefault() { stopped = true; } }, url); return stopped; };
+    assert.equal(navigate('https://fremd.example.test/'), true);
+    assert.equal(navigate(pathToFileURL(path.join(__dirname, 'main.js')).href), true);
+    assert.equal(navigate('https://abrechnung.example.test/'), true);
+    assert.deepEqual(chat.windowOpen({ url: 'https://fremd.example.test/' }), { action: 'deny' });
+    assert.deepEqual(electron.opened, []);
+
+    // the VibeMind look with the colour of the tab (0x4db6ac)
+    chat.webContents.handlers['did-finish-load']();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(chat.css.join('\n'), /--space-accent-rgb: 77,182,172;/);
+
+    // below the bar both move down; Ctrl+R in the column belongs to the tab
+    manager.barShown = true;
+    manager._updateBounds();
+    assert.deepEqual(page.bounds, { x: 0, y: 103, width: 820, height: 797 });
+    assert.deepEqual(chat.bounds, { x: 820, y: 103, width: 380, height: 797 });
+    assert.equal(manager.ownsView(chat), true);
+
+    manager.hideAll();
+    assert.deepEqual(electron.window.getBrowserViews(), []);
+
+    // another tab takes the whole width; back on Abrechnung the column is the same view again
+    manager.show('sales');
+    assert.equal(electron.window.getBrowserViews().length, 1);
+    assert.equal(electron.window.getBrowserViews()[0].bounds.width, 1200);
+    const made = electron.made.length;
+    manager.show('abrechnung');
+    assert.deepEqual(electron.window.getBrowserViews(), [page, chat]);
+    assert.equal(electron.made.length, made, 'no new view');
+});
+
+test('ownsChat only for the chat view', () => {
+    const electron = columnElectron();
+    const manager = columnManager(electron);
+    assert.equal(manager.ownsChat('abrechnung', {}), false, 'no column yet');
+    manager.show('abrechnung');
+    const [page, chat] = electron.window.getBrowserViews();
+    manager.show('orders');
+    const orders = electron.window.getBrowserViews()[0];
+    orders.url = pathToFileURL(path.join(__dirname, 'auftraege', 'index.html')).href; // a page of the app, as the column
+    assert.equal(manager.ownsPage('orders', orders.webContents), true);
+
+    assert.equal(manager.ownsChat('abrechnung', chat.webContents), true);
+    assert.equal(manager.ownsChat('abrechnung', page.webContents), false, 'the page of the service');
+    assert.equal(manager.ownsChat('abrechnung', orders.webContents), false, 'the page of Aufträge');
+    assert.equal(manager.ownsChat('orders', orders.webContents), false, 'Aufträge has no column');
+    assert.equal(manager.ownsChat('orders', chat.webContents), false);
+    assert.equal(manager.ownsChat('abrechnung', null), false);
+    assert.equal(manager.ownsChat('gibt-es-nicht', chat.webContents), false);
+    chat.url = 'https://abrechnung.example.test/';
+    assert.equal(manager.ownsChat('abrechnung', chat.webContents), false, 'a column led to https');
+});
+
+test('a custom space cannot bring a chat', () => {
+    const chat = { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380 };
+    withCustomFile({ app: [customEntry({ chat }), customEntry({ id: 'abrechnung', url: 'http://127.0.0.1:6202/', chat })] }, (env) => {
+        const custom = resolveSpaces(env, { log() {} }).filter((s) => s.custom);
+        assert.deepEqual(custom.map((s) => s.id), ['custom-eins'], 'the id "abrechnung" is taken');
+        assert.equal('chat' in custom[0], false);
+
+        const electron = columnElectron();
+        const manager = columnManager(electron, env, () => null);
+        manager.spaces.get('custom-eins').chat = chat; // even a chat that got in later is not built
+        assert.equal(manager.show('custom-eins'), true);
+        assert.equal(electron.window.getBrowserViews().length, 1);
+        assert.equal(electron.made.length, 1);
+        assert.equal(electron.made[0].options.webPreferences.preload, undefined);
+        assert.equal(manager.ownsChat('custom-eins', electron.made[0].webContents), false);
+    });
+});
+
+test('main process: the chat of Abrechnung only answers its own column', () => {
+    const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+    assert.ok(main.includes("externalSpaces.has('abrechnung') && externalSpaces.ownsChat('abrechnung', event.sender)"), 'the condition, word for word');
+    for (const channel of ['abrechnung:chat-state', 'abrechnung:chat-send']) {
+        const at = main.indexOf(`ipcMain.handle('${channel}'`);
+        assert.ok(at > 0, channel);
+        const handler = main.slice(at, main.indexOf(';\n', at));
+        assert.ok(handler.includes('fromAbrechnungChat(event)'), channel);
+        assert.ok(handler.includes("{ ok: false, error: 'Nicht erlaubt.' }"), channel);
+    }
+    assert.match(main, /require\('\.\/abrechnung-chat'\)\.createAbrechnungChat\(\{ env: process\.env, log: abrechnungChatLog \}\)/);
+    assert.ok(main.indexOf("ipcMain.handle('abrechnung:chat-state'") > main.indexOf("ipcMain.handle('orders:pm-chat-send'"), 'next to the handlers of Aufträge');
+});
