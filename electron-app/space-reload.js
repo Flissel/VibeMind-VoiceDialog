@@ -74,6 +74,17 @@ function reloadFront({ frontView, owners = [], logger = console }) {
   return true;
 }
 
+/** The owner whose side column `view` is (owner.ownsColumn), or null. An owner that throws counts as none. */
+function columnOwner(owners, view) {
+  return (owners || []).find((candidate) => {
+    try {
+      return Boolean(candidate && typeof candidate.ownsColumn === 'function' && candidate.ownsColumn(view));
+    } catch (_) {
+      return false;
+    }
+  }) || null;
+}
+
 /**
  * Hooks the reload keys into every webContents (app 'web-contents-created') and into the main
  * window's own one if it exists already. Only input of the main window or of a view on it counts.
@@ -97,6 +108,18 @@ function installReloadKeys({ app, getMainWindow, owners = () => [], logger = con
       }
       if (!target) return; // the scene keeps the key; other windows (DevTools) are left alone
       event.preventDefault();
+      // Typed inside a side column (the chat of a tab): only the column is reloaded. The page beside it
+      // stays as it is, with whatever the person has typed there and not saved yet.
+      const column = target.webContents === contents ? columnOwner(owners(), target) : null;
+      if (column) {
+        try {
+          logger.log(`[Reload] ${column.name}: Spalte`);
+          if (!(typeof contents.isDestroyed === 'function' && contents.isDestroyed())) contents.reload();
+        } catch (error) {
+          logger.log(`[Reload] nicht moeglich (${(error && error.name) || 'Fehler'})`);
+        }
+        return;
+      }
       reloadFront({ frontView: target, owners: owners(), logger });
     });
   };

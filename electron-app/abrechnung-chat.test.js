@@ -101,3 +101,17 @@ test('was die Spalte sagt, steht mit Umlauten, nicht ae/oe/ue', () => {
   const said = [...Object.values(TEXT).map((t) => (typeof t === 'function' ? t('Grund') : t)), FRAME];
   for (const sentence of said) assert.doesNotMatch(sentence, ERSATZ, sentence);
 });
+
+test('nachrichtFehler: der Hauptprozess prüft den Satz selbst, höchstens 4000 Zeichen', () => {
+  const { nachrichtFehler, MAX_ZEICHEN } = require('./abrechnung-chat');
+  assert.equal(MAX_ZEICHEN, 4000);
+  assert.equal(nachrichtFehler('Entwurf für probe-projekt'), null);
+  assert.equal(nachrichtFehler('x'.repeat(4000)), null, 'genau 4000 geht');
+  assert.deepEqual(nachrichtFehler('x'.repeat(4001)), { ok: false, error: TEXT.zuLang });
+  for (const leer of ['', '   ', '\n\t']) assert.deepEqual(nachrichtFehler(leer), { ok: false, error: TEXT.leer }, JSON.stringify(leer));
+  for (const kein of [undefined, null, 42, {}, ['Satz'], { toString: () => 'Satz' }]) {
+    assert.deepEqual(nachrichtFehler(kein), { ok: false, error: TEXT.leer }, String(kein));
+  }
+  assert.equal(TEXT.zuLang, 'Die Nachricht ist zu lang: höchstens 4000 Zeichen.');
+  assert.equal(TEXT.leer, 'Die Nachricht ist leer.');
+});

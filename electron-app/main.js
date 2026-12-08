@@ -2230,14 +2230,14 @@ function setupIpcHandlers() {
     const fromAbrechnungChat = (event) => Boolean(externalSpaces)
         && externalSpaces.has('abrechnung') && externalSpaces.ownsChat('abrechnung', event.sender);
     let abrechnungChat = null;
-    const abrechnungChatLog = (line) => { console.log(line); require('./protokoll-datei').protokollZeile('info', line); };
+    const abrechnungChatLog = (line) => require('./protokoll-datei').protokollZeile('info', line);
     const abrechnungChatOf = () => abrechnungChat
         || (abrechnungChat = require('./abrechnung-chat').createAbrechnungChat({ env: process.env, log: abrechnungChatLog }));
     ipcMain.handle('abrechnung:chat-state', (event) => (fromAbrechnungChat(event)
         ? abrechnungChatOf().state()
         : { ok: false, error: 'Nicht erlaubt.' }));
     ipcMain.handle('abrechnung:chat-send', (event, text) => (fromAbrechnungChat(event)
-        ? abrechnungChatOf().send(typeof text === 'string' ? text : '')
+        ? (require('./abrechnung-chat').nachrichtFehler(text) || abrechnungChatOf().send(text))
         : { ok: false, error: 'Nicht erlaubt.' }));
 
     ipcMain.on('show-external-space', (_event, id) => {
@@ -3095,7 +3095,7 @@ installReloadKeys({
     getMainWindow: () => mainWindow,
     logger: console,
     owners: () => [
-        externalSpaces && { name: 'Externe Spaces', owns: (v) => externalSpaces.ownsView(v), reload: () => externalSpaces.reloadVisible() },
+        externalSpaces && { name: 'Externe Spaces', owns: (v) => externalSpaces.ownsView(v), ownsColumn: (v) => externalSpaces.ownsColumn(v), reload: () => externalSpaces.reloadVisible() },
         dashboardManager && { name: 'Coding', owns: (v) => v === dashboardManager.dashboardView, reload: () => dashboardManager.reload() },
         clawportManager && { name: 'ClawPort', owns: (v) => v === clawportManager.clawportView, reload: () => clawportManager.reload() },
         agentfarmManager && { name: 'Agent Farm', owns: (v) => v === agentfarmManager.agentfarmView, reload: () => agentfarmManager.reload() },

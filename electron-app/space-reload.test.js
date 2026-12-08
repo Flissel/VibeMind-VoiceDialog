@@ -157,6 +157,43 @@ test('installReloadKeys: a key typed inside a view reloads that view, even with 
     assert.doesNotThrow(() => w.press(w.front.webContents, key({ control: true })));
 });
 
+test('installReloadKeys: a key typed inside a side column reloads only the column; the page beside it stays', () => {
+    const w = wiring();
+    const column = view();
+    column.webContents.on = w.contents('column').on;
+    w.window.getBrowserView = () => { throw new Error('mehrere Ansichten'); };
+    w.window.getBrowserViews = () => [w.front, column]; // the chat column lies on top, on the right
+    const owners = () => [{ name: 'Spaces', owns: (v) => v === w.front || v === column, ownsColumn: (v) => v === column,
+        reload: () => w.reloads.push('spaces') }];
+    const logger = quiet();
+    installReloadKeys({ app: w.app, getMainWindow: () => w.window, owners, logger, platform: 'win32' });
+    w.appListeners['web-contents-created']({}, w.front.webContents);
+    w.appListeners['web-contents-created']({}, column.webContents);
+
+    assert.equal(w.press(column.webContents, key({ control: true })), true);
+    assert.equal(column.reloaded, 1, 'the column itself');
+    assert.deepEqual(w.reloads, [], 'the page of the service is not reloaded: an unsaved form stays');
+    assert.equal(w.press(column.webContents, key({ key: 'F5' })), true);
+    assert.equal(column.reloaded, 2);
+    assert.deepEqual(logger.lines, ['[Reload] Spaces: Spalte', '[Reload] Spaces: Spalte']);
+
+    assert.equal(w.press(w.front.webContents, key({ control: true })), true, 'typed in the page: the page, through its owner');
+    assert.deepEqual(w.reloads, ['spaces']);
+    assert.equal(w.press(w.main, key({ control: true })), true, 'typed in the scene: the tab, through its owner');
+    assert.deepEqual(w.reloads, ['spaces', 'spaces']);
+    assert.equal(column.reloaded, 2);
+
+    const broken = () => [{ name: 'Spaces', owns: () => false, ownsColumn: () => { throw new Error('kaputt'); }, reload() {} }];
+    const v = wiring();
+    const col = view();
+    col.webContents.on = v.contents('col').on;
+    v.window.getBrowserViews = () => [v.front, col];
+    installReloadKeys({ app: v.app, getMainWindow: () => v.window, owners: broken, logger: quiet(), platform: 'win32' });
+    v.appListeners['web-contents-created']({}, col.webContents);
+    assert.doesNotThrow(() => v.press(col.webContents, key({ control: true })));
+    assert.equal(col.reloaded, 1, 'an owner that throws counts as no column: the view plainly, as before');
+});
+
 test('main.js installs the reload keys with the managers as owners', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
     assert.match(main, /require\('\.\/space-reload'\)/);
@@ -168,6 +205,7 @@ test('main.js installs the reload keys with the managers as owners', () => {
         assert.match(block, new RegExp(name), name);
     }
     assert.match(block, /externalSpaces\.reloadVisible\(\)/);
+    assert.match(block, /ownsColumn: \(v\) => externalSpaces\.ownsColumn\(v\)/, 'the chat column of a tab is known');
     assert.match(block, /dashboardManager\.reload\(\)/);
     const source = fs.readFileSync(path.join(__dirname, 'space-reload.js'), 'utf8');
     assert.match(source, /app\.on\('web-contents-created'/);

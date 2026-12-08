@@ -137,6 +137,34 @@ test('newSession clears the history down to the last sentence', async () => {
     assert.deepEqual(p.lines(), [['hinweis', TEXT.neueSitzung], ['ich', 'Zwei'], ['agent', 'Antwort zwei']]);
 });
 
+test('ok: true without a reply makes no empty bubble; it says the agent did not answer', async () => {
+    const p = page();
+    await flush();
+    for (const reply of ['', '   ', undefined, null]) {
+        p.type('Satz');
+        p.knopf.listeners.click();
+        p.answers.at(-1).resolve({ ok: true, reply });
+        await flush();
+        assert.deepEqual(p.lines().at(-1), ['hinweis', TEXT.fehlgeschlagen], String(reply));
+    }
+    assert.equal(p.lines().filter(([art]) => art === 'agent').length, 0);
+});
+
+test('newSession together with ok: false clears the history and shows the error', async () => {
+    const p = page();
+    await flush();
+    p.type('Eins');
+    p.knopf.listeners.click();
+    p.answers[0].resolve({ ok: true, reply: 'Antwort eins' });
+    await flush();
+    p.type('Zwei');
+    p.knopf.listeners.click();
+    p.answers[1].resolve({ ok: false, error: TEXT.keinAgent, newSession: true });
+    await flush();
+    assert.deepEqual(p.lines(), [['hinweis', TEXT.neueSitzung], ['ich', 'Zwei'], ['hinweis', TEXT.keinAgent]]);
+    assert.equal(p.feld.disabled, false);
+});
+
 test('a column the main process does not let in says so and sends nothing', async () => {
     const p = page({ stand: { ok: false, error: 'Nicht erlaubt.' } });
     await flush();

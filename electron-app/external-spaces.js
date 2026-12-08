@@ -874,8 +874,14 @@ class ExternalSpaceManager {
   /** True when `view` is the view of the space on screen (space-reload.js). */
   ownsView(view) {
     const entry = this.visibleId && this.views.get(this.visibleId);
-    // Ctrl+R in the chat column reloads the page of the tab; the column keeps its history.
+    // The column counts too: Ctrl+R in the scene finds it in front and reloads the tab. Typed inside the
+    // column, space-reload.js asks ownsColumn first and reloads the column only.
     return Boolean(view && entry && (entry.view === view || (this.column && this.column === view)));
+  }
+
+  /** True when `view` is the chat column on screen beside the page of the visible space. */
+  ownsColumn(view) {
+    return Boolean(view && this.visibleId && this.column && this.column === view);
   }
 
   /**

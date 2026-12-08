@@ -19,7 +19,22 @@ const TEXT = Object.freeze({
   fehlgeschlagen: 'Der Abrechnungs-Agent hat nicht geantwortet. Bitte noch einmal versuchen.',
   fehlgeschlagenMitGrund: (grund) => `Der Abrechnungs-Agent hat nicht geantwortet. OpenFang meldet: ${grund}`,
   neueSitzung: 'Verlauf neu begonnen: Die Sitzung des Abrechnungs-Agenten wurde zurückgesetzt, frühere Antworten kennt er nicht mehr.',
+  leer: 'Die Nachricht ist leer.',
+  zuLang: 'Die Nachricht ist zu lang: höchstens 4000 Zeichen.',
 });
+
+/** As the field of the column (maxLength), checked once more in the main process. */
+const MAX_ZEICHEN = 4000;
+
+/**
+ * The main process checks a sentence of the column before it goes to the agent: { ok: false, error } for
+ * anything but a string with text of at most MAX_ZEICHEN characters, null when it may go.
+ */
+function nachrichtFehler(text) {
+  if (typeof text !== 'string' || !text.trim()) return { ok: false, error: TEXT.leer };
+  if (text.length > MAX_ZEICHEN) return { ok: false, error: TEXT.zuLang };
+  return null;
+}
 
 function createAbrechnungChat({ env = process.env, fetchImpl = globalThis.fetch, log = () => {}, now = Date.now } = {}) {
   const chat = createOpenFangAgentChat({ agent: AGENT, frame: FRAME, texte: TEXT, env, fetchImpl, log, now });
@@ -32,4 +47,4 @@ function createAbrechnungChat({ env = process.env, fetchImpl = globalThis.fetch,
   return { state, send: (text) => chat.send(text) };
 }
 
-module.exports = { createAbrechnungChat, AGENT, FRAME, TEXT };
+module.exports = { createAbrechnungChat, nachrichtFehler, MAX_ZEICHEN, AGENT, FRAME, TEXT };

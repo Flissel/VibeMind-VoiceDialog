@@ -1868,9 +1868,14 @@ test('abrechnung has a chat column', async () => {
     assert.deepEqual(page.bounds, { x: 0, y: 103, width: 820, height: 797 });
     assert.deepEqual(chat.bounds, { x: 820, y: 103, width: 380, height: 797 });
     assert.equal(manager.ownsView(chat), true);
+    // typed inside the column, Ctrl+R reloads the column only (space-reload.js asks ownsColumn first)
+    assert.equal(manager.ownsColumn(chat), true);
+    assert.equal(manager.ownsColumn(page), false);
+    assert.equal(manager.ownsColumn(null), false);
 
     manager.hideAll();
     assert.deepEqual(electron.window.getBrowserViews(), []);
+    assert.equal(manager.ownsColumn(chat), false, 'off screen: no column');
 
     // another tab takes the whole width; back on Abrechnung the column is the same view again
     manager.show('sales');
@@ -1932,6 +1937,11 @@ test('main process: the chat of Abrechnung only answers its own column', () => {
         assert.ok(handler.includes('fromAbrechnungChat(event)'), channel);
         assert.ok(handler.includes("{ ok: false, error: 'Nicht erlaubt.' }"), channel);
     }
+    const send = main.slice(main.indexOf("ipcMain.handle('abrechnung:chat-send'"));
+    assert.ok(send.slice(0, send.indexOf(';\n')).includes("require('./abrechnung-chat').nachrichtFehler(text) || abrechnungChatOf().send(text)"),
+        'the main process checks the sentence itself before it goes to the agent');
+    assert.match(main, /const abrechnungChatLog = \(line\) => require\('\.\/protokoll-datei'\)\.protokollZeile\('info', line\);/,
+        'the log goes to the log file only, without console.log');
     assert.match(main, /require\('\.\/abrechnung-chat'\)\.createAbrechnungChat\(\{ env: process\.env, log: abrechnungChatLog \}\)/);
     assert.ok(main.indexOf("ipcMain.handle('abrechnung:chat-state'") > main.indexOf("ipcMain.handle('orders:pm-chat-send'"), 'next to the handlers of Aufträge');
 });

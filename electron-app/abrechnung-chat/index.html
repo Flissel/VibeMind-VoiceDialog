@@ -89,8 +89,10 @@
         nachricht('hinweis', NEUE_SITZUNG);
         nachricht('ich', text);
       }
-      if (antwort && antwort.ok) nachricht('agent', String(antwort.reply || ''));
-      else nachricht('hinweis', (antwort && typeof antwort.error === 'string' && antwort.error) || FEHLGESCHLAGEN);
+      const reply = antwort && antwort.ok && typeof antwort.reply === 'string' ? antwort.reply.trim() : '';
+      // no empty bubble: an answer without text counts as no answer
+      if (reply) nachricht('agent', reply);
+      else nachricht('hinweis', (antwort && !antwort.ok && typeof antwort.error === 'string' && antwort.error) || FEHLGESCHLAGEN);
     } catch (_) {
       wartet.remove();
       nachricht('hinweis', FEHLGESCHLAGEN);
