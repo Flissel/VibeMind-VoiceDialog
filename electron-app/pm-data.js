@@ -193,6 +193,7 @@ function boardOf(projects) {
 
 /**
  * What waits for the person, the most pressing first: drafts to release (oldest first), warnings,
+ * signed contracts waiting for the phase change (at most 20, oldest first),
  * projects without an answer for QUIET_DAYS, proposed phase changes, mails without a project.
  * "Without an answer" is read from the last mails only: the newest mail of the project went out.
  */
@@ -213,6 +214,19 @@ function todayOf(projects, vorgaenge, nowMs) {
       items.push({ art: 'warnung', slug: text(warning.slug, 80), title: `Warnung · ${text(warning.slug, 80)}`,
         detail: [text(warning.typ, 40), field ? `Feld ${field}` : ''].filter(Boolean).join(' · '), zeit: text(warning.seit, 40) });
     }
+    // A signed contract that waits for the phase change (pm-claw: hinweise of art vertrag_gemeldet).
+    // Other arts belong to later parts and are skipped here; a broken slug or a missing number too.
+    const contracts = [];
+    for (const hint of Array.isArray(vorgaenge.hinweise) ? vorgaenge.hinweise : []) {
+      if (!hint || hint.art !== 'vertrag_gemeldet') continue;
+      const slug = text(hint.slug, 80);
+      const number = text(hint.angebotsnummer, 40);
+      if (!SLUG.test(slug) || !number) continue;
+      contracts.push({ art: 'vertrag', slug, title: `Vertrag unterschrieben · ${slug}`,
+        detail: `Angebot ${number} · nächste Phase: ${phaseName(text(hint.naechste_phase, 40))} · setzen im Chat`, zeit: text(hint.seit, 40) });
+    }
+    contracts.sort((a, b) => (timeOf(a.zeit) || 0) - (timeOf(b.zeit) || 0));
+    items.push(...contracts.slice(0, 20));
     const newest = new Map();
     for (const mail of Array.isArray(vorgaenge.mails) ? vorgaenge.mails : []) {
       const slug = text(mail.slug, 80);

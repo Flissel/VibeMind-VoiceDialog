@@ -162,6 +162,17 @@ test('a point of Heute opens its project; a project that is not found says so ca
     assert.ok(p.inView().some((el) => el.textContent === 'Projekt nicht gefunden.'));
 });
 
+test('Heute: a signed contract stands as text, never as an element', async () => {
+    const vertrag = { art: 'vertrag', slug: 'webshop', title: '<b>x</b>', detail: 'Angebot AN-2026-0001 · nächste Phase: Sicherung · setzen im Chat', zeit: '' };
+    const p = page([{ sections: [pmCard('1 aktives Projekt.', { heute: [vertrag] }), ...empty.sections] }]);
+    p.reads[0](); await flush();
+    const [zeile] = p.buttons('zeile');
+    assert.equal(zeile.textContent, '<b>x</b>');
+    assert.deepEqual(zeile.children.map((c) => c.tag), ['small']);
+    assert.equal(zeile.children[0].textContent, 'Angebot AN-2026-0001 · nächste Phase: Sicherung · setzen im Chat');
+    assert.ok(!p.inView().some((el) => el.tag === 'b'), 'no element from the title');
+});
+
 test('the chat stands below every view, once', async () => {
     const p = page([empty]);
     p.reads[0](); await flush();

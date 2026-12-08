@@ -232,6 +232,46 @@ test('Heute: drafts oldest first, warnings, no answer for a week, proposed phase
     assert.equal(section.heute[4].detail, 'Vorschlag: Umsetzung');
 });
 
+const HEUTE_DIGEST = { projekte: [
+    { slug: 'gartenhaus', phase: 'datenaufnahme', p1_offen: 2, entwuerfe_offen: 1, warnungen_offen: 0, phase_vorschlag: null },
+    { slug: 'webshop', phase: 'angebot', p1_offen: 0, entwuerfe_offen: 1, warnungen_offen: 1, phase_vorschlag: 'umsetzung' },
+] };
+const heuteMit = async (vorgaenge) => {
+    const { post } = fakePost(byTool({ digest: { status: 200, text: stream(HEUTE_DIGEST) }, vorgaenge_lesen: { status: 200, text: stream(vorgaenge) } }));
+    return createPmOverview({ env: ENV, post, now: () => new Date('2026-11-25T10:00:00Z') })();
+};
+const vertrag = (extra = {}) => ({ art: 'vertrag_gemeldet', slug: 'webshop', angebotsnummer: 'AN-2026-0001', naechste_phase: 'sicherung', seit: '2026-11-20T09:00:00+00:00', ...extra });
+
+test('Heute: a signed contract waits for the phase change', async () => {
+    const section = await heuteMit({ ...QUIET, hinweise: [vertrag()] });
+    assert.deepEqual(section.heute.map((p) => p.art), ['entwurf', 'entwurf', 'warnung', 'vertrag', 'still', 'phase', 'post']);
+    const item = section.heute.find((p) => p.art === 'vertrag');
+    assert.deepEqual(item, {
+        art: 'vertrag', slug: 'webshop', title: 'Vertrag unterschrieben · webshop',
+        detail: 'Angebot AN-2026-0001 · nächste Phase: Sicherung · setzen im Chat', zeit: '2026-11-20T09:00:00+00:00',
+    });
+});
+
+test('Heute: broken contract hints are skipped', async () => {
+    const valid = Array.from({ length: 25 }, (_, i) => vertrag({
+        slug: `projekt-${String(i).padStart(2, '0')}`, angebotsnummer: `AN-2026-${String(i).padStart(4, '0')}`,
+        seit: `2026-11-${String(25 - i).padStart(2, '0')}T09:00:00+00:00`,
+    }));
+    const broken = [
+        vertrag({ slug: 'Kein Slug!' }),
+        vertrag({ angebotsnummer: undefined }),
+        vertrag({ art: 'etwas_anderes' }),
+        vertrag({ art: undefined }),
+    ];
+    const section = await heuteMit({ ...QUIET, hinweise: [...broken, ...valid] });
+    const contracts = section.heute.filter((p) => p.art === 'vertrag');
+    assert.equal(contracts.length, 20);
+    assert.ok(contracts.every((p) => p.slug.startsWith('projekt-')), 'no broken hint gets through');
+    const times = contracts.map((p) => Date.parse(p.zeit));
+    assert.deepEqual(times, [...times].sort((a, b) => a - b), 'oldest first');
+    assert.equal(contracts[0].slug, 'projekt-24');
+});
+
 test('Heute without the list of events: only what the digest knows', async () => {
     const { post } = fakePost(byTool({ digest: { status: 200, text: stream(DIGEST) }, vorgaenge_lesen: { status: 503, text: '' } }));
     const section = await createPmOverview({ env: ENV, post })();
