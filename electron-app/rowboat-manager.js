@@ -14,6 +14,9 @@
  *   - openInRowboat und der Browser-Bereich sind No-ops (es gibt kein eigenes Rowboat-Fenster)
  *   - ueberZeigen(): Push menu:command {command:'open-about'} (Ueber-Dialog mit Lizenzhinweis)
  * Ohne dependencies.direkt verhaelt sich alles wie vorher (Embed-Weg).
+ *
+ * dependencies.spaceLink (beide Modi): ein Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter
+ * oeffnet diesen Reiter statt des System-Browsers (_zumSpaceReiter).
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
@@ -36,6 +39,10 @@ class RowboatManager {
     this.dialog = dialog;
     this.client = dependencies.client;
     this._onNavigate = dependencies.onNavigate || null;
+    // Links in einen Space-Reiter: { finden(url) -> { id, pfad } | null, oeffnen(id, pfad) -> false = abgelehnt }.
+    // Ohne (oder unvollstaendig) geht jeder fremde Link wie bisher in den System-Browser.
+    const link = dependencies.spaceLink;
+    this._spaceLink = link && typeof link.finden === 'function' && typeof link.oeffnen === 'function' ? link : null;
     this._pendingUrl = null; // { url, at }
     this._now = dependencies.now || Date.now;
     this._pageLoaded = false;
@@ -102,10 +109,11 @@ class RowboatManager {
     anhaengenVerweigern(view.webContents);
 
     view.webContents.setWindowOpenHandler(({ url }) => {
-      this.shell.openExternal(url);
+      if (!this._zumSpaceReiter(url)) this.shell.openExternal(url);
       return { action: 'deny' };
     });
-    // Wie in Rowboats Fenster: was nicht app:// ist, geht in den System-Browser.
+    // Wie in Rowboats Fenster: was nicht app:// ist, geht in den System-Browser – ausser einer erlaubten
+    // Seite eines Spaces mit eigenem Reiter (_zumSpaceReiter).
     view.webContents.on('will-navigate', (event, url) => {
       if (this._direkt && url === NEU_VERBINDEN_URL) {
         event.preventDefault();
@@ -114,7 +122,7 @@ class RowboatManager {
       }
       if (url.startsWith('app://')) return;
       event.preventDefault();
-      this.shell.openExternal(url);
+      if (!this._zumSpaceReiter(url)) this.shell.openExternal(url);
     });
     // Konzept-Flaeche: ein Rahmen mit Wissens-HTML (app://workspace/knowledge/...html) darf nicht
     // wegnavigieren (location.href, meta refresh, Link, Formular) – wie in Rowboats eigenem Fenster.
@@ -197,6 +205,27 @@ class RowboatManager {
     const ab = this._abmelden;
     this._abmelden = null;
     try { ab(); } catch (err) { _rbLog(`Abmelden der Ansicht fehlgeschlagen – ${err.message}`); }
+  }
+
+  /**
+   * Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter (spaceLink.finden, z. B. die Werkbank von
+   * Sales): ueber spaceLink.oeffnen in diesen Reiter statt in den System-Browser. true = erledigt; false
+   * (kein spaceLink, kein Treffer, Rueckruf lehnt ab oder wirft) = der Aufrufer macht weiter wie bisher.
+   * Das Log nennt nur den Reiter, nie die Adresse.
+   */
+  _zumSpaceReiter(url) {
+    if (!this._spaceLink) return false;
+    let ziel = null;
+    try { ziel = this._spaceLink.finden(url); } catch (err) { _rbLog(`Space-Link nicht geprueft – ${err.message}`); return false; }
+    if (!ziel || typeof ziel.id !== 'string' || typeof ziel.pfad !== 'string') return false;
+    try {
+      if (this._spaceLink.oeffnen(ziel.id, ziel.pfad) === false) return false;
+    } catch (err) {
+      _rbLog(`Reiter ${ziel.id} nicht geoeffnet – ${err.message}`);
+      return false;
+    }
+    _rbLog(`Link geht in den Reiter ${ziel.id}`);
+    return true;
   }
 
   /** Direkt: Adresse hat der Kern als Wissens-HTML (CSP mit sandbox) ausgeliefert (rowboat-direkt-protokoll.js). */

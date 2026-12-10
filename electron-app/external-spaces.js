@@ -20,6 +20,7 @@ const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('./custom-spaces');
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
+const { hiddenSpaces } = require('./space-switches');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -449,6 +450,38 @@ function pathTarget(spaceUrl, pathText, allowed) {
   } catch (_) {
     return '';
   }
+}
+
+/**
+ * The tab a link belongs to: { id, pfad } when `text` is a full address of a page listed for one of
+ * `spaces` (each { id, url, paths }), else null. A link clicked in the embedded Rowboat view then opens
+ * that tab (its own session, the sign-in stays) instead of the system browser.
+ *
+ * The link was written by an agent: it is not trusted. Only http(s), no user or password in it, no
+ * query (such a link stays with the browser), and no "." / ".." or escapes in its path; the URL parser
+ * would resolve those away, so the raw text is checked. The origin must be exactly the origin of the
+ * space's own address (the two local names count as one place, as in ownOrigins); the path with its
+ * fragment must pass pathTarget against the pages listed for the space.
+ */
+function reiterFuerLink(text, spaces) {
+  if (typeof text !== 'string' || !text || text.length > 2048 || !Array.isArray(spaces)) return null;
+  let link;
+  try { link = new URL(text); } catch (_) { return null; }
+  if (link.protocol !== 'http:' && link.protocol !== 'https:') return null;
+  if (link.username || link.password || link.search) return null;
+  const raw = text.split('#')[0];
+  if (raw.includes('?') || raw.includes('\\') || /%2e|%2f|%5c/i.test(raw)) return null;
+  const rawPath = raw.replace(/^[a-z]+:\/\/[^/]*/i, '');
+  if (rawPath.split('/').some((part) => part === '.' || part === '..')) return null;
+  const pfad = `${link.pathname}${link.hash}`;
+  for (const space of spaces) {
+    if (!space || typeof space.id !== 'string' || !space.url || !Array.isArray(space.paths) || !space.paths.length) continue;
+    let origins;
+    try { origins = ownOrigins(space.url).origins; } catch (_) { continue; }
+    if (!origins.includes(link.origin)) continue;
+    if (pathTarget(space.url, pfad, space.paths)) return { id: space.id, pfad };
+  }
+  return null;
 }
 
 /** Height of the bar with "Zurück" and "Start" above an embedded page (renderer/space-bar.js). */
@@ -949,6 +982,15 @@ class ExternalSpaceManager {
   }
 
   /**
+   * The tab a link from another view belongs to (reiterFuerLink), among the spaces the signed-in person
+   * may use and that are not switched off (space-switches.js); null for any other link.
+   */
+  reiterFuerLink(url) {
+    const off = new Set(hiddenSpaces(this._env));
+    return reiterFuerLink(url, [...this.spaces.values()].filter((space) => !off.has(space.id) && this._allowed(space.id)));
+  }
+
+  /**
    * The page of a space arrived somewhere. A sign-in that ran out sends a wanted path to the
    * sign-in page instead; the page does not come back by itself afterwards. So the path is
    * remembered and loaded once more as soon as the page leaves that detour (the user signed in).
@@ -1117,6 +1159,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, reiterFuerLink, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };

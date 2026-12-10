@@ -902,6 +902,40 @@ function handleSpaceNavigation(message) {
     }
 }
 
+/**
+ * Zeigt einen externen Space exklusiv: alle anderen Ansichten (Rowboat eingeschlossen) aus, dann seinen
+ * Reiter. Derselbe Weg fuer die Szene (show-external-space bei der Ankunft) und fuer Links aus Rowboat.
+ */
+function showExternalSpaceExclusive(id) {
+    if (!externalSpaces || !externalSpaces.has(id)) return false;
+    // Mutual exclusion: hide all other BrowserViews
+    if (dashboardManager && dashboardManager.getIsVisible()) dashboardManager.hide();
+    if (rowboatManager && rowboatManager.getIsVisible()) rowboatManager.hide();
+    if (sweDesignManager && sweDesignManager.getIsVisible()) sweDesignManager.hide();
+    if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
+    if (brainManager && brainManager.getIsVisible()) brainManager.hide();
+    if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
+    if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
+    if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
+    return externalSpaces.show(id);
+}
+
+/**
+ * Link aus der Rowboat-Ansicht auf eine erlaubte Seite eines Space-Reiters (rowboat-manager.js
+ * _zumSpaceReiter). Erst die Seite: goTo laedt sie in der Sitzung des Reiters (Anmeldung bleibt) oder merkt
+ * sie, bis der Reiter aufgeht. Dann sofort der Wechsel – der Klick ist die Entscheidung des Nutzers. Wie
+ * bringRowboatToFront: wechselt der Space, ziehen Szene und Leiste ueber space_changed mit, der Renderer
+ * blendet beim Abflug Rowboat aus und zeigt bei der Ankunft den Reiter (show-external-space). Ist main schon
+ * in diesem Space (kein space_changed), wird der Reiter direkt gezeigt. false: der Link geht in den Browser.
+ */
+function bringExternalSpaceToFront(id, pfad) {
+    if (!externalSpaces || !externalSpaces.has(id)) return false;
+    if (!externalSpaces.goTo(id, pfad)) return false;
+    if (currentSpace === id) showExternalSpaceExclusive(id);
+    else handleSpaceNavigation({ target_space: id });
+    return true;
+}
+
 // ============================================================================
 
 // RE Project Helpers (ported from Coding_engine/dashboard-app/out/main/main.js)
@@ -2241,17 +2275,7 @@ function setupIpcHandlers() {
         : { ok: false, error: 'Nicht erlaubt.' }));
 
     ipcMain.on('show-external-space', (_event, id) => {
-        if (!externalSpaces || !externalSpaces.has(id)) return;
-        // Mutual exclusion: hide all other BrowserViews
-        if (dashboardManager && dashboardManager.getIsVisible()) dashboardManager.hide();
-        if (rowboatManager && rowboatManager.getIsVisible()) rowboatManager.hide();
-        if (sweDesignManager && sweDesignManager.getIsVisible()) sweDesignManager.hide();
-        if (clawportManager && clawportManager.getIsVisible()) clawportManager.hide();
-        if (brainManager && brainManager.getIsVisible()) brainManager.hide();
-        if (agentfarmManager && agentfarmManager.getIsVisible()) agentfarmManager.hide();
-        if (flowzenManager && flowzenManager.getIsVisible()) flowzenManager.hide();
-        if (mirofishManager && mirofishManager.getIsVisible()) mirofishManager.hide();
-        externalSpaces.show(id);
+        showExternalSpaceExclusive(id);
     });
 
     // A finished task names a path inside its space (task-navigate.js); the manager checks it.
@@ -3209,6 +3233,12 @@ app.whenReady().then(async () => {
         rowboatManager = new RowboatManager(mainWindow, {
             client: rowboatStapel.client,
             onNavigate: () => bringRowboatToFront(),
+            // Links auf eine erlaubte Seite eines Space-Reiters (z. B. die Werkbank von Sales) oeffnen diesen
+            // Reiter statt des System-Browsers. externalSpaces entsteht spaeter: erst beim Klick nachsehen.
+            spaceLink: {
+                finden: (url) => (externalSpaces ? externalSpaces.reiterFuerLink(url) : null),
+                oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad),
+            },
             konzeptAnsicht: new KonzeptAnsicht({ BrowserView, session, logger: console }),
             ...(rowboatStapel.modus === 'direkt'
                 ? { direkt: { wissensHtml: rowboatStapel.wissensHtml, neuVerbinden: () => rowboatStapel.neuVerbinden() } }
