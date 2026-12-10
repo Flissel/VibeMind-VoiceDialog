@@ -10,7 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const RowboatManager = require('./rowboat-manager');
-const { ExternalSpaceManager, reiterFuerLink, resolveSpaces } = require('./external-spaces');
+const { ExternalSpaceManager, pathTarget, reiterFuerLink, resolveSpaces } = require('./external-spaces');
 
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
 const SALES = 'https://sales.example.test/';
@@ -45,7 +45,7 @@ test('reiterFuerLink: fremde Herkunft, anderer Port, http statt https: kein Reit
   ]) assert.equal(reiterFuerLink(url, salesSpaces()), null, url);
 });
 
-test('reiterFuerLink: Zugangsdaten, "..", Escapes und Query bleiben beim System-Browser', () => {
+test('reiterFuerLink: Zugangsdaten, "..", Escapes und ein nicht erlaubter Query bleiben beim System-Browser', () => {
   for (const url of [
     'https://nutzer:erfunden@sales.example.test/marketing/werkbank',
     'https://nutzer@sales.example.test/marketing/werkbank',
@@ -54,9 +54,9 @@ test('reiterFuerLink: Zugangsdaten, "..", Escapes und Query bleiben beim System-
     'https://sales.example.test/marketing/%2e%2e/marketing/werkbank',
     'https://sales.example.test/marketing/werkbank%2Fx',
     'https://sales.example.test/marketing\\werkbank',
-    'https://sales.example.test/marketing/werkbank?x=1',
+    'https://sales.example.test/marketing/werkbank?x=a%2Fb',
     'https://sales.example.test/marketing/werkbank?',
-    'https://sales.example.test/marketing/werkbank?x=1#uebergaben',
+    'https://sales.example.test/marketing/werkbank?x=<1>#uebergaben',
     'https://sales.example.test/marketing/werkbank#a?b',
     'https://sales.example.test/marketing/werkbank#a b',
   ]) assert.equal(reiterFuerLink(url, salesSpaces()), null, url);
@@ -221,7 +221,7 @@ test('Rowboat: fremde Herkunft, anderer Port, http, Zugangsdaten, "..", Query: n
     'http://sales.example.test/marketing/werkbank',
     'https://nutzer:erfunden@sales.example.test/marketing/werkbank',
     'https://sales.example.test/andere/../marketing/werkbank',
-    'https://sales.example.test/marketing/werkbank?x=1',
+    'https://sales.example.test/marketing/werkbank?x=a%0Ab',
   ];
   for (const url of urls) {
     view.windowOpen({ url });
@@ -288,8 +288,10 @@ test('main.js gibt dem RowboatManager den Space-Link mit; der Reiter geht den We
   assert.ok(start > 0);
   const body = src.slice(start, src.indexOf('\n}\n', start));
   // erst die Seite (wartet, bis der Reiter aufgeht), dann der Wechsel: Szene und Leiste ueber space_changed
-  assert.ok(body.indexOf('externalSpaces.goTo(id, pfad)') > 0);
-  assert.ok(body.indexOf('externalSpaces.goTo(id, pfad)') < body.indexOf("handleSpaceNavigation({ target_space: id })"));
+  // Folgeauftrag Query: der Link-Weg (und nur er) laedt einen eng geprueften Query mit
+  assert.ok(body.indexOf('externalSpaces.goTo(id, pfad, { query: true })') > 0);
+  assert.ok(body.indexOf('externalSpaces.goTo(id, pfad, { query: true })') < body.indexOf("handleSpaceNavigation({ target_space: id })"));
+  assert.match(src, /ipcMain\.on\('external-space-path', \(_event, id, pathText\) => \{\s*if \(externalSpaces && externalSpaces\.has\(id\)\) externalSpaces\.goTo\(id, pathText\);/);
   assert.match(body, /showExternalSpaceExclusive\(id\)/);
   // derselbe Weg wie der Renderer: show-external-space blendet die anderen Ansichten aus (Rowboat eingeschlossen)
   const ipc = src.slice(src.indexOf("ipcMain.on('show-external-space'"), src.indexOf("ipcMain.on('external-space-path'"));
@@ -297,4 +299,107 @@ test('main.js gibt dem RowboatManager den Space-Link mit; der Reiter geht den We
   const exclusive = src.slice(src.indexOf('function showExternalSpaceExclusive('), src.indexOf('function bringExternalSpaceToFront('));
   assert.match(exclusive, /rowboatManager\.hide\(\)/);
   assert.match(exclusive, /externalSpaces\.show\(id\)/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Folgeauftrag Query: ein eng gepruefter Query darf mit in den Reiter
+// ---------------------------------------------------------------------------------------------
+
+const FREIGABEN = 'https://sales.example.test/freigaben?tab=marketing&art=uebergaben#uebergaben';
+const freigabenSpaces = () => [{ id: 'sales', url: SALES, paths: ['/freigaben', '/marketing/werkbank'] }];
+
+test('Query: der Freigaben-Link geht mit Query und Fragment in den Reiter sales', () => {
+  assert.deepEqual(reiterFuerLink(FREIGABEN, freigabenSpaces()), { id: 'sales', pfad: '/freigaben?tab=marketing&art=uebergaben#uebergaben' });
+  assert.deepEqual(reiterFuerLink('https://sales.example.test/freigaben?tab=marketing', freigabenSpaces()), { id: 'sales', pfad: '/freigaben?tab=marketing' });
+  // erlaubte Escapes im Query (dekodiert harmlos), Unterseite einer erlaubten Seite
+  assert.deepEqual(reiterFuerLink('https://sales.example.test/freigaben/7?name=M%C3%BCller%20x&n=1', freigabenSpaces()),
+    { id: 'sales', pfad: '/freigaben/7?name=M%C3%BCller%20x&n=1' });
+  const genau256 = `a=${'x'.repeat(254)}`;
+  assert.equal(reiterFuerLink(`https://sales.example.test/freigaben?${genau256}`, freigabenSpaces()).pfad, `/freigaben?${genau256}`);
+});
+
+test('Query: verbotene Zeichen, kaputte oder gefaehrliche Escapes, zu lang, doppeltes ? -> System-Browser', () => {
+  for (const query of [
+    'tab=<b>', 'tab="x"', "tab='x'", 'tab=a%2Fb', 'tab=a%2fb', 'tab=a%5Cb', 'tab=a%0Ab', 'tab=a%00', 'tab=a%7F', 'tab=a%3Cb', 'tab=a%22',
+    'tab=a%3Fb', 'tab=a%23b', 'tab=%', 'tab=a%G1', 'tab=a%2', 'tab=%E9', `a=${'x'.repeat(255)}`,
+    'tab=a?b', 'tab=a b', 'tab=a+b', 'tab=a/b', 'tab=a;b', 'tab=a,b', 'tab=a(b)', 'tab=a~b',
+  ]) assert.equal(reiterFuerLink(`https://sales.example.test/freigaben?${query}#uebergaben`, freigabenSpaces()), null, query);
+  assert.equal(reiterFuerLink('https://sales.example.test/freigaben??tab=a', freigabenSpaces()), null, 'doppeltes ?');
+  assert.equal(reiterFuerLink('https://sales.example.test/freigaben?tab=a?art=b', freigabenSpaces()), null, 'zwei ?');
+  assert.equal(reiterFuerLink('https://sales.example.test/freigaben?', freigabenSpaces()), null, 'leeres ? wird abgelehnt');
+  assert.equal(reiterFuerLink('https://sales.example.test/freigaben?#uebergaben', freigabenSpaces()), null, 'leeres ? vor dem Fragment');
+});
+
+test('Query: auf einer nicht erlaubten Seite, fremder Herkunft oder mit Escapes im Pfad -> System-Browser', () => {
+  for (const url of [
+    'https://sales.example.test/geheim?tab=marketing&art=uebergaben#uebergaben',
+    'https://andere.example.test/freigaben?tab=marketing#uebergaben',
+    'https://sales.example.test/freigaben/%2e%2e/geheim?tab=marketing',
+    'https://sales.example.test/andere/../freigaben?tab=marketing',
+    'https://sales.example.test/frei%67aben?tab=marketing',
+  ]) assert.equal(reiterFuerLink(url, freigabenSpaces()), null, url);
+});
+
+test('Query: pathTarget nimmt ihn nur mit { query: true }; der Aufgaben-Weg bleibt ohne Query', () => {
+  const pages = ['/freigaben'];
+  const pfad = '/freigaben?tab=marketing&art=uebergaben#uebergaben';
+  assert.equal(pathTarget(SALES, pfad, pages), '', 'ohne Option wie bisher kein Query');
+  assert.equal(pathTarget(SALES, pfad, pages, { query: true }), `https://sales.example.test${pfad}`);
+  assert.equal(pathTarget(SALES, '/freigaben?tab=a%2Fb', pages, { query: true }), '');
+  assert.equal(pathTarget(SALES, '/freigaben?', pages, { query: true }), '');
+  assert.equal(pathTarget(SALES, '/geheim?tab=a', pages, { query: true }), '');
+  assert.equal(pathTarget(SALES, '//andere.example.test/freigaben?tab=a', pages, { query: true }), '');
+});
+
+function linkManager() {
+  const geladen = [];
+  class BrowserView {
+    constructor() {
+      this.webContents = {
+        session: { webRequest: { onBeforeSendHeaders() {} } },
+        setWindowOpenHandler() {}, on() {}, isDestroyed: () => false, close() {},
+        loadURL: (url) => { geladen.push(url); return Promise.resolve(); },
+      };
+    }
+    setBounds() {}
+  }
+  const env = { SALES_UI_URL: SALES, SALES_UI_PATHS: '/,/freigaben' };
+  const manager = new ExternalSpaceManager(fakeWindow(), { BrowserView, shell: { openExternal() {} }, logger: quiet, env });
+  manager._load = (id) => { geladen.push(manager._targets(manager.spaces.get(id))[0].url); manager.views.get(id).result = { ok: true }; };
+  return { manager, geladen };
+}
+
+test('Query: goTo laedt genau die Adresse mit Query und Fragment – geschlossener und offener Reiter', () => {
+  const { manager, geladen } = linkManager();
+  const ziel = manager.reiterFuerLink(FREIGABEN);
+  assert.deepEqual(ziel, { id: 'sales', pfad: '/freigaben?tab=marketing&art=uebergaben#uebergaben' });
+
+  // Reiter noch nicht offen: die Seite wartet, bis er aufgeht
+  assert.equal(manager.goTo(ziel.id, ziel.pfad, { query: true }), true);
+  assert.equal(manager.show('sales'), true);
+  assert.equal(geladen.at(-1), FREIGABEN);
+  assert.ok(geladen.at(-1).includes('?tab=marketing&art=uebergaben#uebergaben'));
+
+  // Reiter offen: dieselbe Sitzung laedt die Adresse sofort
+  assert.equal(manager.goTo(ziel.id, ziel.pfad, { query: true }), true);
+  assert.equal(geladen.at(-1), FREIGABEN);
+});
+
+test('Query: der Aufgaben-Weg (goTo ohne Option, external-space-path) bekommt weiterhin keinen Query', () => {
+  const { manager, geladen } = linkManager();
+  assert.equal(manager.goTo('sales', '/freigaben?tab=marketing&art=uebergaben#uebergaben'), false);
+  assert.equal(manager.goTo('sales', '/freigaben?tab=marketing'), false);
+  assert.equal(manager.goTo('sales', '/freigaben#uebergaben'), true, 'ohne Query wie bisher');
+  manager.show('sales');
+  assert.equal(geladen.at(-1), 'https://sales.example.test/freigaben#uebergaben');
+});
+
+test('Query: Rowboat-Klick auf den Freigaben-Link ruft den Reiter mit Query, nicht den Browser', () => {
+  const h = harness();
+  const { reiter, view } = rowboat(h, { spaces: freigabenSpaces() });
+  view.windowOpen({ url: FREIGABEN });
+  navigiere(view, FREIGABEN);
+  navigiere(view, 'https://sales.example.test/freigaben?tab=<b>');
+  assert.deepEqual(reiter, [['sales', '/freigaben?tab=marketing&art=uebergaben#uebergaben'], ['sales', '/freigaben?tab=marketing&art=uebergaben#uebergaben']]);
+  assert.deepEqual(h.extern, ['https://sales.example.test/freigaben?tab=<b>']);
 });

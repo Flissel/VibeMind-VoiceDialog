@@ -436,9 +436,22 @@ function fromOwnPage(details, origins) {
  * the pages listed for the space (allowed: a page or anything below it) are taken, without a
  * query, without ".." and without escapes; a fragment ("#anker") may follow.
  */
-function pathTarget(spaceUrl, pathText, allowed) {
-  const text = typeof pathText === 'string' ? pathText.trim() : '';
+function pathTarget(spaceUrl, pathText, allowed, { query: mitQuery = false } = {}) {
+  let text = typeof pathText === 'string' ? pathText.trim() : '';
   if (!spaceUrl || !Array.isArray(allowed) || !allowed.length) return '';
+  // Only the way of a clicked link (reiterFuerLink, { query: true }) may carry a query, and only one
+  // that queryErlaubt takes. A task result never does: its paths stay as before.
+  let query = '';
+  if (mitQuery) {
+    const hash = text.indexOf('#');
+    const beforeHash = hash < 0 ? text : text.slice(0, hash);
+    const mark = beforeHash.indexOf('?');
+    if (mark >= 0) {
+      query = beforeHash.slice(mark + 1);
+      if (!queryErlaubt(query)) return '';
+      text = beforeHash.slice(0, mark) + (hash < 0 ? '' : text.slice(hash));
+    }
+  }
   if (!/^\/(?![\/\\])[A-Za-z0-9_\-.~\/]*(#[A-Za-z0-9_\-]*)?$/.test(text) || text.length > 256) return '';
   const page = text.split('#')[0];
   if (page.split('/').includes('..')) return '';
@@ -446,10 +459,29 @@ function pathTarget(spaceUrl, pathText, allowed) {
   try {
     const base = new URL(spaceUrl);
     const target = new URL(text, base);
-    return target.origin === base.origin && target.pathname === page ? target.href : '';
+    if (target.origin !== base.origin || target.pathname !== page) return '';
+    if (query) target.search = `?${query}`;
+    return target.href;
   } catch (_) {
     return '';
   }
+}
+
+const QUERY_ZEICHEN = /^[A-Za-z0-9\-_.=&%]{1,256}$/;
+// decoded: control characters (C0, DEL, C1) and what could leave the page or break out of an attribute
+const QUERY_VERBOTEN = /[\u0000-\u001f\u007f-\u009f\/\\?#<>"']/;
+
+/**
+ * A query (the text after "?", before "#") a link may take into a tab: 1 to 256 characters of
+ * A-Z a-z 0-9 - _ . = & %, every "%" followed by exactly two hex digits, and once decoded no control
+ * character and none of / \ ? # < > " '. An empty query is refused (the link stays with the browser).
+ */
+function queryErlaubt(query) {
+  if (typeof query !== 'string' || !QUERY_ZEICHEN.test(query)) return false;
+  if (/%(?![0-9A-Fa-f]{2})/.test(query)) return false;
+  let decoded;
+  try { decoded = decodeURIComponent(query); } catch (_) { return false; } // not UTF-8
+  return !QUERY_VERBOTEN.test(decoded);
 }
 
 /**
@@ -457,29 +489,36 @@ function pathTarget(spaceUrl, pathText, allowed) {
  * `spaces` (each { id, url, paths }), else null. A link clicked in the embedded Rowboat view then opens
  * that tab (its own session, the sign-in stays) instead of the system browser.
  *
- * The link was written by an agent: it is not trusted. Only http(s), no user or password in it, no
- * query (such a link stays with the browser), and no "." / ".." or escapes in its path; the URL parser
- * would resolve those away, so the raw text is checked. The origin must be exactly the origin of the
- * space's own address (the two local names count as one place, as in ownOrigins); the path with its
- * fragment must pass pathTarget against the pages listed for the space.
+ * The link was written by an agent: it is not trusted. Only http(s), no user or password in it, at most
+ * one query and only one queryErlaubt takes (else the link stays with the browser), and no "." / ".." or
+ * escapes in its path; the URL parser would resolve those away, so the raw text is checked. The origin
+ * must be exactly the origin of the space's own address (the two local names count as one place, as in
+ * ownOrigins); the path with its query and fragment must pass pathTarget (with { query: true }) against
+ * the pages listed for the space. `pfad` is path + "?query" + "#fragment", as goTo(id, pfad, { query: true })
+ * loads it.
  */
 function reiterFuerLink(text, spaces) {
   if (typeof text !== 'string' || !text || text.length > 2048 || !Array.isArray(spaces)) return null;
   let link;
   try { link = new URL(text); } catch (_) { return null; }
   if (link.protocol !== 'http:' && link.protocol !== 'https:') return null;
-  if (link.username || link.password || link.search) return null;
+  if (link.username || link.password) return null;
   const raw = text.split('#')[0];
-  if (raw.includes('?') || raw.includes('\\') || /%2e|%2f|%5c/i.test(raw)) return null;
-  const rawPath = raw.replace(/^[a-z]+:\/\/[^/]*/i, '');
+  // At most one "?"; the query is checked by queryErlaubt (in pathTarget), the path stays strict.
+  const parts = raw.split('?');
+  if (parts.length > 2) return null;
+  const [rawUrl, query = null] = parts;
+  if (query !== null && !queryErlaubt(query)) return null;
+  if (rawUrl.includes('\\') || /%2e|%2f|%5c/i.test(rawUrl)) return null;
+  const rawPath = rawUrl.replace(/^[a-z]+:\/\/[^/]*/i, '');
   if (rawPath.split('/').some((part) => part === '.' || part === '..')) return null;
-  const pfad = `${link.pathname}${link.hash}`;
+  const pfad = `${link.pathname}${query !== null ? `?${query}` : ''}${link.hash}`;
   for (const space of spaces) {
     if (!space || typeof space.id !== 'string' || !space.url || !Array.isArray(space.paths) || !space.paths.length) continue;
     let origins;
     try { origins = ownOrigins(space.url).origins; } catch (_) { continue; }
     if (!origins.includes(link.origin)) continue;
-    if (pathTarget(space.url, pfad, space.paths)) return { id: space.id, pfad };
+    if (pathTarget(space.url, pfad, space.paths, { query: true })) return { id: space.id, pfad };
   }
   return null;
 }
@@ -960,10 +999,11 @@ class ExternalSpaceManager {
   /**
    * Sends the page of a space to one of its own paths, in the same session (the sign-in stays).
    * A space that is not open yet goes there when it is opened next. Returns whether the path was taken.
+   * { query: true } only for a clicked link (reiterFuerLink): then a narrowly checked query may come along.
    */
-  goTo(id, pathText) {
+  goTo(id, pathText, { query = false } = {}) {
     const space = this.spaces.get(id);
-    const target = space ? pathTarget(space.url, pathText, space.paths) : '';
+    const target = space ? pathTarget(space.url, pathText, space.paths, { query: query === true }) : '';
     if (!target) return false;
     const entry = this.views.get(id);
     if (!entry) {

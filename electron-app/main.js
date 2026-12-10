@@ -930,7 +930,7 @@ function showExternalSpaceExclusive(id) {
  */
 function bringExternalSpaceToFront(id, pfad) {
     if (!externalSpaces || !externalSpaces.has(id)) return false;
-    if (!externalSpaces.goTo(id, pfad)) return false;
+    if (!externalSpaces.goTo(id, pfad, { query: true })) return false;
     if (currentSpace === id) showExternalSpaceExclusive(id);
     else handleSpaceNavigation({ target_space: id });
     return true;
