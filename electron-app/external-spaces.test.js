@@ -144,6 +144,13 @@ test('the pages of a space come from the environment, not from this repository',
     assert.doesNotMatch(source, /paths: \[/, 'no page of a space is listed in the code');
 });
 
+test('Marketing nimmt Seiten aus MARKETING_UI_PATHS', () => {
+    const marketing = (env) => resolveSpaces(env).find((s) => s.id === 'marketing');
+    assert.deepEqual(marketing({}).paths, [], 'without the list no path is taken');
+    assert.deepEqual(marketing({ MARKETING_UI_PATHS: '/oberflaeche/werkbank' }).paths, ['/oberflaeche/werkbank']);
+    assert.equal(JSON.stringify(describeForRenderer({ MARKETING_UI_PATHS: '/oberflaeche/werkbank' })).includes('werkbank'), false);
+});
+
 function salesManager(electron, extra = {}) {
     return new ExternalSpaceManager(electron.window, {
         BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} },

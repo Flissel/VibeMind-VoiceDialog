@@ -97,6 +97,23 @@ test('reiterFuerLink mit der Umgebung: SALES_UI_PATHS mit /marketing/werkbank ni
   assert.equal(reiterFuerLink(WERKBANK, resolveSpaces(ohne, quiet)), null, 'ohne Eintrag bleibt der Link beim System-Browser');
 });
 
+const MARKETING_UI = 'http://127.0.0.1:5510';
+const WB_PFAD = '/oberflaeche/werkbank/0b5e7c1a-4d2f-4a8b-9c3e-6f1d2a7b8c90';
+
+test('reiterFuerLink: Werkbank-Link geht in den Marketing-Reiter', () => {
+  const env = { MARKETING_UI_URL: `${MARKETING_UI}/mockup/`, MARKETING_UI_PATHS: '/oberflaeche/werkbank' };
+  assert.deepEqual(reiterFuerLink(MARKETING_UI + WB_PFAD, resolveSpaces(env, quiet)), { id: 'marketing', pfad: WB_PFAD });
+  assert.equal(reiterFuerLink(MARKETING_UI + WB_PFAD, resolveSpaces({ MARKETING_UI_URL: `${MARKETING_UI}/mockup/` }, quiet)), null,
+    'ohne Eintrag bleibt der Link beim System-Browser');
+});
+
+test('Werkbank-Link einer anderen Herkunft bleibt draussen', () => {
+  const env = { MARKETING_UI_URL: `${MARKETING_UI}/mockup/`, MARKETING_UI_PATHS: '/oberflaeche/werkbank' };
+  for (const url of ['http://127.0.0.1:5511' + WB_PFAD, 'https://127.0.0.1:5510' + WB_PFAD, 'http://fremd.example.test:5510' + WB_PFAD]) {
+    assert.equal(reiterFuerLink(url, resolveSpaces(env, quiet)), null, url);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // ExternalSpaceManager.reiterFuerLink: nur Spaces, die die angemeldete Person nutzen darf
 // ---------------------------------------------------------------------------------------------
