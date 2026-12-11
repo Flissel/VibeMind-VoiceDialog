@@ -49,6 +49,7 @@ const EXTERNAL_SPACES = Object.freeze([
     id: 'marketing', label: 'Marketing', icon: '\u{1F4E3}', color: 0xff7eb6, position: [24, 0, 20],
     urlEnv: 'MARKETING_UI_URL', defaultUrl: 'http://127.0.0.1:5510/mockup/', expectTitle: /Marketing/i,
     bearerEnv: 'MARKETING_UI_KEY', // the service answers 401 without it
+    pathsEnv: 'MARKETING_UI_PATHS', // pages a link from Rowboat may open here (like SALES_UI_PATHS)
     anmeldung: true, // the service takes the sign-in of the app; with the sign-in on, it goes instead of the key
     hint: 'Die Seite kommt vom Marketing-Dienst, der außerhalb der App läuft. Sobald er gestartet ist, den Reiter erneut öffnen.',
     agent: { name: 'Marketing', slug: 'marketing', role: 'Kampagnen und Inhalte' },
