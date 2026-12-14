@@ -22,8 +22,9 @@
  * Starts als ben.
  *
  * Prueft und druckt je Punkt eine Zeile (ok / FEHLER); Punkte 10 bis 12 laufen zwischen 7 und 8, solange die Vorschau lebt:
- *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert;
- *     der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung; kein Reiter Verwaltung
+ *   0 Schalter aus (die Vorgabe): Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, kein Marken-Knopf,
+ *     nichts gespeichert; der Marketing-Reiter oeffnet sich mit dem Schluessel (probe 200 alt), nie mit einer Anmeldung;
+ *     kein Reiter Verwaltung
  *   1 Start ohne Anmeldung: genau ein Fenster, das Anmeldefenster
  *   2 falsches Passwort: Meldung, weiter nur das Anmeldefenster, Passwortfeld leer
  *   3 richtiges Passwort: Hauptfenster da, Anmeldefenster zu, sichtbar nur die erlaubten Reiter; ben ist nur
@@ -48,10 +49,13 @@
  *     /web/ sah nie einen Authorization-Kopf; das Cookie lh_probe liegt in der Partition persist:space-learning
  *  13 Marken (Welle 0), als vorschau@example.invalid (Admin der uebergeordneten plattform und von vibemind, markeb
  *     ueber plattform), eigenes Profil; laeuft vor 8, solange die Vorschau lebt:
- *     a der Knopf der Titelleiste zeigt "VibeMind" (im Anmeldefenster aus "Marke B" und "VibeMind" gewaehlt)
+ *     a der Knopf der Titelleiste zeigt "VibeMind" (im Anmeldefenster aus "Marke B" und "VibeMind" gewaehlt);
+ *       danach wird der Reiter Verwaltung geoeffnet (vibemind vorgewaehlt)
  *     b Wechsel auf markeb ueber das Marken-Menue: der Knopf zeigt "Marke B", ohne Neustart (gleiche Prozess-ID)
+ *     v der offene Reiter Verwaltung folgt dem Wechsel: seine Adresse endet auf ?app=1&org=markeb, die Seite hat
+ *       markeb vorgewaehlt
  *     c die Reiter folgen den Bereichen von markeb (ideas, sales, Verwaltung; Marketing weg); #titlebar-space
- *       traegt den Hinweis "gilt noch für alle Marken"
+ *       traegt den Hinweis "Daten hier gelten noch für alle Marken"
  *     d "+ Neue Marke…" oeffnet das Anmeldefenster in der Stufe neue-marke: der Kurzname folgt dem Namen,
  *       "marke-b" sperrt "Anlegen"; angelegt wird markec, das Fenster schliesst, die App ist auf "Marke C",
  *       gleiche Prozess-ID, Marketing ist wieder da (breiter als markeb)
@@ -156,7 +160,30 @@ function imElectron() {
     '/bild': async ({ art, titel, datei }) => {
       const quelle = titel ? inhaltMitTitel(titel) : (fenster(art) || {}).webContents;
       if (!quelle) return { fehlt: true };
-      const bild = await quelle.capturePage();
+      // eine Ansicht, die gerade nicht malt, liefert kein Bild: nach 10 s aufgeben statt den Lauf zu halten
+      const fangen = (opts) => Promise.race([quelle.capturePage(undefined, opts), new Promise((resolve) => setTimeout(() => resolve(null), 10_000))]);
+      let bild = null;
+      const versuche = [];
+      for (const opts of [undefined, { stayHidden: true }, undefined, { stayHidden: true }]) {
+        try {
+          bild = await fangen(opts);
+          versuche.push(bild ? 'ok' : 'zeit');
+          if (bild && !bild.isEmpty()) break;
+        } catch (err) {
+          versuche.push(String(err && err.message).slice(0, 40));
+          bild = null;
+        }
+        if (titel) { try { quelle.invalidate(); } catch { /* egal */ } }
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      if (!bild && titel) {
+        const haupt = fenster('haupt');
+        const ansicht = haupt ? haupt.getBrowserViews().find((v) => v.webContents === quelle) : null;
+        return { fehler: `${versuche.join('|')}; Fenster sichtbar=${haupt && haupt.isVisible()} min=${haupt && haupt.isMinimized()} fokus=${haupt && haupt.isFocused()}; `
+          + `Ansicht ${ansicht ? JSON.stringify(ansicht.getBounds()) : 'nicht am Fenster'}` };
+      }
+      if (!bild) return { zeitlimit: true };
+      if (bild.isEmpty()) return { leer: true };
       fs.writeFileSync(datei, bild.toPNG());
       return { breite: bild.getSize().width };
     },
@@ -527,6 +554,21 @@ async function lauf() {
   const nurErlaubt = (r, erlaubt) => Boolean(r) && r.sichtbar.length > 0 && r.sichtbar.every((id) => erlaubt.includes(id))
     && erlaubt.every((id) => !r.alle.includes(id) || r.sichtbar.includes(id));
   const bild = (art, name) => steuerung('/bild', { art, datei: path.join(bilder, name) });
+  // Bild der Ansicht eines Reiters (kein eigenes Fenster); liefert, wie es ging: ja, fehlt, zeitlimit, leer, NEIN
+  const bildInhalt = async (titel, name) => {
+    let a = null;
+    try {
+      const antwort = await fetch(`http://127.0.0.1:${steuerPort}/bild`, {
+        method: 'POST', headers: { 'x-beweis': schluessel, 'content-type': 'application/json' },
+        body: JSON.stringify({ titel, datei: path.join(bilder, name) }), signal: AbortSignal.timeout(20_000),
+      });
+      a = await antwort.json();
+    } catch (err) {
+      return 'NEIN (' + (err && err.name) + ')';
+    }
+    if (a && a.breite > 0 && fs.existsSync(path.join(bilder, name))) return 'ja';
+    return a ? 'NEIN (' + (a.fehler || Object.keys(a).join(',')) + ')' : 'NEIN';
+  };
   const anmeldefensterDa = () => warteAuf('Anmeldefenster', async () => {
     const s = await stand();
     return s && arten(s).join() === 'anmeldung' && (await lesen()) && s;
@@ -566,10 +608,16 @@ async function lauf() {
     const seit0 = probeSeit(vor0);
     const zugang0 = seit0.filter((z) => / zugang$/.test(z)).length;
     const verwaltung0 = ohne.r.alle.includes('verwaltung');
-    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, nichts gespeichert; Marketing mit dem Schluessel; kein Reiter Verwaltung',
-      !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && fehlen.join() === 'clawport' && !fs.existsSync(path.join(userData, 'zugang'))
-        && reiter0 === true && Boolean(alt0) && zugang0 === 0 && !verwaltung0,
+    // der Marken-Knopf: es gibt ihn in der Seite, aber er bleibt verborgen (gelesen nach dem Laden des Reiters)
+    const marke0 = await js('haupt', `(() => {
+      const k = document.getElementById('marke-btn');
+      return k ? k.hidden && getComputedStyle(k).display === 'none' : null;
+    })()`);
+    punkt(0, 'Schalter aus: Hauptfenster sofort, kein Anmeldefenster, kein Konto-Knopf, kein Marken-Knopf, nichts gespeichert; Marketing mit dem Schluessel; kein Reiter Verwaltung',
+      !ohne.s.gesehen.includes('anmeldung') && !ohne.r.konto && marke0 === true && fehlen.join() === 'clawport'
+        && !fs.existsSync(path.join(userData, 'zugang')) && reiter0 === true && Boolean(alt0) && zugang0 === 0 && !verwaltung0,
       `${ohne.r.sichtbar.length} von ${ohne.r.alle.length} Reitern, verborgen nur ${fehlen.join(',')}; `
+        + `Marken-Knopf ${marke0 === true ? 'verborgen' : marke0 === null ? 'FEHLT in der Seite' : 'SICHTBAR'}; `
         + `Reiter Verwaltung ${verwaltung0 ? 'DA' : 'keiner'}; Probedienst: ${probeKurz(seit0)}`);
     await appBeenden();
 
@@ -685,7 +733,9 @@ async function lauf() {
     const VERWALTUNG_LESEN = `(() => {
       const $ = (id) => document.getElementById(id);
       const weg = (id) => Boolean($(id)) && $(id).hidden && getComputedStyle($(id)).display === 'none';
+      const gewaehlt = document.querySelector('#org-liste .org-eintrag[aria-current="true"]');
       return { pfad: location.pathname, frage: location.search, port: location.port, wer: ($('wer') || {}).textContent || '',
+        vorgewaehlt: gewaehlt ? gewaehlt.title : '',
         anmeldenWeg: weg('anmelden'), abmeldenWeg: weg('abmelden'),
         zeilen: document.querySelectorAll('#mitglieder tr').length,
         meldung: $('meldung') && !$('meldung').hidden ? $('meldung').textContent : '' };
@@ -702,7 +752,8 @@ async function lauf() {
       return w && w.wer.startsWith('Angemeldet') && w.zeilen > 0 ? w : null;
     }, 30_000);
     const w11 = seite11 || ((await steuerung('/inhalt-js', { titel: VERWALTUNG_TITEL, code: VERWALTUNG_LESEN })) || {}).wert || null;
-    if (w11) { await schlaf(500); await steuerung('/bild', { titel: VERWALTUNG_TITEL, datei: path.join(bilder, '11-verwaltung.png') }); }
+    let bild11 = 'keins';
+    if (w11) { await schlaf(500); bild11 = await bildInhalt(VERWALTUNG_TITEL, '11-verwaltung.png'); }
     // die Verwaltung der Vorschau: ihre Seite am Ursprung (der Pfad /zugang/ aus VIBEMIND_ZUGANG_URL faellt weg),
     // an ihrem Port, mit dem Zeichen app=1 (gedruckt wird nur ja/nein, nie die Adresse)
     const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.frage === '?app=1&org=acme' && w11.port === String(zugangPort);
@@ -711,7 +762,7 @@ async function lauf() {
         && w11.anmeldenWeg && w11.abmeldenWeg && w11.zeilen >= 1,
       w11 ? `Reiter ${sichtbar11 ? 'sichtbar' : 'FEHLT'}; Seite der Vorschau ${vonVorschau11 ? 'ja' : 'NEIN'}; wer: ${w11.wer}; `
         + `Anmelden ${w11.anmeldenWeg ? 'verborgen' : 'SICHTBAR'}, Abmelden ${w11.abmeldenWeg ? 'verborgen' : 'SICHTBAR'}; `
-        + `${w11.zeilen} Mitglieder-Zeilen${w11.meldung ? '; Meldung: ' + w11.meldung : ''}`
+        + `${w11.zeilen} Mitglieder-Zeilen${w11.meldung ? '; Meldung: ' + w11.meldung : ''}; Bild ${bild11}`
         : `Reiter ${sichtbar11 ? 'sichtbar' : 'FEHLT'}; keine Seite mit dem Titel "${VERWALTUNG_TITEL}"`);
 
     // 12 ─ Lernen oeffnet sich ueber den Einstieg: gleiche App wie in 10 und 11 (ada); laeuft vor 8, weil der
@@ -730,14 +781,14 @@ async function lauf() {
     const kekse12 = await steuerung('/kekse', { partition: 'persist:space-learning', url: `http://127.0.0.1:${lernenPort}/web/` });
     const namen12 = kekse12 && Array.isArray(kekse12.liste) ? kekse12.liste.map((k) => k.name) : [];
     const keks12 = Boolean(kekse12 && Array.isArray(kekse12.liste) && kekse12.liste.some((k) => k.name === 'lh_probe' && k.wert === '1'));
-    if (offen12) await steuerung('/bild', { titel: LERNEN_TITEL, datei: path.join(bilder, '12-lernen.png') });
+    const bild12 = offen12 ? await bildInhalt(LERNEN_TITEL, '12-lernen.png') : 'keins';
     const weiter12 = lernen.weiter.length === 1 && lernen.weiter[0] === '/web/';
     punkt(12, 'Lernen oeffnet sich ueber den Einstieg: Titel "Lernen Beweis", Einstieg genau einmal mit dem Ausweis und weiter=/web/, /web/ nie mit Kopf, Cookie in persist:space-learning',
       sichtbar12 && reiter12 === true && Boolean(offen12) && lernen.einstieg === 1 && lernen.mitKopf === 1 && lernen.ausweisGilt === 1
         && weiter12 && lernen.web >= 1 && lernen.webMitKopf === 0 && keks12,
       `Reiter ${sichtbar12 ? 'sichtbar' : 'FEHLT'}; Titel ${offen12 ? LERNEN_TITEL : 'FEHLT'}; Einstieg ${lernen.einstieg}x, mit Kopf ${lernen.mitKopf}x, `
         + `Ausweis bestaetigt ${lernen.ausweisGilt}x, weiter /web/ ${weiter12 ? 'ja' : 'NEIN'}; /web/ ${lernen.web}x, mit Kopf ${lernen.webMitKopf}x; `
-        + `Cookies der Partition: ${namen12.join(',') || 'keine'}`);
+        + `Cookies der Partition: ${namen12.join(',') || 'keine'}; Bild ${bild12}`);
 
     // 13 ─ Marken: Umschalter in der Titelleiste, Wechsel ohne Neustart, neue Marke. Eigenes Profil, vor 8 (Vorschau lebt).
     await appBeenden();
@@ -769,6 +820,24 @@ async function lauf() {
       Boolean(k13a) && k13a.menue === 'an' && !k13a.hinweis && wahl13.liste.join() === 'Marke B,VibeMind',
       `Knopf: ${k13a ? k13a.text : 'FEHLT'}; Wahl im Anmeldefenster: ${wahl13.liste.join(',')}; Hinweis: ${k13a && k13a.hinweis ? k13a.hinweis : 'keiner'}`);
 
+    // vor dem Wechsel: der Reiter Verwaltung ist offen, auf vibemind (13v prueft, dass er dem Wechsel folgt)
+    const verwaltungLesen = async () => {
+      const antwort = await steuerung('/inhalt-js', { titel: VERWALTUNG_TITEL, code: VERWALTUNG_LESEN });
+      return antwort && !antwort.fehlt ? antwort.wert : null;
+    };
+    const verwaltungAuf = (slug) => wartenOderNicht(`Verwaltung auf ${slug}`, async () => {
+      const w = await verwaltungLesen();
+      return w && w.wer.startsWith('Angemeldet') && w.frage === `?app=1&org=${slug}` && w.vorgewaehlt === slug ? w : null;
+    }, 30_000);
+    const reiter13v = await js('haupt', `(() => {
+      const reiter = document.getElementById('tab-verwaltung');
+      if (reiter) reiter.click();
+      return Boolean(reiter);
+    })()`);
+    const vorher13v = await verwaltungAuf('vibemind');
+    let bild13vVorher = 'keins';
+    if (vorher13v) { await schlaf(500); bild13vVorher = await bildInhalt(VERWALTUNG_TITEL, '13a-verwaltung-vibemind.png'); }
+
     // b ─ Wechsel auf markeb ueber das Menue, ohne Neustart
     const menue13b = await markeMenue();
     await steuerung('/menue-klick', { label: 'Marke B' });
@@ -786,14 +855,25 @@ async function lauf() {
       `Menue: ${zeilenText(menue13b) || 'keins'}; Knopf: ${k13b ? k13b.text : 'FEHLT'}${wechsle13 ? ' (davor "Wechsle…")' : ''}; `
         + `Prozess ${s13b && s13b.pid === pid13 ? 'derselbe' : 'ANDERER'}`);
 
+    // v ─ der offene Reiter Verwaltung folgt dem Wechsel (gedruckt wird nur die Frage der Adresse, nie die Adresse)
+    const nachher13v = await verwaltungAuf('markeb');
+    const w13v = nachher13v || (await verwaltungLesen());
+    let bild13vNachher = 'keins';
+    if (nachher13v) { await schlaf(500); bild13vNachher = await bildInhalt(VERWALTUNG_TITEL, '13b-verwaltung-markeb.png'); }
+    punkt('13v', 'offener Reiter Verwaltung folgt dem Wechsel: vorher ?app=1&org=vibemind mit vibemind vorgewaehlt, danach ?app=1&org=markeb mit markeb vorgewaehlt',
+      reiter13v === true && Boolean(vorher13v) && Boolean(nachher13v) && nachher13v.pfad === '/verwaltung' && nachher13v.port === String(zugangPort),
+      `vorher ${vorher13v ? `${vorher13v.frage}, vorgewaehlt ${vorher13v.vorgewaehlt}` : 'FEHLT'}; `
+        + `danach ${w13v ? `${w13v.frage}, vorgewaehlt ${w13v.vorgewaehlt || 'keine'}` : 'keine Seite'}; `
+        + `Bilder vorher ${bild13vVorher}, danach ${bild13vNachher}`);
+
     // c ─ die Reiter folgen den Bereichen von markeb
     const markeb13 = ['ideas', 'sales', 'verwaltung'];
     const r13c = await wartenOderNicht('Reiter von markeb', async () => { const r = await reiter(); return r && nurErlaubt(r, markeb13) ? r : null; }, 30_000);
     const k13c = await knopf();
     await schlaf(800);
     await bild('haupt', '13c-reiter-markeb.png');
-    punkt('13c', 'Reiter nach den Bereichen von markeb (Marketing weg), Hinweis "gilt noch für alle Marken" in der Titelleiste',
-      Boolean(r13c) && !r13c.sichtbar.includes('marketing') && Boolean(k13c) && k13c.hinweis === 'gilt noch für alle Marken',
+    punkt('13c', 'Reiter nach den Bereichen von markeb (Marketing weg), Hinweis "Daten hier gelten noch für alle Marken" in der Titelleiste',
+      Boolean(r13c) && !r13c.sichtbar.includes('marketing') && Boolean(k13c) && k13c.hinweis === 'Daten hier gelten noch für alle Marken',
       `sichtbar ${r13c ? r13c.sichtbar.join(',') : ((await reiter()) || { sichtbar: [] }).sichtbar.join(',')}; Hinweis: ${k13c && k13c.hinweis ? k13c.hinweis : 'keiner'}`);
 
     // d ─ "+ Neue Marke…" legt markec an und wechselt dorthin
