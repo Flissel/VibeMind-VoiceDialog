@@ -38,6 +38,8 @@ const TEXT = Object.freeze({
   ungueltig: 'Die Eingabe wurde nicht angenommen.',
   wechselGescheitert: 'Die Marke konnte nicht gewechselt werden.',
   markeNichtAngelegt: 'Die Marke konnte nicht angelegt werden.',
+  markeOhneWechsel: 'Die Marke ist angelegt, der Wechsel hat nicht geklappt.',
+  markeNichtInListe: 'Die Marke ist angelegt, erscheint aber nicht in deiner Liste.',
 });
 
 function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, zeitgeber = { setTimeout, clearTimeout } }) {
@@ -320,7 +322,10 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
     return org ? wechseln(org) : zustand();
   }
 
-  /** A new brand below the umbrella; then the list is asked again and the new brand taken. */
+  /**
+   * A new brand below the umbrella; then the list is asked again and the new brand taken. Made, but not
+   * in the list or not switched to: ok with a sentence that says so (the window does not close silently).
+   */
   async function markeAnlegen(name, kurzname) {
     const nein = (text = TEXT.markeNichtAngelegt) => ({ ok: false, text });
     if (!darfAnlegen()) return nein();
@@ -337,20 +342,24 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
       if (o.art === 'abgelehnt') {
         vergessen();
         setze('offen', TEXT.abgelaufen);
+        return { ok: true, text: '' }; // signed out: the app starts again with the sign-in
       }
-      return { ok: true, text: '' }; // the brand is there; the list follows with the next start
+      return { ok: true, text: TEXT.markeNichtInListe }; // the brand is there; the list follows with the next start
     }
     organisationen = o.organisationen;
     betreiber = o.betreiber === true;
     const neu = waehlbar().find((x) => x.slug === r.organisation.slug);
     if (!neu) {
       setze(stufe, meldung); // tell the observers about the new list
-    } else if (stufe === 'wahl') {
-      await auskunftHolen(neu);
-    } else {
-      await wechseln(neu);
+      return { ok: true, text: TEXT.markeNichtInListe };
     }
-    return { ok: true, text: '' };
+    if (stufe === 'wahl') {
+      await auskunftHolen(neu); // the window of the sign-in shows how that went
+      return { ok: true, text: '' };
+    }
+    await wechseln(neu);
+    const aktiv = stufe === 'angemeldet' && anmeldung && anmeldung.organisation && anmeldung.organisation.slug === neu.slug;
+    return { ok: true, text: aktiv ? '' : TEXT.markeOhneWechsel };
   }
 
   /** Back to the choice, for a person who is blocked in one organisation and member of another. */

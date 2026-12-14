@@ -87,6 +87,8 @@ function bauen({ BrowserWindow, ipcMain, sitzung, pfad = __dirname }) {
     if (!ergebnis || !ergebnis.ok) {
       return bild(sitzung.zustand(), { hinweis: (ergebnis && ergebnis.text) || 'Die Marke konnte nicht angelegt werden.' });
     }
+    // made, but not switched to or not in the list: the window stays and says so, never closes silently
+    if (ergebnis.text) return bild(sitzung.zustand(), { angelegt: true, hinweis: ergebnis.text });
     // from the menu: done, the window closes once the answer is on its way (the app is on the new brand)
     if (modus === 'neue-marke') {
       setImmediate(() => {

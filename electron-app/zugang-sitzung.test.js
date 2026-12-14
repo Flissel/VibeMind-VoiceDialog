@@ -740,6 +740,36 @@ test('markeAnlegen: holt die Liste neu und wechselt zur neuen Marke', async () =
     assert.equal(leer.sitzung.zustand().organisation.slug, 'vibemind');
 });
 
+test('markeAnlegen: angelegt, aber der Wechsel scheitert oder die Marke fehlt in der Liste: ein Satz dazu', async () => {
+    const anlegen = (w, mitInListe = true) => (token, kurzname, name) => {
+        if (mitInListe) w.organisationen = [...w.organisationen, { ...MARKEC, slug: kurzname, name, admin: true }];
+        return { ok: true, organisation: { slug: kurzname, name } };
+    };
+
+    // the switch to the new brand does not work: the old brand stays
+    const ohneWechsel = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+    ohneWechsel.antwort.markeAnlegen = anlegen(ohneWechsel);
+    ohneWechsel.antwort.zugang = () => AUS;
+    assert.deepEqual(await ohneWechsel.sitzung.markeAnlegen('Marke C', 'markec'), { ok: true, text: TEXT.markeOhneWechsel });
+    assert.equal(TEXT.markeOhneWechsel, 'Die Marke ist angelegt, der Wechsel hat nicht geklappt.');
+    assert.equal(ohneWechsel.sitzung.zustand().organisation.slug, 'vibemind');
+    assert.deepEqual(ohneWechsel.sitzung.zustand().organisationen.map((o) => o.slug), ['vibemind', 'markeb', 'markec']);
+
+    // the service made it, but the new list does not have it
+    const fehlt = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+    fehlt.antwort.markeAnlegen = anlegen(fehlt, false);
+    assert.deepEqual(await fehlt.sitzung.markeAnlegen('Marke C', 'markec'), { ok: true, text: TEXT.markeNichtInListe });
+    assert.equal(TEXT.markeNichtInListe, 'Die Marke ist angelegt, erscheint aber nicht in deiner Liste.');
+    assert.equal(fehlt.sitzung.zustand().organisation.slug, 'vibemind');
+
+    // the list does not answer: the brand is not in it either
+    const ohneListe = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+    ohneListe.antwort.markeAnlegen = anlegen(ohneListe);
+    ohneListe.antwort.organisationen = () => AUS;
+    assert.deepEqual(await ohneListe.sitzung.markeAnlegen('Marke C', 'markec'), { ok: true, text: TEXT.markeNichtInListe });
+    assert.equal(ohneListe.sitzung.zustand().organisation.slug, 'vibemind');
+});
+
 test('markeAnlegen: Absage mit dem Satz des Dienstes, sonst ein allgemeiner Satz; nichts aendert sich', async () => {
     const faelle = [
         [{ ok: false, art: 'ungueltig', text: 'Diesen Kurznamen gibt es schon' }, 'Diesen Kurznamen gibt es schon'],

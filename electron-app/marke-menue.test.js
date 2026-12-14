@@ -366,7 +366,7 @@ function fensterAufbau(anfang) {
     s.beobachten = (fn) => { s.melde = fn; return () => {}; };
     s.markeAnlegen = async (name, kurzname) => {
         s.rufe.push([name, kurzname]);
-        if (s.antwort.ok) { s.bild = { ...s.bild, stufe: 'angemeldet', organisation: { slug: kurzname, name } }; s.melde(s.bild); }
+        if (s.antwort.ok && !s.antwort.text) { s.bild = { ...s.bild, stufe: 'angemeldet', organisation: { slug: kurzname, name } }; s.melde(s.bild); }
         return s.antwort;
     };
     const fenster = anmeldefenster.bauen({ BrowserWindow: e.BrowserWindow, ipcMain: e.ipcMain, sitzung: s, pfad: __dirname });
@@ -401,6 +401,21 @@ test('anmeldung:marke: only a valid short name and a name go to the session; the
     await ruhe();
     assert.equal(t.fenster.offen(), false, 'after success the window closes');
     assert.equal(zu, true);
+});
+
+test('anmeldung:marke: made, but not switched to or not in the list: the window stays and says so', async () => {
+    for (const satz of ['Die Marke ist angelegt, der Wechsel hat nicht geklappt.', 'Die Marke ist angelegt, erscheint aber nicht in deiner Liste.']) {
+        const t = fensterAufbau(zustand({ markeAnlegen: true }));
+        let zu = false;
+        t.fenster.zeigen('neue-marke', { id: 'main window' }).then(() => { zu = true; });
+        t.s.antwort = { ok: true, text: satz };
+        const antwort = await t.ruf('anmeldung:marke', { name: 'Marke C', kurzname: 'markec' });
+        assert.equal(antwort.hinweis, satz);
+        assert.equal(antwort.angelegt, true);
+        await ruhe();
+        assert.equal(t.fenster.offen(), true, 'not closed silently');
+        assert.equal(zu, false);
+    }
 });
 
 test('anmeldung:marke: in the sign-in only at the choice of an account that may make a brand', async () => {
