@@ -646,7 +646,7 @@ test('authFor schickt die Marke nur markenfaehigen Spaces', () => {
     const marke = () => slug;
 
     assert.equal(authFor(marketing, env, () => 'a1', { log() {} }, { marke }).kopfOrganisation, undefined,
-        'MARKENFAEHIG is empty in Welle 0: no space gets the brand');
+        'Marketing is not brand-aware (MARKENFAEHIG): it gets no brand');
     assert.equal(authFor(marketing, env, () => 'a1').kopfOrganisation, undefined, 'without the parameter: as before');
 
     const liste = ['marketing'];
@@ -696,7 +696,7 @@ test('the view sends X-VibeMind-Organisation only for a brand-aware space, and o
     assert.deepEqual(send(view, { requestHeaders: { Accept: '*/*' }, resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } }),
         { Accept: '*/*' }, 'a foreign page gets neither');
 
-    // Welle 0: the list is empty, Marketing gets the sign-in and no brand
+    // the list of the app (MARKENFAEHIG) does not hold Marketing: the sign-in and no brand
     const leer = markenManager({ slug: 'vibemind' });
     leer.manager.show('marketing');
     assert.deepEqual(send(leer.electron.made[0], { ...vonDort, requestHeaders: {} }), { Authorization: 'Bearer a1' });
@@ -709,7 +709,7 @@ test('a space with the sign-in never passes on an X-VibeMind-Organisation of its
     const vonDort = { resourceType: 'xhr', webContents: { getURL: () => own }, frame: { url: own } };
     const seiteSchickt = { 'X-VIBEMIND-ORGANISATION': 'markeb', 'x-vibemind-organisation': 'markec', Accept: '*/*' };
 
-    // Welle 0: Marketing is not brand-aware, so the app sets none, and the page's goes too
+    // Marketing is not brand-aware, so the app sets none, and the page's goes too
     const leer = markenManager({ slug: 'vibemind' });
     leer.manager.show('marketing');
     assert.deepEqual(send(leer.electron.made[0], { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', Authorization: 'Bearer a1' });
@@ -765,6 +765,41 @@ test('neuLadenMarkenfaehig reloads only open, allowed, brand-aware views', () =>
     assert.deepEqual(manager.neuLadenMarkenfaehig(), ['marketing'], 'a space taken away is not loaded again');
     assert.deepEqual(state.loads.map(([id]) => id), ['marketing', 'sales', 'marketing']);
     assert.equal(state.loads.at(-1)[1].headers['X-VibeMind-Organisation'], 'markeb');
+});
+
+test('authFor: Abrechnung, Portfolio and the Coding page get the active brand once one is active (MARKENFAEHIG)', () => {
+    const env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', PORTFOLIO_UI_URL: 'https://portfolio.example.test/' };
+    const spaces = resolveSpaces(env);
+    let slug = '';
+    const marke = () => slug;
+    const coding = { id: 'projects', label: 'Project Space', url: 'http://127.0.0.1:8163/', anmeldung: true };
+    const auths = [...['abrechnung', 'portfolio'].map((id) => spaces.find((s) => s.id === id)), coding]
+        .map((space) => authFor(space, env, () => 'a1', { log() {} }, { marke }));
+    for (const auth of auths) {
+        assert.equal(typeof auth.kopfOrganisation, 'function');
+        assert.equal(auth.kopfOrganisation(), '', 'no brand active yet: no header');
+    }
+    slug = 'markeb';
+    assert.deepEqual(auths.map((auth) => auth.kopfOrganisation()), ['markeb', 'markeb', 'markeb']);
+    assert.equal(authFor(spaces.find((s) => s.id === 'abrechnung'), env, null, { log() {} }, { marke }), null, 'sign-in off: nothing at all');
+});
+
+test('neuLadenMarkenfaehig forgets the places and the landing of the pages it loads again, only theirs', () => {
+    const { manager, state } = markenManager({ liste: ['marketing'], slug: 'vibemind' });
+    manager.show('marketing');
+    manager.show('sales');
+    manager._places.set('marketing', ['https://marketing.example.test/mockup/', 'https://marketing.example.test/mockup/alt']);
+    manager._places.set('sales', ['https://sales.example.test/']);
+    manager._landing.set('sales', { until: 1, places: ['x'] });
+    const alteLandung = { until: 1, places: ['https://marketing.example.test/mockup/alt'] };
+    manager._landing.set('marketing', alteLandung);
+    state.slug = 'markeb';
+    assert.deepEqual(manager.neuLadenMarkenfaehig(), ['marketing']);
+    assert.equal(manager._places.has('marketing'), false, 'no way back into a page of the old brand');
+    assert.notEqual(manager._landing.get('marketing'), alteLandung, 'the landing of the old brand is gone');
+    assert.deepEqual(manager._landing.get('marketing').places, [], 'a fresh landing for the new load');
+    assert.deepEqual(manager._places.get('sales'), ['https://sales.example.test/'], 'a page not loaded again keeps its places');
+    assert.deepEqual(manager._landing.get('sales'), { until: 1, places: ['x'] });
 });
 
 test('the brand message belongs to the main process', () => {
@@ -1437,6 +1472,34 @@ test('refreshCustom never touches a listed space, whatever the diff names', () =
     });
 });
 
+test('refreshCustom: a space on screen whose org becomes another brand leaves the screen; a new org counts as a change', () => {
+    liveManager(({ manager, electron, change, loads }) => {
+        manager.show('custom-eins');
+        assert.deepEqual(change(customEntry({ org: 'vibemind' }), zweiEntry()), { added: [], removed: [], changed: [] },
+            'org vibemind written out is the same as none');
+        assert.deepEqual(change(customEntry({ org: 'markeb' }), zweiEntry()), { added: [], removed: [], changed: ['custom-eins'] });
+        assert.equal(manager.spaces.get('custom-eins').org, 'markeb');
+        assert.equal(manager.visibleId, null, 'no active brand counts as vibemind: the space of markeb leaves the screen');
+        assert.equal(electron.window.view, null);
+        assert.equal(manager.has('custom-eins'), false);
+        assert.deepEqual(loads, ['custom-eins'], 'not loaded again');
+    });
+});
+
+test('applyCustomSpacesChange names to the window only the custom spaces of the active brand', () => {
+    liveManager(({ manager, electron, env }) => {
+        const { applyCustomSpacesChange } = require('./external-spaces');
+        const sent = [];
+        electron.window.webContents.send = (channel, message) => sent.push(message);
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [customEntry({ org: 'markeb' }), zweiEntry({ label: 'Zwei neu' })] }));
+        applyCustomSpacesChange({ env, logger: { log() {} }, manager, mainWindow: electron.window, erlaubt: () => ['custom-eins', 'custom-zwei'], marke: () => 'markeb' });
+        assert.deepEqual(sent[0].spaces.filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-eins']);
+        fs.writeFileSync(env.CUSTOM_SPACES_DATEI, JSON.stringify({ app: [customEntry({ org: 'markeb' }), zweiEntry()] }));
+        applyCustomSpacesChange({ env, logger: { log() {} }, manager, mainWindow: electron.window });
+        assert.deepEqual(sent[1].spaces.filter((s) => s.id.startsWith('custom-')).map((s) => s.id), ['custom-zwei'], 'without a brand: vibemind');
+    });
+});
+
 test('applyCustomSpacesChange: reloads, refreshes the manager and tells the window, only when something changed', () => {
     liveManager(({ manager, electron, env }) => {
         const { applyCustomSpacesChange } = require('./external-spaces');
@@ -1474,7 +1537,7 @@ test('applyCustomSpacesChange: reloads, refreshes the manager and tells the wind
 test('main.js watches the custom spaces file after the manager is made and closes the watch on shutdown', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
     const made = main.indexOf('externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: ');
-    const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });');
+    const follow = main.indexOf('const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche, marke: aktiveMarke });');
     const watch = main.indexOf('const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);');
     const first = main.indexOf('followCustom.onChange();', watch);
     assert.ok(made > 0 && follow > made && watch > follow, 'the watch starts after the manager');
@@ -1483,7 +1546,7 @@ test('main.js watches the custom spaces file after the manager is made and close
     assert.match(main, /require\('\.\/custom-spaces-watch'\)/);
     const shutdown = main.indexOf('closeAnliegen();', main.indexOf('closeTaskNavigation();'));
     assert.match(main.slice(shutdown - 200, shutdown + 200), /if \(customSpacesWatch\) customSpacesWatch\.close\(\);/);
-    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\)\)\)/);
+    assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\), aktiveMarke\(\)\)\)/);
 });
 
 test('a file that cannot be read while the app runs keeps the last list: one line, the renderer is not told', () => {

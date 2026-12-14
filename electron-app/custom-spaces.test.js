@@ -60,7 +60,7 @@ test('a valid entry comes through with the fixed place of its port and the colou
     const { result } = read({ app: [entry()], anderes: { egal: true } });
     assert.deepEqual(result, [{
         id: 'custom-eins', label: 'Eins', icon: '\u{1F9EA}', color: 0x7c3aed, position: [...CUSTOM_PLACES[6201]],
-        url: 'http://127.0.0.1:6201/', fassung: '', file: '', paths: [], custom: true, hint: 'Dieser Space läuft gerade nicht.',
+        url: 'http://127.0.0.1:6201/', fassung: '', org: 'vibemind', file: '', paths: [], custom: true, hint: 'Dieser Space läuft gerade nicht.',
         agent: { name: 'Eins', slug: 'custom-eins', role: 'Custom Space' },
     }]);
     assert.equal(typeof result[0].color, 'number');
@@ -192,7 +192,7 @@ test('nothing but the five checked fields reaches the space; the fixed place is 
     const { result } = read(text);
     assert.equal(result.length, 1);
     const space = result[0];
-    assert.deepEqual(Object.keys(space).sort(), ['agent', 'color', 'custom', 'fassung', 'file', 'hint', 'icon', 'id', 'label', 'paths', 'position', 'url'].sort());
+    assert.deepEqual(Object.keys(space).sort(), ['agent', 'color', 'custom', 'fassung', 'file', 'hint', 'icon', 'id', 'label', 'org', 'paths', 'position', 'url'].sort());
     for (const name of ['preload', 'bearerEnv', 'anmeldung', 'access', 'localPage', 'look', 'pathsEnv', 'urlEnv', 'defaultUrl', 'expectTitle']) {
         assert.equal(Object.hasOwn(space, name), false, name);
     }
@@ -320,6 +320,33 @@ test('fassung: missing gives an empty text, a plain short text is taken, anythin
         assert.deepEqual(result.map((s) => s.id), ['custom-zwei'], JSON.stringify(bad));
         assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 0 verworfen: fassung'], JSON.stringify(bad));
     }
+});
+
+test('org: the brand of the space; missing counts as vibemind, a short name is taken, anything else drops the entry', () => {
+    assert.equal(read(list(entry())).result[0].org, 'vibemind', 'every entry of today belongs to vibemind');
+    for (const good of ['vibemind', 'markeb', 'ab', 'm2', 'a'.repeat(31)]) {
+        assert.equal(read(list(entry({ org: good }))).result[0].org, good, good);
+    }
+    const second = entry({ id: 'custom-zwei', url: 'http://127.0.0.1:6202/' });
+    for (const bad of ['Marke B', 'MarkeB', 'marke-b', 'marke_b', '2marke', 'a', 'a'.repeat(32), '', ' markeb', 'markeb ', null, 7, ['markeb'], { slug: 'markeb' }]) {
+        const { result, logger } = read(list(entry({ org: bad }), second));
+        assert.deepEqual(result.map((s) => s.id), ['custom-zwei'], JSON.stringify(bad));
+        assert.deepEqual(logger.lines, ['[CustomSpaces] Eintrag 0 verworfen: org'], JSON.stringify(bad));
+    }
+    // the field marke stays what it is (a version text elsewhere) and never stands in for org
+    assert.equal(read(list(entry({ marke: 'v3' }))).result[0].org, 'vibemind');
+    assert.equal(Object.hasOwn(read(list(entry({ marke: 'v3' }))).result[0], 'marke'), false);
+});
+
+test('org stays in the main process: the renderer list does not carry it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-'));
+    try {
+        const file = path.join(dir, 'f.json');
+        fs.writeFileSync(file, JSON.stringify(list(entry({ org: 'markeb' }))));
+        const mine = describeForRenderer({ CUSTOM_SPACES_DATEI: file }, null, 'markeb').find((s) => s.id === 'custom-eins');
+        assert.ok(mine, 'shown on its brand');
+        assert.equal(Object.hasOwn(mine, 'org'), false);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('readCustomSpacesState tells a valid empty list from a file that is missing or cannot be read', () => {

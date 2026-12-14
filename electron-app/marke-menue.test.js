@@ -118,9 +118,10 @@ test('markeMenue: nothing while not signed in, without the service or without a 
 
 test('markeFuerSeite: names, slugs, the right and the brand-aware spaces; never a token', () => {
     const bild = markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false });
-    assert.deepEqual(bild, { an: true, slug: 'markeb', name: 'Marke B', liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false, markenfaehig: [] });
+    assert.deepEqual(bild, { an: true, slug: 'markeb', name: 'Marke B', liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false,
+        markenfaehig: ['abrechnung', 'portfolio', 'projects'] });
     assert.deepEqual(markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: [], anlegen: true }, ['sales']).markenfaehig, ['sales']);
-    assert.deepEqual(markeFuerSeite(null), { an: false, slug: '', name: '', liste: [], anlegen: false, markenfaehig: [] });
+    assert.deepEqual(markeFuerSeite(null), { an: false, slug: '', name: '', liste: [], anlegen: false, markenfaehig: ['abrechnung', 'portfolio', 'projects'] });
 });
 
 test('the resting session switches and makes nothing', async () => {
@@ -265,6 +266,17 @@ test('hinweis: another brand than vibemind on a space that is not brand-aware; n
     // Verwaltung already follows the brand (its address carries org=<slug>, reloaded on a switch)
     assert.equal(marke.hinweis(b, 'verwaltung'), '', 'Verwaltung follows the brand: no hint');
     assert.deepEqual([...marke.FOLGT_DER_MARKE], ['verwaltung']);
+});
+
+test('hinweis: none over a custom space (it follows the brand by its org) and none over the brand-aware spaces of the app', () => {
+    const b = { ...VM, slug: 'markeb', name: 'Marke B' };
+    assert.equal(marke.hinweis(b, 'custom-leseliste'), '', 'a custom space is shown only on its brand');
+    assert.equal(marke.hinweis(b, 'custom-probeb'), '');
+    assert.equal(marke.hinweis(b, 'customer'), 'Daten hier gelten noch für alle Marken', 'only the prefix custom- counts');
+    // what the page gets from the main process (markeFuerSeite): Abrechnung, Portfolio and Coding follow the brand
+    const echt = markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: b.liste, anlegen: false });
+    for (const space of ['abrechnung', 'portfolio', 'projects']) assert.equal(marke.hinweis(echt, space), '', space);
+    assert.equal(marke.hinweis(echt, 'sales'), 'Daten hier gelten noch für alle Marken');
 });
 
 test('the hint sits on #titlebar-space and follows the space and the brand', async () => {

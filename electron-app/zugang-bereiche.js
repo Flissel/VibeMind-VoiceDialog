@@ -12,14 +12,38 @@
  * The names are the ids of the app's own spaces (BUILT_IN_SPACE_IDS and the external and custom
  * spaces of external-spaces.js); these are the names an organisation's admin ticks. A role space is not
  * one of them: a "verwaltung" in the areas of an organisation gives nothing (mitRolle).
+ *
+ * A custom space (id custom-...) belongs to one brand, its org (custom-spaces.js; none means vibemind). It is
+ * shown only while that brand is active, whatever the areas say; with no active brand (`marke` '', also with
+ * the sign-in off) the app goes by vibemind. A custom id the file does not name is hidden.
  */
 const { hiddenSpaces } = require('./space-switches');
+const { HEIM_MARKE } = require('./custom-spaces');
 
 /** Spaces given by the role of the person, never by the areas of the organisation. */
 const ROLLEN_BEREICHE = Object.freeze(['verwaltung']);
 
 const istRolle = (id) => ROLLEN_BEREICHE.includes(id);
 const ohneAnmeldung = (erlaubt) => erlaubt === null || erlaubt === undefined;
+const istCustom = (id) => typeof id === 'string' && id.startsWith('custom-');
+/** The brand the app goes by: the active one, or vibemind while there is none. */
+const aktiveMarke = (marke) => (typeof marke === 'string' && marke ? marke : HEIM_MARKE);
+
+/** True when the space may show on the brand: every space of the app, a custom one only on its own org. */
+function zurMarke(space, marke) {
+  if (!istCustom(space.id)) return true;
+  const org = space.org === undefined ? HEIM_MARKE : space.org;
+  return org === aktiveMarke(marke);
+}
+
+/** The custom ids of `alle` that belong to another brand, by the custom spaces file of `env`; an unknown one too. */
+function markenfremd(env, alle, marke) {
+  const ids = alle.filter(istCustom);
+  if (!ids.length) return [];
+  const { resolveSpaces } = require('./external-spaces'); // late: external-spaces requires this module
+  const bekannt = new Map(resolveSpaces(env).filter((space) => istCustom(space.id)).map((space) => [space.id, space]));
+  return ids.filter((id) => !bekannt.has(id) || !zurMarke(bekannt.get(id), marke));
+}
 
 /**
  * The spaces of the organisation (`bereiche`) without the role spaces, and with 'verwaltung' when the
@@ -37,16 +61,20 @@ function verborgen(alle, erlaubt) {
   return alle.filter((id) => !darf.has(id));
 }
 
-/** Of the external spaces only the allowed ones. With the sign-in off all but the role spaces. */
-function erlaubteExterne(spaces, erlaubt) {
-  if (ohneAnmeldung(erlaubt)) return spaces.filter((space) => !istRolle(space.id));
+/**
+ * Of the external spaces only the allowed ones, and of the custom ones only those of the brand `marke` (the
+ * active short name, '' while there is none). With the sign-in off all but the role spaces.
+ */
+function erlaubteExterne(spaces, erlaubt, marke = '') {
+  const passend = spaces.filter((space) => zurMarke(space, marke));
+  if (ohneAnmeldung(erlaubt)) return passend.filter((space) => !istRolle(space.id));
   const darf = new Set(erlaubt);
-  return spaces.filter((space) => darf.has(space.id));
+  return passend.filter((space) => darf.has(space.id));
 }
 
-/** Everything hidden: switched off by the environment, or not allowed. Each id once. */
-function verborgeneBereiche(env, erlaubt, alle) {
-  return [...new Set([...hiddenSpaces(env), ...verborgen(alle, erlaubt)])];
+/** Everything hidden: switched off by the environment, not allowed, or a custom space of another brand. Each id once. */
+function verborgeneBereiche(env, erlaubt, alle, marke = '') {
+  return [...new Set([...hiddenSpaces(env), ...verborgen(alle, erlaubt), ...markenfremd(env, alle, marke)])];
 }
 
 /** Where the app opens: `wunsch` when it is shown, else the first shown space, else ''. */

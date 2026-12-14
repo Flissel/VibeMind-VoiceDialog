@@ -195,3 +195,87 @@ test('the page asks for the hidden spaces and the start space, and listens for s
     const preload = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
     assert.match(preload, /getStartSpace: \(\) => ipcRenderer\.invoke\('get-start-space'\)/);
 });
+
+// ---- Marken (Welle 1a): a custom space is shown only in its own brand (org; missing counts as vibemind) ----
+
+const probe = (id, port, org) => ({ id, label: id, icon: '\u{1F9EA}', color: '#7c3aed', url: `http://127.0.0.1:${port}/`, ...(org === undefined ? {} : { org }) });
+
+/** An env whose custom spaces file holds `eintraege`; removed after the test. */
+function customEnv(t, eintraege) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-marke-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'custom-spaces.json');
+    fs.writeFileSync(file, JSON.stringify({ app: eintraege }));
+    return { CUSTOM_SPACES_DATEI: file };
+}
+
+test('erlaubteExterne: a custom space of markeb only on markeb, one without org only on vibemind; built-in spaces as before', () => {
+    const spaces = [{ id: 'sales' }, { id: 'custom-probea', custom: true }, { id: 'custom-probeb', custom: true, org: 'markeb' }];
+    const ids = (erlaubt, marke) => erlaubteExterne(spaces, erlaubt, marke).map((s) => s.id);
+    // sign-in off: every built-in space, of the custom spaces those of vibemind
+    assert.deepEqual(ids(null, ''), ['sales', 'custom-probea'], 'no active brand counts as vibemind');
+    assert.deepEqual(ids(null), ['sales', 'custom-probea']);
+    // sign-in on: allowed and of the active brand
+    const alle = ['sales', 'custom-probea', 'custom-probeb'];
+    assert.deepEqual(ids(alle, 'vibemind'), ['sales', 'custom-probea']);
+    assert.deepEqual(ids(alle, 'markeb'), ['sales', 'custom-probeb']);
+    assert.deepEqual(ids(alle, 'markec'), ['sales'], 'a brand with none of them');
+    assert.deepEqual(ids(['custom-probeb'], 'vibemind'), [], 'allowed, but of another brand: hidden');
+    assert.deepEqual(ids(['sales'], 'markeb'), ['sales'], 'of its brand, but not allowed: hidden');
+});
+
+test('verborgeneBereiche: a custom space of another brand is hidden, by its org in the custom spaces file', (t) => {
+    const env = customEnv(t, [probe('custom-probea', 6201, 'vibemind'), probe('custom-probeb', 6202, 'markeb'), probe('custom-ohne', 6203)]);
+    const alle = allSpaceIds(env);
+    const customVon = (hidden) => hidden.filter((id) => id.startsWith('custom-')).sort();
+    const erlaubt = ['ideas', 'custom-probea', 'custom-probeb', 'custom-ohne'];
+    assert.deepEqual(customVon(verborgeneBereiche(env, erlaubt, alle, 'vibemind')), ['custom-probeb']);
+    assert.deepEqual(customVon(verborgeneBereiche(env, erlaubt, alle, 'markeb')), ['custom-ohne', 'custom-probea']);
+    assert.deepEqual(customVon(verborgeneBereiche(env, erlaubt, alle, '')), ['custom-probeb'], 'no active brand counts as vibemind');
+    assert.deepEqual(customVon(verborgeneBereiche(env, erlaubt, alle)), ['custom-probeb']);
+    assert.deepEqual(customVon(verborgeneBereiche(env, null, alle, '')), ['custom-probeb'], 'sign-in off: only the spaces of vibemind');
+    assert.deepEqual(customVon(verborgeneBereiche(env, ['ideas'], alle, 'markeb')), ['custom-ohne', 'custom-probea', 'custom-probeb'], 'not allowed: hidden as before');
+    assert.deepEqual(customVon(verborgeneBereiche(env, erlaubt, [...alle, 'custom-unbekannt'], 'vibemind')), ['custom-probeb', 'custom-unbekannt'],
+        'a custom id the file does not name has no brand: hidden');
+    assert.ok(!verborgeneBereiche(env, erlaubt, alle, 'markeb').includes('ideas'), 'built-in spaces as before');
+});
+
+test('describeForRenderer names a custom space only to its brand', (t) => {
+    const env = customEnv(t, [probe('custom-probea', 6201, 'vibemind'), probe('custom-probeb', 6202, 'markeb')]);
+    const custom = (erlaubt, marke) => describeForRenderer(env, erlaubt, marke).map((s) => s.id).filter((id) => id.startsWith('custom-'));
+    const erlaubt = ['custom-probea', 'custom-probeb'];
+    assert.deepEqual(custom(erlaubt, 'vibemind'), ['custom-probea']);
+    assert.deepEqual(custom(erlaubt, 'markeb'), ['custom-probeb']);
+    assert.deepEqual(custom(null, ''), ['custom-probea'], 'sign-in off: vibemind');
+    assert.deepEqual(custom(null), ['custom-probea']);
+});
+
+test('the manager opens a custom space only on its brand, and a switch closes the open one of the old brand', (t) => {
+    const env = customEnv(t, [probe('custom-probea', 6201, 'vibemind'), probe('custom-probeb', 6202, 'markeb')]);
+    const stand = { slug: 'vibemind', liste: ['ideas', 'custom-probea', 'custom-probeb'] };
+    const m = new ExternalSpaceManager(fakeWindow(), { BrowserView: class {}, shell: {}, logger: { log() {} }, env,
+        erlaubt: () => stand.liste, marke: () => stand.slug });
+    m._create = (id) => { m.views.set(id, { view: { webContents: {} }, result: { ok: true } }); };
+    m._reportBar = () => {};
+    m._sendBar = () => {};
+    assert.equal(m.has('custom-probea'), true);
+    assert.equal(m.has('custom-probeb'), false, 'allowed, but of another brand');
+    assert.equal(m.show('custom-probeb'), false);
+    assert.equal(m.views.has('custom-probeb'), false, 'no view is even made');
+    assert.equal(m.show('custom-probea'), true);
+    assert.equal(m.closeDisallowed(), null, 'its brand: stays');
+
+    stand.slug = 'markeb'; // Review Focus 3: the brand changes while the custom space of the old one is open
+    assert.equal(m.closeDisallowed(), 'custom-probea', 'it leaves the screen');
+    assert.equal(m.visibleId, null);
+    assert.equal(m.has('custom-probea'), false);
+    assert.equal(m.has('custom-probeb'), true);
+    assert.equal(m.show('custom-probeb'), true);
+
+    stand.slug = '';
+    assert.equal(m.closeDisallowed(), 'custom-probeb', 'no active brand counts as vibemind');
+    // the sign-in off: no brand function, custom spaces of vibemind only
+    const aus = new ExternalSpaceManager(fakeWindow(), { BrowserView: class {}, shell: {}, logger: { log() {} }, env, erlaubt: () => null });
+    assert.equal(aus.has('custom-probea'), true);
+    assert.equal(aus.has('custom-probeb'), false);
+});

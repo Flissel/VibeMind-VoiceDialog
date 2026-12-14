@@ -6,7 +6,7 @@
  */
 
 const { loadOverlay, resolveElectronParts } = require('./overlay-status');
-const { authFor, fromOwnPage, withAuthorization } = require('./external-spaces');
+const { authFor, headersFor, KOPF_ORGANISATION } = require('./external-spaces');
 const path = require('path');
 
 const _DM_C = '\x1b[97m', _RST = '\x1b[0m'; // White Bold (Dashboard)
@@ -63,9 +63,12 @@ class DashboardManager {
     // The sign-in of the app for the Coding service: bearer is () => the sign-in of this run ('' while
     // there is none), or null while the sign-in is off. Only with a function and CODING_UI_URL is there
     // an auth (https or this machine only, see authFor); without it everything stays as before.
+    // marke is () => the short name of the active brand ('' while there is none), or null: the Coding page
+    // is brand-aware (marken.js), so with the sign-in it also sends X-VibeMind-Organisation.
     const bearer = typeof dependencies.bearer === 'function' ? dependencies.bearer : null;
+    const marke = typeof dependencies.marke === 'function' ? dependencies.marke : null;
     this._auth = bearer && this.codingUrl
-      ? authFor({ id: 'projects', label: 'Project Space', url: this.codingUrl, anmeldung: true }, this._env, bearer, this._log)
+      ? authFor({ id: 'projects', label: 'Project Space', url: this.codingUrl, anmeldung: true }, this._env, bearer, this._log, { marke })
       : null;
     this.dashboardPath = dependencies.dashboardPath || path.join(__dirname, '..', 'python', 'spaces',
       'coding', 'Coding_engine', 'web-app', 'front', 'dist', 'index.html');
@@ -99,6 +102,8 @@ class DashboardManager {
       const header = this._auth ? this._auth.header() : '';
       if (header) {
         target.headers = { Authorization: header };
+        const slug = this._auth.kopfOrganisation ? this._auth.kopfOrganisation() : '';
+        if (slug) target.headers[KOPF_ORGANISATION] = slug;
         // With a sign-in the service first asks the Zugangsdienst (up to 3 s on a cold cache), so the
         // check waits longer than the default 2 s; without one the target stays as before.
         target.timeoutMs = 5000;
@@ -148,9 +153,9 @@ class DashboardManager {
       }
       // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
       // Only the service's own page gets it, never another origin inside or behind the view.
+      // The same for the active brand; an X-VibeMind-Organisation of a page is never passed on (headersFor).
       this.dashboardView.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
-        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
+        callback({ requestHeaders: headersFor(details, auth) });
       });
       this._log.log('[DashboardManager] Project Space: Anmeldung wird mitgegeben');
     }
@@ -264,6 +269,18 @@ class DashboardManager {
     if (this.dashboardView) {
       this._startOverlay();
     }
+  }
+
+  /**
+   * The active brand changed (anmeldung-start.js beiAenderung): an open Coding page is checked and loaded
+   * afresh, so it asks again with the new brand. Only with the sign-in (then the page follows the brand);
+   * a view not made yet stays unmade. Returns whether it loaded again.
+   */
+  neuLadenMarke() {
+    if (!this.dashboardView || !this._auth || !this._auth.kopfOrganisation) return false;
+    this._startOverlay();
+    _dmLog('Marke gewechselt, neu geladen');
+    return true;
   }
 
   /**

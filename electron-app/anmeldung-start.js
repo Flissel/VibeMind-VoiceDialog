@@ -103,11 +103,13 @@ function markeVon(bild) {
  * Follows the session while the app runs. Returns the function that stops following.
  *
  * The same brand: spaces only ever shrink (a new one shows after the next start). Another brand
- * (organisationWechseln): its spaces replace the list, wider ones too, the brand-aware pages and the
- * Verwaltung tab load again, and the main window is told; the app does not start again. A failed
- * switch keeps the old brand in the picture (zugang-sitzung.js), so nothing happens here.
+ * (organisationWechseln): its spaces replace the list, wider ones too, an open custom space of the old
+ * brand closes, the brand-aware pages, the Verwaltung tab and the Coding page (`coding`, dashboard-manager.js)
+ * load again, and the main window is told; the app does not start again. The hidden spaces go by the brand of
+ * the picture (zugang-bereiche.js: a custom space only on its own). A failed switch keeps the old brand in the
+ * picture (zugang-sitzung.js), so nothing happens here.
  */
-function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, env = process.env, alle = () => [] }) {
+function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, env = process.env, alle = () => [] }) {
   // the brand of the last picture; null until one is known (the first picture only notes it)
   const anfang = typeof sitzung.zustand === 'function' ? sitzung.zustand() : null;
   let letzteMarke = anfang && anfang.stufe === 'angemeldet' ? markeVon(anfang) : null;
@@ -115,9 +117,9 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     const fenster = hauptfenster();
     if (fenster && !fenster.isDestroyed()) fenster.webContents.send('python-message', nachricht);
   };
-  const schalterMelden = () => {
+  const schalterMelden = (marke) => {
     const ids = alle();
-    const hidden = verborgeneBereiche(env, grenze.liste(), ids);
+    const hidden = verborgeneBereiche(env, grenze.liste(), ids, marke);
     senden({ type: 'space_switches_changed', hidden, start: startBereich(ids, hidden) });
   };
   return sitzung.beobachten((bild) => {
@@ -130,7 +132,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     // a picture without a slug names no brand: never a switch, only narrower (fail closed)
     if (!marke) {
       if (grenze.einschraenken(erlaubt)) {
-        schalterMelden();
+        schalterMelden(marke);
         const manager = externe();
         if (manager) manager.closeDisallowed();
       }
@@ -139,19 +141,21 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     if (letzteMarke === null || marke === letzteMarke) {
       letzteMarke = marke;
       if (!grenze.einschraenken(erlaubt)) return;
-      schalterMelden();
+      schalterMelden(marke);
       const manager = externe();
       if (manager) manager.closeDisallowed();
       return;
     }
     letzteMarke = marke;
     grenze.wechseln(erlaubt);
-    schalterMelden();
+    schalterMelden(marke);
     const manager = externe();
     if (manager) {
       manager.closeDisallowed();
       manager.neuLadenMarkenfaehig();
     }
+    const seite = coding();
+    if (seite) seite.neuLadenMarke();
     const name = bild.organisation && typeof bild.organisation.name === 'string' ? bild.organisation.name : '';
     senden({ type: 'marke_geaendert', marke: { slug: marke, name } });
   });
@@ -247,9 +251,9 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
     nachDemFenster: () => nachDemFenster({ fenster }),
     /** The spaces the signed-in person may use right now, or null while the sign-in is off. */
     erlaubt: () => grenze.liste(),
-    folgen({ hauptfenster, externe, alle } = {}) {
+    folgen({ hauptfenster, externe, coding, alle } = {}) {
       if (!mitDienst) return () => {};
-      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, env, alle });
+      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, coding, env, alle });
     },
     /** For the account button of the main window: names only. */
     konto() {

@@ -185,12 +185,12 @@ function readCustom(env, logger) {
 }
 
 /** The fields whose change makes a custom space "changed" (see reloadCustomSpaces). */
-const CUSTOM_FIELDS = ['url', 'fassung', 'label', 'icon', 'color'];
+const CUSTOM_FIELDS = ['url', 'fassung', 'label', 'icon', 'color', 'org'];
 
 /**
  * Reads the custom spaces file again and makes it the list of this env object (resolveSpaces then
  * gives the new list). Returns the ids added, removed and changed (same id, another url, fassung,
- * label, icon or color) and a status. When nothing differs all three lists are empty.
+ * label, icon, color or org) and a status. When nothing differs all three lists are empty.
  * - A readable file with an `app` array is the new list (`"app": []` removes all): status 'ok'.
  * - A file that cannot be read, is no JSON, too large or has no `app` array keeps the last list,
  *   with one log line: status 'kept'. A writer that is half-way does not empty the list.
@@ -225,9 +225,10 @@ function reloadCustomSpaces(env = process.env, logger = console, { whenMissing =
  * new list and send the renderer the new list (describeForRenderer, nothing more). When nothing
  * differs nothing happens. The renderer is told even when the manager fails, so both sides show the
  * current list. Returns the diff of reloadCustomSpaces. `erlaubt` (optional) gives the spaces the
- * signed-in person may use, or null when the sign-in is off (zugang-bereiche.js).
+ * signed-in person may use, or null when the sign-in is off (zugang-bereiche.js); `marke` (optional)
+ * the short name of the active brand ('' while there is none): only its custom spaces are named.
  */
-function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null, whenMissing = 'empty', erlaubt = null } = {}) {
+function applyCustomSpacesChange({ env = process.env, logger = console, manager = null, mainWindow = null, whenMissing = 'empty', erlaubt = null, marke = null } = {}) {
   const diff = reloadCustomSpaces(env, logger, { whenMissing });
   if (!diff.added.length && !diff.removed.length && !diff.changed.length) return diff;
   try {
@@ -235,7 +236,7 @@ function applyCustomSpacesChange({ env = process.env, logger = console, manager 
   } finally {
     if (mainWindow && !mainWindow.isDestroyed()) {
       // with the sign-in on, a custom space the person does not get is not even named to the page
-      mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env, erlaubt ? erlaubt() : null) });
+      mainWindow.webContents.send('python-message', { type: 'external_spaces_changed', spaces: describeForRenderer(env, erlaubt ? erlaubt() : null, marke ? marke() : '') });
     }
   }
   return diff;
@@ -250,12 +251,12 @@ const MISSING_RECHECK_MS = 1000;
  * Every new change cancels a waiting look; close() stops it. onChange never throws.
  */
 function followCustomSpaces({ env = process.env, logger = console, manager = null, mainWindow = null, recheckMs = MISSING_RECHECK_MS,
-  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, erlaubt = null } = {}) {
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, erlaubt = null, marke = null } = {}) {
   let recheck = null;
   let closed = false;
   const run = (whenMissing) => {
     try {
-      return applyCustomSpacesChange({ env, logger, manager, mainWindow, whenMissing, erlaubt });
+      return applyCustomSpacesChange({ env, logger, manager, mainWindow, whenMissing, erlaubt, marke });
     } catch (error) {
       logger.log(`[CustomSpaces] Aenderung nicht uebernommen (${(error && error.name) || 'Fehler'})`);
       return null;
@@ -288,11 +289,12 @@ function pythonMayForward(message) {
 }
 
 /**
- * What the renderer needs to draw the entry; no addresses, no key names. With the sign-in on
- * (`erlaubt` is a list) only the spaces the person may use are named.
+ * What the renderer needs to draw the entry; no addresses, no key names, no org. With the sign-in on
+ * (`erlaubt` is a list) only the spaces the person may use are named; of the custom spaces only those of
+ * the brand `marke` (the active short name, '' while there is none: vibemind).
  */
-function describeForRenderer(env = process.env, erlaubt = null) {
-  return erlaubteExterne(resolveSpaces(env), erlaubt).map(({ id, label, icon, color, position, agent, url, file }) => ({
+function describeForRenderer(env = process.env, erlaubt = null, marke = '') {
+  return erlaubteExterne(resolveSpaces(env), erlaubt, marke).map(({ id, label, icon, color, position, agent, url, file }) => ({
     id, label, icon, color, position, agent, configured: Boolean(url || file),
   }));
 }
@@ -312,7 +314,7 @@ const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
  * Every other space keeps its key as before (art 'schluessel').
  *
  * marke: () => the slug of the active brand ('' while there is none), or null. A space with the sign-in
- * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG, empty in Welle 0) also gets
+ * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG: Abrechnung, Portfolio, Coding) also gets
  * kopfOrganisation(): the slug for X-VibeMind-Organisation, read anew on every call. Never any other space.
  */
 function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = MARKENFAEHIG } = {}) {
@@ -670,11 +672,12 @@ class ExternalSpaceManager {
   has(id) { return this.spaces.has(id) && this._allowed(id); }
 
   _allowed(id) {
-    // the same rule as for the page: with the sign-in off everything but the role spaces (zugang-bereiche.js)
-    return erlaubteExterne([{ id }], this._erlaubt()).length === 1;
+    // the same rule as for the page: with the sign-in off everything but the role spaces, and a custom space
+    // only on its own brand (zugang-bereiche.js)
+    return erlaubteExterne([this.spaces.get(id) || { id }], this._erlaubt(), this._slug()).length === 1;
   }
 
-  /** A space taken away while it is on screen leaves the screen. Returns its id or null. */
+  /** A space taken away while it is on screen, or a custom space of another brand, leaves the screen. Returns its id or null. */
   closeDisallowed() {
     const id = this.visibleId;
     if (!id || this._allowed(id)) return null;
@@ -802,8 +805,9 @@ class ExternalSpaceManager {
   /**
    * The active brand changed (anmeldung-start.js beiAenderung): every open view of a brand-aware space
    * the person may still use, and the Verwaltung tab, load afresh from their start, so the page asks
-   * again with the new brand (Verwaltung with org=<slug>). A view that is not open stays unopened.
-   * Returns the ids loaded again.
+   * again with the new brand (Verwaltung with org=<slug>). What the old page went through (its places for
+   * the way back, its landing) is forgotten: no way back leads into a page of the old brand. A view that
+   * is not open stays unopened. Returns the ids loaded again.
    */
   neuLadenMarkenfaehig() {
     const geladen = [];
@@ -811,8 +815,7 @@ class ExternalSpaceManager {
       const space = this.spaces.get(id);
       if (!space || space.custom || !this._allowed(id)) continue;
       if (id !== 'verwaltung' && !markenfaehig(id, this._markenfaehig)) continue;
-      this._pathOnOpen.delete(id);
-      this._wanted.delete(id);
+      for (const map of [this._pathOnOpen, this._wanted, this._places, this._landing]) map.delete(id);
       this._startLoad(id);
       geladen.push(id);
     }
@@ -1170,7 +1173,8 @@ class ExternalSpaceManager {
    * The custom spaces file changed (reloadCustomSpaces gave `diff`): takes the new list for the
    * custom spaces only. A removed space is hidden if on screen, its view closed and forgotten; a
    * space with another address or fassung gets a new view (at once if it is on screen); a new
-   * label, icon or colour changes nothing on screen; an added space gets its view on first show.
+   * label, icon or colour changes nothing on screen; an added space gets its view on first show; a space
+   * on screen that now belongs to another brand (org) leaves the screen (closeDisallowed).
    * The listed spaces (EXTERNAL_SPACES) never change. The log names ids only. Each id is its own
    * step: an error in one is logged (id and error name) and the others are still applied.
    */
@@ -1221,6 +1225,7 @@ class ExternalSpaceManager {
         this._log.log(`[ExternalSpaces] ${id} hinzugefuegt`);
       });
     }
+    if (this.visibleId) step(this.visibleId, () => this.closeDisallowed());
   }
 
   /**
@@ -1298,6 +1303,6 @@ class ExternalSpaceManager {
 }
 
 module.exports = {
-  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, reiterFuerLink, parsePaths, ExternalSpaceManager,
+  EXTERNAL_SPACES, BUILT_IN_SPACE_IDS, allSpaceIds, cleanUrl, resolveSpaces, reloadCustomSpaces, applyCustomSpacesChange, followCustomSpaces, pythonMayForward, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, headersFor, KOPF_ORGANISATION, pathTarget, reiterFuerLink, parsePaths, ExternalSpaceManager,
   barState, backTarget, BAR_HEIGHT, LANDING_MS,
 };

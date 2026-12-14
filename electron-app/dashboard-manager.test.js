@@ -36,9 +36,10 @@ function harness() {
     return { views, FakeBrowserView, mainWindow, checked, overlayDeps };
 }
 
-function manager(h, { env = { CODING_UI_URL: CODING }, bearer = null, logger = quiet } = {}) {
+function manager(h, { env = { CODING_UI_URL: CODING }, bearer = null, marke = undefined, logger = quiet } = {}) {
     return new DashboardManager(h.mainWindow, {
         BrowserView: h.FakeBrowserView, env, bearer, logger, dashboardPath: 'C:/nirgends/index.html', overlayDeps: h.overlayDeps,
+        ...(marke === undefined ? {} : { marke }),
     });
 }
 
@@ -174,4 +175,58 @@ test('ohne CODING_UI_URL bleibt alles wie heute, auch mit bearer', () => {
 
     assert.equal(h.views[0].options.webPreferences.partition, undefined);
     assert.equal(h.views[0].hooks.length, 0);
+});
+
+// ---- Marken (Welle 1a): the Coding page follows the active brand (MARKENFAEHIG holds 'projects') ----
+
+test('mit Marke: jede Anfrage der eigenen Seite und die Vorabpruefung tragen X-VibeMind-Organisation', async () => {
+    const h = harness();
+    let slug = 'vibemind';
+    const d = manager(h, { bearer: () => 'w1', marke: () => slug });
+    d.createView();
+    await d.overlayReady;
+    const view = h.views[0];
+    const request = { url: 'http://127.0.0.1:8163/api/liste', resourceType: 'xhr', frame: { url: CODING }, webContents: view.webContents };
+
+    assert.deepEqual(send(view, request), { Accept: '*/*', Authorization: 'Bearer w1', 'X-VibeMind-Organisation': 'vibemind' });
+    assert.equal(h.checked[0].options.headers['X-VibeMind-Organisation'], 'vibemind', 'the check sends it too');
+    slug = 'markeb';
+    assert.deepEqual(send(view, { ...request, requestHeaders: { 'x-vibemind-organisation': 'vibemind' } }),
+        { Authorization: 'Bearer w1', 'X-VibeMind-Organisation': 'markeb' }, 'read anew; the page cannot pick another brand');
+    slug = '';
+    assert.deepEqual(send(view, request), { Accept: '*/*', Authorization: 'Bearer w1' }, 'no brand: no header');
+    slug = 'markeb';
+    assert.deepEqual(send(view, { ...request, frame: { url: 'https://fremd.example.invalid/' }, requestHeaders: { 'X-VibeMind-Organisation': 'markec' } }),
+        {}, 'a foreign page gets neither, and its own brand header goes');
+});
+
+test('ohne Anmeldung keine Marke, auch wenn eine Funktion da ist', async () => {
+    const h = harness();
+    const d = manager(h, { bearer: null, marke: () => 'markeb' });
+    d.createView();
+    await d.overlayReady;
+    assert.equal(h.views[0].hooks.length, 0);
+    assert.equal(h.checked[0].options.headers, undefined);
+});
+
+test('neuLadenMarke: die offene Coding-Seite laedt neu, mit der neuen Marke; ohne Ansicht oder ohne Anmeldung nichts', async () => {
+    const h = harness();
+    let slug = 'vibemind';
+    const d = manager(h, { bearer: () => 'w1', marke: () => slug });
+    assert.equal(d.neuLadenMarke(), false, 'no view yet: nothing to load');
+    assert.equal(h.views.length, 0, 'no view is made');
+    d.createView();
+    await d.overlayReady;
+    slug = 'markeb';
+    assert.equal(d.neuLadenMarke(), true);
+    await d.overlayReady;
+    assert.equal(h.checked.length, 2, 'checked and loaded again');
+    assert.equal(h.checked[1].options.headers['X-VibeMind-Organisation'], 'markeb');
+
+    const ohne = harness();
+    const aus = manager(ohne, { marke: () => 'markeb' });
+    aus.createView();
+    await aus.overlayReady;
+    assert.equal(aus.neuLadenMarke(), false, 'sign-in off: the page does not follow a brand');
+    assert.equal(ohne.checked.length, 1);
 });

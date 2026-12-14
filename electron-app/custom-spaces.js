@@ -3,14 +3,16 @@
  *
  * The file is read at start and again whenever it changes (custom-spaces-watch.js, reloadCustomSpaces in
  * external-spaces.js), and its content is not trusted: every entry is checked and the space object is
- * built field by field from exactly six values (id, label, icon, color, url and the optional fassung, a
- * version text that stays in the main process). Nothing else of the entry is looked at, so a page of a
+ * built field by field from exactly seven values (id, label, icon, color, url, the optional fassung, a
+ * version text, and the optional org, the short name of the brand the space belongs to; both stay in the
+ * main process). Nothing else of the entry is looked at, so a page of a
  * custom space can never get a preload, a key, a local page or a place of its own choosing.
  * A custom space is shown like an external one, with the same limits: its own partition, no
  * preload, no node, and its view stays on its own origin (ExternalSpaceManager).
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { KURZNAME } = require('./marken');
 
 /** A file larger than this (256 KB; the writer stays below 200 KB) is rejected as a whole. */
 const MAX_BYTES = 262144;
@@ -31,6 +33,8 @@ const HINT = 'Dieser Space läuft gerade nicht.';
 const ID = /^custom-[a-z0-9]+(-[a-z0-9]+)*$/;
 const COLOR = /^#[0-9a-f]{6}$/;
 const FASSUNG = /^[A-Za-z0-9._-]{1,32}$/;
+/** An entry without org belongs to this brand: every custom space of today is one of vibemind. */
+const HEIM_MARKE = 'vibemind';
 // control characters, bidi controls (U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) and invisible fillers
 // (U+200B, U+200C, U+00AD, U+2060, U+FEFF, U+2800, U+3164, U+115F, U+1160); the joiner U+200D stays allowed
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b\u200c\u00ad\u2060\ufeff\u2800\u3164\u115f\u1160]/;
@@ -153,6 +157,10 @@ function readCustomSpacesState(filePath, existingIds = [], { env = process.env, 
     // optional; a new version of a space keeps its address and changes only this text
     const fassung = own(item, 'fassung') ? item.fassung : '';
     if (own(item, 'fassung') && (typeof fassung !== 'string' || !FASSUNG.test(fassung))) return drop(index, 'fassung');
+    // optional; the brand the space belongs to (zugang-bereiche.js shows it only there). The field marke of the
+    // file is something else and never stands in for it.
+    const org = own(item, 'org') ? item.org : HEIM_MARKE;
+    if (typeof org !== 'string' || !KURZNAME.test(org)) return drop(index, 'org');
     if (taken.has(id)) return drop(index, 'id-vergeben');
     if (ports.has(address.port)) return drop(index, 'port-vergeben');
     // cannot trigger today (three ports, one place each); kept as a guard should the places grow
@@ -161,7 +169,7 @@ function readCustomSpacesState(filePath, existingIds = [], { env = process.env, 
     ports.add(address.port);
     spaces.push({
       id, label, icon, color: parseInt(color.slice(1), 16), position: [...CUSTOM_PLACES[address.port]],
-      url: address.href, fassung, file: '', paths: [], custom: true, hint: HINT,
+      url: address.href, fassung, org, file: '', paths: [], custom: true, hint: HINT,
       agent: { name: label, slug: id, role: 'Custom Space' },
     });
   });
@@ -169,4 +177,4 @@ function readCustomSpacesState(filePath, existingIds = [], { env = process.env, 
   return { status: 'ok', spaces };
 }
 
-module.exports = { readCustomSpaces, readCustomSpacesState, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES };
+module.exports = { readCustomSpaces, readCustomSpacesState, customSpacesFile, CUSTOM_PLACES, MAX_BYTES, MAX_SPACES, HEIM_MARKE };

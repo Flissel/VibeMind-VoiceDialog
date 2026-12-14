@@ -36,10 +36,13 @@
         return Boolean(marke) && ((Array.isArray(marke.liste) && marke.liste.length > 1) || marke.anlegen === true);
     }
 
-    /** The hint for the space on screen, or ''. Only with a menu: one brand alone has nothing to tell apart. */
+    /**
+     * The hint for the space on screen, or ''. Only with a menu: one brand alone has nothing to tell apart.
+     * Never over a custom space (custom-...): it is shown only on its own brand, so it follows the brand.
+     */
     function hinweis(marke, space) {
         if (!marke || !marke.an || !marke.slug || marke.slug === HEIMAT || !mitMenue(marke)) return '';
-        if (typeof space !== 'string' || !space || space === 'desktop') return '';
+        if (typeof space !== 'string' || !space || space === 'desktop' || space.startsWith('custom-')) return '';
         const liste = Array.isArray(marke.markenfaehig) ? marke.markenfaehig : [];
         return liste.includes(space) || FOLGT_DER_MARKE.includes(space) ? '' : HINWEIS;
     }

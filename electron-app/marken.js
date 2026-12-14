@@ -2,13 +2,14 @@
  * Brands (Marken) under one umbrella organisation, as far as the app needs them.
  *
  * MARKENFAEHIG names the spaces whose service keeps its data per brand: only they get the active brand
- * as the header X-VibeMind-Organisation (external-spaces.js authFor) and are loaded again when the brand
- * changes. In Welle 0 the list is empty; tests hand in a list of their own as a parameter.
- * The Desktop space never depends on the brand.
+ * as the header X-VibeMind-Organisation (external-spaces.js authFor, dashboard-manager.js for the Coding
+ * page 'projects') and are loaded again when the brand changes. Tests may hand in a list of their own.
+ * The Desktop space never depends on the brand. Verwaltung follows it by its address (org=), a custom
+ * space by its org (zugang-bereiche.js); neither is in this list.
  */
 
-/** The spaces that follow the active brand. Empty in Welle 0. */
-const MARKENFAEHIG = Object.freeze([]);
+/** The spaces that follow the active brand: Abrechnung, Portfolio and the Coding page. */
+const MARKENFAEHIG = Object.freeze(['abrechnung', 'portfolio', 'projects']);
 
 /** The short name of a brand: a letter first, then letters and digits, 2 to 31 characters, no - or _. */
 const KURZNAME = /^[a-z][a-z0-9]{1,30}$/;

@@ -202,6 +202,8 @@ let customSpacesWatch = null;
 let anmeldung = null;
 // the spaces the signed-in person may use, or null while the sign-in is off
 const erlaubteBereiche = () => (anmeldung ? anmeldung.erlaubt() : null);
+// the short name of the active brand, '' while there is none (and while the sign-in is off): custom spaces show only on theirs
+const aktiveMarke = () => (anmeldung ? anmeldung.marke().slug : '');
 const vomHauptfenster = (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 
 // Flowzen Diary (Blue Rose Journal) manager
@@ -2224,14 +2226,14 @@ function setupIpcHandlers() {
 
     // ── External spaces (one manager for all of them, see external-spaces.js) ──
 
-    ipcMain.handle('get-external-spaces', () => describeForRenderer(process.env, erlaubteBereiche()));
+    ipcMain.handle('get-external-spaces', () => describeForRenderer(process.env, erlaubteBereiche(), aktiveMarke()));
 
     // Spaces switched off (space-switches.js) or not granted to the signed-in person (zugang-bereiche.js): their ids only.
-    ipcMain.handle('get-space-switches', () => verborgeneBereiche(process.env, erlaubteBereiche(), allSpaceIds(process.env)));
+    ipcMain.handle('get-space-switches', () => verborgeneBereiche(process.env, erlaubteBereiche(), allSpaceIds(process.env), aktiveMarke()));
     // Where the app opens when the usual start space is hidden.
     ipcMain.handle('get-start-space', () => {
         const alle = allSpaceIds(process.env);
-        return startBereich(alle, verborgeneBereiche(process.env, erlaubteBereiche(), alle));
+        return startBereich(alle, verborgeneBereiche(process.env, erlaubteBereiche(), alle, aktiveMarke()));
     });
 
     // The account button of the title bar (renderer/konto.js): names for the tooltip, and the menu.
@@ -3147,7 +3149,7 @@ app.whenReady().then(async () => {
         app.quit();
         return;
     }
-    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, alle: () => allSpaceIds(process.env) });
+    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, coding: () => dashboardManager, alle: () => allSpaceIds(process.env) });
 
     // Register vibemind-video:// protocol handler for video playback
     protocol.handle('vibemind-video', (request) => {
@@ -3203,7 +3205,7 @@ app.whenReady().then(async () => {
     anmeldung.nachDemFenster();
 
     await startupPolicy.runExternalStartup('Dashboard manager', async () => {
-        dashboardManager = new DashboardManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null });
+        dashboardManager = new DashboardManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null, marke: anmeldung.an ? () => anmeldung.marke().slug : null });
         // Forward engine log lines and structured progress to the dashboard renderer
         if (dockerManager && dashboardManager) {
             dockerManager.setLogCallback((logLine) => {
@@ -3321,7 +3323,7 @@ app.whenReady().then(async () => {
     await startupPolicy.runExternalStartup('External spaces', async () => {
         externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: anmeldung.an ? () => anmeldung.bearer() : null, marke: anmeldung.an ? () => anmeldung.marke().slug : null });
         // The custom spaces file may change while the app runs (custom-spaces-watch.js)
-        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });
+        const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche, marke: aktiveMarke });
         const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);
         customSpacesWatch = { close() { customWatch.close(); followCustom.close(); } };
         // one look now: a change between the first read and the start of the watch is not missed
