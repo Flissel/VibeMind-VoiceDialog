@@ -205,14 +205,58 @@ test('while switching the button says "Wechsle…" and is locked, until the sess
     assert.equal(doc.knopf.textContent, 'Wechsle…');
     b.stand({ type: 'marke_stand', wechselt: false, meldung: 'Die Marke konnte nicht gewechselt werden.' });
     await ruhe();
-    assert.equal(doc.knopf.textContent, 'Marke B');
+    assert.equal(doc.knopf.textContent, 'Wechsel fehlgeschlagen');
     assert.equal(doc.knopf.disabled, false);
     assert.equal(doc.knopf.title, 'Die Marke konnte nicht gewechselt werden.');
 });
 
+function uhrZumStellen() {
+    const u = { wecker: null };
+    u.setTimeout = (fn, ms) => { u.wecker = { fn, ms }; return u.wecker; };
+    u.clearTimeout = (handle) => { if (u.wecker === handle) u.wecker = null; };
+    u.laeuten = () => { const w = u.wecker; u.wecker = null; w.fn(); };
+    return u;
+}
+
+test('a failed switch: the button says "Wechsel fehlgeschlagen" for about 4 s, then the old name; the sentence stays in the tooltip', async () => {
+    const doc = knopfDoc();
+    const uhr = uhrZumStellen();
+    const b = knopfBruecke(VM);
+    await marke.install(doc, b, {}, uhr);
+    assert.equal(doc.knopf.attrs['aria-live'], 'polite', 'read out when it changes');
+    b.stand({ type: 'marke_stand', wechselt: true, meldung: '' });
+    b.stand({ type: 'marke_stand', wechselt: false, meldung: 'Die Marke konnte nicht gewechselt werden.' });
+    await ruhe();
+    assert.equal(doc.knopf.textContent, 'Wechsel fehlgeschlagen');
+    assert.equal(doc.knopf.hidden, false);
+    assert.equal(doc.knopf.title, 'Die Marke konnte nicht gewechselt werden.');
+    assert.equal(uhr.wecker.ms, 4000);
+    uhr.laeuten();
+    assert.equal(doc.knopf.textContent, 'VibeMind', 'the old brand again');
+    assert.equal(doc.knopf.title, 'Die Marke konnte nicht gewechselt werden.', 'the sentence stays in the tooltip');
+
+    // a new switch hides the old outcome at once; a successful one also drops the sentence
+    b.stand({ type: 'marke_stand', wechselt: true, meldung: '' });
+    b.stand({ type: 'marke_stand', wechselt: false, meldung: 'Die Marke konnte nicht gewechselt werden.' });
+    await ruhe();
+    b.stand({ type: 'marke_stand', wechselt: true, meldung: '' });
+    assert.equal(doc.knopf.textContent, 'Wechsle…');
+    assert.equal(uhr.wecker, null, 'the timer of the old outcome is gone');
+    b.jetzt = { ...VM, slug: 'markeb', name: 'Marke B' };
+    b.geaendert({ type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } });
+    b.stand({ type: 'marke_stand', wechselt: false, meldung: '' });
+    await ruhe();
+    assert.equal(doc.knopf.textContent, 'Marke B');
+    assert.equal(doc.knopf.title, 'Marke wechseln', 'the old sentence is gone');
+});
+
 test('hinweis: another brand than vibemind on a space that is not brand-aware; never on the Desktop', () => {
     const b = { ...VM, slug: 'markeb', name: 'Marke B' };
-    assert.equal(marke.hinweis(b, 'sales'), 'gilt noch für alle Marken');
+    assert.equal(marke.hinweis(b, 'sales'), 'Daten hier gelten noch für alle Marken');
+    // a member of one brand only has no switcher: nothing to tell
+    const eine = { ...b, liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false };
+    assert.equal(marke.hinweis(eine, 'sales'), '', 'one brand, no menu: no hint');
+    assert.equal(marke.hinweis({ ...eine, anlegen: true }, 'sales'), 'Daten hier gelten noch für alle Marken', 'the right to make one is a menu');
     assert.equal(marke.hinweis(b, 'desktop'), '', 'the Desktop space never');
     assert.equal(marke.hinweis(VM, 'sales'), '', 'vibemind: no hint');
     assert.equal(marke.hinweis({ ...b, markenfaehig: ['sales'] }, 'sales'), '', 'a brand-aware space: no hint');
@@ -230,7 +274,7 @@ test('the hint sits on #titlebar-space and follows the space and the brand', asy
     b.jetzt = { ...VM, slug: 'markeb', name: 'Marke B' };
     b.geaendert({ type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } });
     await ruhe();
-    assert.equal(doc.anker.dataset.markeHinweis, 'gilt noch für alle Marken');
+    assert.equal(doc.anker.dataset.markeHinweis, 'Daten hier gelten noch für alle Marken');
     win.multiverseApp.currentSpace = 'desktop';
     events['vibemind:space-arrived']({ detail: { space: 'desktop' } });
     assert.equal(doc.anker.dataset.markeHinweis, undefined, 'the Desktop space never');
@@ -457,6 +501,8 @@ test('main, preload and page are wired for the switcher', () => {
     assert.match(css, /\.marke-btn\[hidden\] \{ display: none; \}/);
     assert.match(css, /\.titlebar-space\[data-marke-hinweis\]::after \{\s+content: ' · ' attr\(data-marke-hinweis\);/);
     assert.match(css, /\.titlebar-space:empty:not\(\[data-marke-hinweis\]\) \{\s+display: none;/);
+    // the separator always: right after the title of the app the hint must not read as one sentence with it
+    assert.doesNotMatch(css, /data-marke-hinweis\]::after \{\s+content: attr\(data-marke-hinweis\)/);
     const fensterPreload = read('anmeldefenster-preload.js');
     assert.match(fensterPreload, /markeAnlegen: \(name, kurzname\) => ipcRenderer\.invoke\('anmeldung:marke', \{ name, kurzname \}\)/);
     assert.ok(JSON.parse(read('package.json')).scripts['test:unit'].split(/\s+/).includes('marke-menue.test.js'));

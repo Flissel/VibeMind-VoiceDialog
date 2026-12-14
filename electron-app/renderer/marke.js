@@ -7,51 +7,73 @@
  * - One brand and no right to make one: the name without a menu.
  * - From the click in the menu until the session reports back (marke_geaendert, or marke_stand with the
  *   outcome) the button says "Wechsle…" and is locked.
- * - Another brand than vibemind on a space that is not brand-aware: #titlebar-space gets the hint
- *   " · gilt noch für alle Marken" (data-marke-hinweis, drawn by titlebar.css after its text, so the
- *   text that other scripts write there stays theirs). The Desktop space never.
+ * - A switch that did not work: the button says "Wechsel fehlgeschlagen" for about 4 s (aria-live), then
+ *   the name of the old brand again; the sentence of the session stays in the tooltip until the next
+ *   switch that works.
+ * - A switcher with a menu, another brand than vibemind, a space that is not brand-aware: #titlebar-space
+ *   gets the hint " · Daten hier gelten noch für alle Marken" (data-marke-hinweis, drawn by titlebar.css
+ *   after its text, so the text that other scripts write there stays theirs). The Desktop space never;
+ *   a member of one brand only never either (there is nothing to switch).
  */
 (function (root) {
     'use strict';
 
     const HEIMAT = 'vibemind';
-    const HINWEIS = 'gilt noch für alle Marken';
+    const HINWEIS = 'Daten hier gelten noch für alle Marken';
     const WECHSLE = 'Wechsle…';
+    const FEHLGESCHLAGEN = 'Wechsel fehlgeschlagen';
+    const FEHLGESCHLAGEN_MS = 4000;
+    // called through arrows: a page's setTimeout refuses to run as a method of another object
+    const EIGENE_UHR = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle) };
 
     /** True when the button opens a menu: more than one brand, or the right to make one. */
     function mitMenue(marke) {
         return Boolean(marke) && ((Array.isArray(marke.liste) && marke.liste.length > 1) || marke.anlegen === true);
     }
 
-    /** The hint for the space on screen, or ''. */
+    /** The hint for the space on screen, or ''. Only with a menu: one brand alone has nothing to tell apart. */
     function hinweis(marke, space) {
-        if (!marke || !marke.an || !marke.slug || marke.slug === HEIMAT) return '';
+        if (!marke || !marke.an || !marke.slug || marke.slug === HEIMAT || !mitMenue(marke)) return '';
         if (typeof space !== 'string' || !space || space === 'desktop') return '';
         const liste = Array.isArray(marke.markenfaehig) ? marke.markenfaehig : [];
         return liste.includes(space) ? '' : HINWEIS;
     }
 
     /** What the button shows: { hidden, text, disabled, menue, title }. */
-    function knopfBild(marke, { wechselt = false, meldung = '' } = {}) {
+    function knopfBild(marke, { wechselt = false, meldung = '', fehlgeschlagen = false } = {}) {
         const an = Boolean(marke && marke.an && marke.slug);
         const menue = an && mitMenue(marke);
+        let text = an ? marke.name || marke.slug : '';
+        if (wechselt) text = WECHSLE;
+        else if (fehlgeschlagen && an) text = FEHLGESCHLAGEN;
         return {
             hidden: !an,
-            text: wechselt ? WECHSLE : (an ? marke.name || marke.slug : ''),
+            text,
             disabled: wechselt,
             menue,
             title: meldung || (menue ? 'Marke wechseln' : 'Aktive Marke'),
         };
     }
 
-    /** True when the button is shown. `win` is the window (the space on screen, arrivals). */
-    async function install(doc, bridge, win = root) {
+    /**
+     * True when the button is shown. `win` is the window (the space on screen, arrivals), `zeitgeber`
+     * the timer for the outcome of a failed switch.
+     */
+    async function install(doc, bridge, win = root, zeitgeber = EIGENE_UHR) {
         const knopf = doc.getElementById('marke-btn');
         if (!knopf || !bridge || typeof bridge.getMarke !== 'function') return false;
         let marke = await bridge.getMarke();
         if (!marke || !marke.an) return false;
         let wechselt = false;
         let meldung = '';
+        let fehlgeschlagen = false;
+        let wecker = null;
+
+        function fehlschlagVergessen() {
+            fehlgeschlagen = false;
+            if (wecker !== null) zeitgeber.clearTimeout(wecker);
+            wecker = null;
+        }
 
         const raum = () => {
             const app = win && win.multiverseApp;
@@ -59,7 +81,7 @@
         };
 
         function zeichne() {
-            const bild = knopfBild(marke, { wechselt, meldung });
+            const bild = knopfBild(marke, { wechselt, meldung, fehlgeschlagen });
             knopf.textContent = bild.text;
             knopf.disabled = bild.disabled;
             knopf.title = bild.title;
@@ -90,23 +112,38 @@
                 if (!nachricht) return;
                 wechselt = nachricht.wechselt === true;
                 meldung = typeof nachricht.meldung === 'string' ? nachricht.meldung : '';
-                if (wechselt) zeichne();
-                else neuLesen();
+                fehlschlagVergessen();
+                if (wechselt) {
+                    zeichne();
+                    return;
+                }
+                if (meldung) {
+                    // the switch did not work: say so on the button for a moment, then the old name again
+                    fehlgeschlagen = true;
+                    wecker = zeitgeber.setTimeout(() => {
+                        wecker = null;
+                        fehlgeschlagen = false;
+                        zeichne();
+                    }, FEHLGESCHLAGEN_MS);
+                }
+                neuLesen();
             });
         }
         if (typeof bridge.onMarkeGeaendert === 'function') {
             bridge.onMarkeGeaendert(() => {
                 wechselt = false;
                 meldung = '';
+                fehlschlagVergessen();
                 neuLesen();
             });
         }
         if (win && typeof win.addEventListener === 'function') win.addEventListener('vibemind:space-arrived', () => zeichne());
+        knopf.setAttribute('aria-live', 'polite');
         zeichne();
         return true;
     }
 
-    const api = { HINWEIS, mitMenue, hinweis, knopfBild, install };
+    const api = { HINWEIS, FEHLGESCHLAGEN, mitMenue, hinweis, knopfBild, install };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
     } else {

@@ -113,14 +113,12 @@
     display: none;
 }
 
-/* Another brand than vibemind on a space that is not brand-aware (marke.js): a quiet hint after the text. */
+/* Another brand than vibemind on a space that is not brand-aware (marke.js): a quiet hint after the text.
+   The separator always, also when the space name is empty: right after the title of the app it must not
+   read as one sentence about "VibeMind". */
 .titlebar-space[data-marke-hinweis]::after {
     content: ' · ' attr(data-marke-hinweis);
     color: rgba(200, 210, 235, 0.6);
-}
-
-.titlebar-space:empty[data-marke-hinweis]::after {
-    content: attr(data-marke-hinweis);
 }
 
 .titlebar-controls {
