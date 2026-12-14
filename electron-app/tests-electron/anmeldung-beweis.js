@@ -62,6 +62,13 @@
  *       gleiche Prozess-ID, Marketing ist wieder da (breiter als markeb)
  *     Das native Menue laesst sich nicht per Skript klicken: der Beweis haelt die Vorlage fest, die der Klick auf den
  *     Knopf bauen liess, und ruft die click-Funktion der Zeile, dieselbe, die die native Zeile ruft.
+ *  14 Custom Spaces je Marke (Welle 1a), wieder als vorschau@example.invalid, eigenes Profil und eine eigene
+ *     custom-spaces.json im Lauf-Ordner (CUSTOM_SPACES_DATEI): custom-probea (org vibemind, Port 6201) und custom-probeb
+ *     (org markeb, Port 6202); dort laeuft nichts, der Reiter zeigt die Statuskarte. Die Vorschau traegt beide in die
+ *     Bereiche ihrer Marke ein (org-bereiche, nur in diesem Lauf). Laeuft nach 13 und vor 8, solange die Vorschau lebt:
+ *     a auf vibemind ist von beiden nur custom-probea als Reiter da; er wird geoeffnet (seine Ansicht liegt am Fenster)
+ *     b Wechsel auf markeb: die offene Ansicht von custom-probea schliesst, sein Reiter und sein Bild in der Szene sind
+ *       weg, nur custom-probeb ist als Reiter da; gleiche Prozess-ID
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -209,6 +216,11 @@ function imElectron() {
       letzteVorlage = null;
       return { ok: true };
     },
+    // Punkt 14: wie viele Ansichten am Hauptfenster liegen (die Ansicht eines Reiters); keine Adresse
+    '/ansichten': async () => {
+      const haupt = fenster('haupt');
+      return { anzahl: haupt ? haupt.getBrowserViews().length : -1 };
+    },
     '/menue-klick': async ({ label }) => {
       const zeile = (letzteVorlage || []).find((z) => z.label === label && typeof z.click === 'function');
       if (!zeile) return { ok: false };
@@ -269,7 +281,7 @@ async function lauf() {
   const PASSWORT = 'ein-langes-passwort';
   const FALSCH = 'falsch-falsch-falsch-7731';
   const ERNEUERN = 'erneuern-'; // so beginnt der Erneuerungswert der Vorschau
-  const ZEITLIMIT_MS = 8 * 60_000;
+  const ZEITLIMIT_MS = 10 * 60_000;
 
   const ordner = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-anmeldung-beweis-'));
   const userData = path.join(ordner, 'profil');
@@ -297,6 +309,7 @@ async function lauf() {
   fs.writeFileSync(altDatei, altSchluessel);
   const profilAda = path.join(ordner, 'profil-ada');
   const profilVorschau = path.join(ordner, 'profil-vorschau');
+  const profilCustom = path.join(ordner, 'profil-custom');
   const schlaf = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const beginn = Date.now();
   let fehler = 0;
@@ -944,6 +957,78 @@ async function lauf() {
         + `Knopf: ${k13d ? k13d.k.text : 'FEHLT'}; Prozess ${k13d && k13d.s.pid === pid13 ? 'derselbe' : 'ANDERER'}; `
         + `sichtbar ${r13d ? r13d.sichtbar.join(',') : 'FEHLT'}`);
 
+    // 14 ─ Custom Spaces je Marke: auf vibemind nur custom-probea, auf markeb nur custom-probeb; ein Wechsel schliesst
+    //      die offene Ansicht der alten Marke. Eigenes Profil und eigene custom-spaces.json, vor 8 (Vorschau lebt).
+    await appBeenden();
+    const datei14 = path.join(ordner, 'custom-spaces-14.json');
+    const probe14 = (id, port, org) => ({ id, label: id === 'custom-probea' ? 'Probe A' : 'Probe B', icon: '\u{1F9EA}',
+      color: id === 'custom-probea' ? '#7c3aed' : '#0ea5e9', url: `http://127.0.0.1:${port}/`, org });
+    fs.writeFileSync(datei14, JSON.stringify({ app: [probe14('custom-probea', 6201, 'vibemind'), probe14('custom-probeb', 6202, 'markeb')] }));
+    await befehl('org-bereiche vibemind ideas,marketing,sales,custom-probea');
+    await befehl('org-bereiche markeb ideas,sales,custom-probeb');
+    const customReiter = (r) => (r ? r.sichtbar.filter((id) => id.startsWith('custom-')).sort().join(',') : '');
+    const szene14 = (id) => js('haupt', `(() => {
+      const app = window.multiverseApp;
+      const s = app && app.spaces && app.spaces[${JSON.stringify(id)}];
+      if (!s) return { da: false, offen: (app && app.currentSpace) || '' };
+      const teile = s.group ? [s.group] : (s.objects || []);
+      return { da: true, verborgen: s.hidden === true, inSzene: teile.some((o) => o && o.parent), offen: app.currentSpace || '' };
+    })()`);
+    const ansichten = async () => { const a = await steuerung('/ansichten'); return a ? a.anzahl : -1; };
+    appStarten({ BEWEIS_USERDATA: profilCustom, CUSTOM_SPACES_DATEI: datei14 });
+    await anmeldefensterDa();
+    await anmeldenAls(VORSCHAU, PASSWORT);
+    await warteAuf('Markenwahl', async () => { const f = await lesen(); return f && f.liste.length ? f : null; });
+    await druecke('VibeMind');
+    const vibemind14 = ['ideas', 'marketing', 'sales', 'verwaltung', 'custom-probea'];
+    const haupt14 = await hauptfensterDa(vibemind14);
+    const pid14 = haupt14.s.pid;
+    const r14a = await wartenOderNicht('Reiter custom-probea', async () => {
+      const r = await reiter();
+      return r && customReiter(r) === 'custom-probea' ? r : null;
+    }, 30_000);
+    const reiter14a = await js('haupt', `(() => {
+      const reiter = document.getElementById('tab-custom-probea');
+      if (reiter) reiter.click();
+      return Boolean(reiter);
+    })()`);
+    const offen14a = await wartenOderNicht('custom-probea offen', async () => {
+      const sz = await szene14('custom-probea');
+      const anzahl = await ansichten();
+      return sz && sz.offen === 'custom-probea' && anzahl > 0 ? { sz, anzahl } : null;
+    }, 30_000);
+    await schlaf(800);
+    await bild('haupt', '14a-vibemind-custom-probea.png');
+    punkt('14a', 'auf vibemind ist von den Custom Spaces nur custom-probea als Reiter da; geoeffnet liegt seine Ansicht am Fenster',
+      Boolean(r14a) && !r14a.alle.includes('custom-probeb') && reiter14a === true && Boolean(offen14a),
+      `Custom-Reiter sichtbar: ${customReiter(r14a || (await reiter())) || 'keiner'}; custom-probeb ${r14a && r14a.alle.includes('custom-probeb') ? 'DA' : 'nicht da'}; `
+        + `offen ${offen14a ? `${offen14a.sz.offen}, ${offen14a.anzahl} Ansicht(en) am Fenster` : 'NEIN'}`);
+
+    // b ─ Wechsel auf markeb, waehrend custom-probea offen ist (Review Focus 3)
+    await markeMenue();
+    await steuerung('/menue-klick', { label: 'Marke B' });
+    const k14b = await wartenOderNicht('Knopf Marke B', async () => { const k = await knopf(); return k && k.text === 'Marke B' && !k.disabled ? k : null; }, 30_000);
+    const markeb14 = ['ideas', 'sales', 'verwaltung', 'custom-probeb'];
+    const r14b = await wartenOderNicht('Reiter von markeb', async () => {
+      const r = await reiter();
+      return r && nurErlaubt(r, markeb14) && customReiter(r) === 'custom-probeb' ? r : null;
+    }, 30_000);
+    const weg14b = await wartenOderNicht('custom-probea zu', async () => {
+      const sz = await szene14('custom-probea');
+      const anzahl = await ansichten();
+      return sz && (!sz.da || (sz.verborgen && !sz.inSzene)) && sz.offen !== 'custom-probea' && anzahl === 0 ? { sz, anzahl } : null;
+    }, 30_000);
+    const s14b = await stand();
+    await schlaf(800);
+    await bild('haupt', '14b-markeb-custom-probeb.png');
+    const sz14b = weg14b ? weg14b.sz : await szene14('custom-probea');
+    punkt('14b', 'Wechsel auf markeb: die offene Ansicht von custom-probea schliesst, sein Reiter und sein Bild sind weg, nur custom-probeb ist da; gleiche Prozess-ID',
+      Boolean(k14b) && Boolean(r14b) && Boolean(weg14b) && Boolean(s14b) && s14b.pid === pid14 && lebt(pid14),
+      `Knopf ${k14b ? k14b.text : 'FEHLT'}; Custom-Reiter sichtbar: ${customReiter(r14b || (await reiter())) || 'keiner'}; `
+        + `custom-probea: ${sz14b ? (sz14b.da ? `verborgen ${sz14b.verborgen}, in der Szene ${sz14b.inSzene}` : 'nicht mehr da') : '?'}, `
+        + `offen ${sz14b ? sz14b.offen || 'keiner' : '?'}, Ansichten am Fenster ${weg14b ? weg14b.anzahl : await ansichten()}; `
+        + `Prozess ${s14b && s14b.pid === pid14 ? 'derselbe' : 'ANDERER'}`);
+
     // 8 ─ der Zugangsdienst ist weg
     await appBeenden();
     await vorschauBeenden();
@@ -972,6 +1057,7 @@ async function lauf() {
     durchsuche(userData, klartext, 'Anmeldung im Klartext');
     if (fs.existsSync(profilAda)) durchsuche(profilAda, klartext, 'Anmeldung im Klartext');
     if (fs.existsSync(profilVorschau)) durchsuche(profilVorschau, klartext, 'Anmeldung im Klartext');
+    if (fs.existsSync(profilCustom)) durchsuche(profilCustom, klartext, 'Anmeldung im Klartext');
     // Die Ausgabe des Probedienstes (stdout und stderr): nur "probe <status> <ueber>", kein Passwort, kein
     // Schluessel, keine Anmeldung, keine Adresse
     await probeBeenden();
