@@ -202,6 +202,27 @@ test('mit Marke: jede Anfrage der eigenen Seite und die Vorabpruefung tragen X-V
         {}, 'a foreign page gets neither, and its own brand header goes');
 });
 
+test('leerer Anmeldewert: die Marke geht trotzdem mit, in der Anfrage und in der Vorabpruefung', async () => {
+    const h = harness();
+    let slug = 'markeb';
+    const d = manager(h, { bearer: () => '', marke: () => slug });
+    d.createView();
+    await d.overlayReady;
+    const view = h.views[0];
+    const request = { url: 'http://127.0.0.1:8163/api/liste', resourceType: 'xhr', frame: { url: CODING }, webContents: view.webContents };
+
+    assert.deepEqual(send(view, request), { Accept: '*/*', 'X-VibeMind-Organisation': 'markeb' }, 'no Authorization, but the brand');
+    assert.deepEqual(h.checked[0].options.headers, { 'X-VibeMind-Organisation': 'markeb' }, 'the check sends the brand too');
+
+    slug = '';
+    assert.deepEqual(send(view, request), { Accept: '*/*' }, 'no brand: as before');
+    const leer = harness();
+    const ohne = manager(leer, { bearer: () => '', marke: () => '' });
+    ohne.createView();
+    await ohne.overlayReady;
+    assert.equal(leer.checked[0].options.headers, undefined, 'no sign-in value and no brand: the check sends nothing, as before');
+});
+
 test('ohne Anmeldung keine Marke, auch wenn eine Funktion da ist', async () => {
     const h = harness();
     const d = manager(h, { bearer: null, marke: () => 'markeb' });

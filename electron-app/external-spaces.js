@@ -613,9 +613,10 @@ function withOrganisation(requestHeaders, slug) {
 function mainHeaders(requestHeaders, auth) {
   const eigene = auth.art === 'anmeldung' ? withoutOrganisation(requestHeaders) : requestHeaders;
   const header = auth.header();
-  if (!header) return eigene;
+  const withAuth = header ? withAuthorization(eigene, header) : eigene;
+  // The brand goes whenever one is active, also without a sign-in value (expired, Zugang unreachable):
+  // else the service would fall back to its home brand and serve that brand's data under another.
   const slug = auth.kopfOrganisation ? auth.kopfOrganisation() : '';
-  const withAuth = withAuthorization(eigene, header);
   return slug ? withOrganisation(withAuth, slug) : withAuth;
 }
 
@@ -816,12 +817,12 @@ class ExternalSpaceManager {
     // A space with an entry address has no key and no sign-in of authFor (see _einstieg); the check never
     // carries the sign-in there.
     const auth = einstieg ? null : this._auth(space);
-    const header = auth && new URL(goal).origin === new URL(space.url).origin ? auth.header() : '';
-    if (header) {
-      target.headers = { ...(target.headers || {}), Authorization: header };
-      const slug = auth.kopfOrganisation ? auth.kopfOrganisation() : '';
-      if (slug) target.headers[KOPF_ORGANISATION] = slug;
-    }
+    const ownOrigin = !!auth && new URL(goal).origin === new URL(space.url).origin;
+    const header = ownOrigin ? auth.header() : '';
+    if (header) target.headers = { ...(target.headers || {}), Authorization: header };
+    // The brand goes as the view sends it (mainHeaders): whenever one is active, with or without a sign-in value.
+    const slug = ownOrigin && auth.kopfOrganisation ? auth.kopfOrganisation() : '';
+    if (slug) target.headers = { ...(target.headers || {}), [KOPF_ORGANISATION]: slug };
     return [target];
   }
 

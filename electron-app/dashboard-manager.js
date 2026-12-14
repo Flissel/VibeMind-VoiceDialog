@@ -104,12 +104,13 @@ class DashboardManager {
       const header = this._auth ? this._auth.header() : '';
       if (header) {
         target.headers = { Authorization: header };
-        const slug = this._auth.kopfOrganisation ? this._auth.kopfOrganisation() : '';
-        if (slug) target.headers[KOPF_ORGANISATION] = slug;
         // With a sign-in the service first asks the Zugangsdienst (up to 3 s on a cold cache), so the
         // check waits longer than the default 2 s; without one the target stays as before.
         target.timeoutMs = 5000;
       }
+      // The brand goes as the page sends it (headersFor): whenever one is active, also without a sign-in value.
+      const slug = this._auth && this._auth.kopfOrganisation ? this._auth.kopfOrganisation() : '';
+      if (slug) target.headers = { ...(target.headers || {}), [KOPF_ORGANISATION]: slug };
       targets.push(target);
     }
     if (this.dashboardUrl) targets.push({ kind: 'url', url: this.dashboardUrl, expectTitle: /DaveLovable/i });

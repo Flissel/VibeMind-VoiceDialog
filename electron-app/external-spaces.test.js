@@ -722,13 +722,36 @@ test('a space with the sign-in never passes on an X-VibeMind-Organisation of its
     // with a brand: only the app's own
     state.slug = 'vibemind';
     assert.deepEqual(send(view, { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'vibemind' });
-    // no sign-in right now: no Authorization, and still none of the page
+    // no sign-in right now: no Authorization, none of the page, but the app's brand
     const ohne = markenManager({ liste: ['marketing'], slug: 'vibemind' });
     ohne.manager._bearer = () => '';
     ohne.manager.show('marketing');
-    assert.deepEqual(send(ohne.electron.made[0], { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*' });
+    assert.deepEqual(send(ohne.electron.made[0], { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', 'X-VibeMind-Organisation': 'vibemind' });
     // a request of another page to the space's origin: not passed on either
     assert.deepEqual(send(view, { requestHeaders: { ...seiteSchickt }, resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } }), { Accept: '*/*' });
+});
+
+test('without a sign-in value the brand still goes: an expired or unreachable sign-in never drops the brand', () => {
+    const own = 'https://marketing.example.test/mockup/';
+    const send = (view, details) => { let sent; view.hooks[0].handler(details, (r) => { sent = r; }); return sent.requestHeaders; };
+    const vonDort = { resourceType: 'xhr', webContents: { getURL: () => own }, frame: { url: own } };
+
+    const { electron, manager, state } = markenManager({ liste: ['marketing'], slug: 'markeb' });
+    manager._bearer = () => '';
+    manager.show('marketing');
+    const view = electron.made[0];
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: { Accept: '*/*' } }), { Accept: '*/*', 'X-VibeMind-Organisation': 'markeb' },
+        'no Authorization, but the brand');
+    assert.deepEqual(state.loads[0][1].headers, { 'X-VibeMind-Organisation': 'markeb' }, 'the check before loading sends the brand too');
+    assert.deepEqual(send(view, { requestHeaders: { Accept: '*/*', 'X-VibeMind-Organisation': 'markec' }, resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } }),
+        { Accept: '*/*' }, 'a foreign page still gets nothing, and its own brand header goes');
+
+    state.slug = '';
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: { Accept: '*/*' } }), { Accept: '*/*' }, 'no brand: as before');
+    const leer = markenManager({ liste: ['marketing'], slug: '' });
+    leer.manager._bearer = () => '';
+    leer.manager.show('marketing');
+    assert.equal(leer.state.loads[0][1].headers, undefined, 'no sign-in and no brand: the check sends nothing');
 });
 
 test('Verwaltung folgt der Marke', () => {
