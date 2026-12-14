@@ -28,6 +28,7 @@ test('each method asks the route of the service with the right method, header an
         json(200, SITZUNG), json(200, SITZUNG), { status: 204, text: '' }, { status: 204, text: '' },
         json(200, { betreiber: false, organizations: [] }),
         json(200, { organization: { id: 'o1', slug: 'acme' }, subject: { kind: 'member', id: 'k' }, access: { blocked: null, spaces: [] } }),
+        json(201, { organization: { id: 'o3', slug: 'markec', name: 'Marke C' } }),
     );
     await client.anmelden('ada@example.invalid', 'geheim-1');
     await client.erneuern('rrr');
@@ -35,6 +36,7 @@ test('each method asks the route of the service with the right method, header an
     await client.passwort('aaa.bbb.ccc', 'alt-1', 'neu-1');
     await client.organisationen('aaa.bbb.ccc');
     await client.zugang('aaa.bbb.ccc', 'a&b c');
+    await client.markeAnlegen('aaa.bbb.ccc', 'markec', 'Marke C');
 
     const kurz = rufe.map((r) => [r.methode, r.url.href, r.bearer, r.koerper]);
     assert.deepEqual(kurz, [
@@ -44,6 +46,7 @@ test('each method asks the route of the service with the right method, header an
         ['POST', 'https://zugang.example.invalid/v1/passwort', 'aaa.bbb.ccc', { passwort_alt: 'alt-1', passwort_neu: 'neu-1' }],
         ['GET', 'https://zugang.example.invalid/v1/organisationen', 'aaa.bbb.ccc', undefined],
         ['GET', 'https://zugang.example.invalid/v1/zugang?organization=a%26b%20c', 'aaa.bbb.ccc', undefined],
+        ['POST', 'https://zugang.example.invalid/v1/ueber/marken', 'aaa.bbb.ccc', { kurzname: 'markec', name: 'Marke C' }],
     ]);
 });
 
@@ -58,7 +61,10 @@ test('good answers come back in the shape the app uses', async () => {
     assert.deepEqual(await client.abmelden('aaa'), { ok: true });
     assert.deepEqual(await client.organisationen('aaa'), {
         ok: true, betreiber: true,
-        organisationen: [{ id: 'o1', slug: 'acme', name: 'Acme', admin: true }, { id: 'o2', slug: 'zwei', name: 'Zwei', admin: false }],
+        organisationen: [
+            { id: 'o1', slug: 'acme', name: 'Acme', admin: true, art: 'marke', via: 'mitglied' },
+            { id: 'o2', slug: 'zwei', name: 'Zwei', admin: false, art: 'marke', via: 'mitglied' },
+        ],
     });
     assert.deepEqual(await client.zugang('aaa', 'acme'), {
         ok: true, organisation: { id: 'o1', slug: 'acme' }, gesperrt: { ebene: 'member', meldung: 'Pause' }, bereiche: ['ideas', 'sales'],
@@ -118,6 +124,46 @@ test('an answer of the wrong shape is never passed on', async () => {
     }
     const gross = mitAntworten({ status: 200, text: JSON.stringify({ ...SITZUNG, fuell: 'x'.repeat(BODY_MAX) }) });
     assert.equal((await gross.client.anmelden('a@example.invalid', 'x')).art, 'nicht-erreichbar');
+});
+
+test('organisationen: art and via are passed on, anything unknown counts as a brand of a direct member', async () => {
+    const { client } = mitAntworten(json(200, { betreiber: false, organizations: [
+        { id: 'u', slug: 'plattform', name: 'Plattform', admin: true, art: 'ueber', via: 'mitglied' },
+        { id: 'b', slug: 'markeb', name: 'Marke B', admin: true, art: 'marke', via: 'ueber' },
+        { id: 'v', slug: 'vibemind', name: 'VibeMind', admin: false, art: 'etwas', via: 5 },
+    ] }));
+    assert.deepEqual((await client.organisationen('aaa')).organisationen, [
+        { id: 'u', slug: 'plattform', name: 'Plattform', admin: true, art: 'ueber', via: 'mitglied' },
+        { id: 'b', slug: 'markeb', name: 'Marke B', admin: true, art: 'marke', via: 'ueber' },
+        { id: 'v', slug: 'vibemind', name: 'VibeMind', admin: false, art: 'marke', via: 'mitglied' },
+    ]);
+});
+
+test('markeAnlegen: the new brand comes back, refusals carry the sentence of the service', async () => {
+    const gut = mitAntworten(json(201, { organization: { id: 'o3', slug: 'markec', name: 'Marke C', art: 'marke', bereiche: [] } }));
+    assert.deepEqual(await gut.client.markeAnlegen('aaa', 'markec', 'Marke C'), { ok: true, organisation: { slug: 'markec', name: 'Marke C' } });
+
+    const faelle = [
+        [json(409, { detail: 'Diesen Kurznamen gibt es schon' }), { ok: false, art: 'ungueltig', text: 'Diesen Kurznamen gibt es schon' }],
+        [json(409, { detail: 'Es gibt keine uebergeordnete Organisation' }), { ok: false, art: 'ungueltig', text: 'Es gibt keine uebergeordnete Organisation' }],
+        [json(422, { detail: 'Ungueltiger Kurzname' }), { ok: false, art: 'ungueltig', text: 'Ungueltiger Kurzname' }],
+        [json(403, { detail: 'Kein Zugang' }), { ok: false, art: 'kein-zugang', text: 'Kein Zugang' }],
+        [json(401, { detail: 'x' }), { ok: false, art: 'abgelehnt', text: 'x' }],
+        [new Error('ECONNREFUSED'), { ok: false, art: 'nicht-erreichbar', text: '' }],
+        [{ status: 500, text: '' }, { ok: false, art: 'nicht-erreichbar', text: '' }],
+        [json(200, { organization: { id: 'o3', slug: 'markec', name: 'Marke C' } }), { ok: false, art: 'nicht-erreichbar', text: '' }],
+        [json(201, { organization: { id: 'o3', slug: '', name: 'Marke C' } }), { ok: false, art: 'nicht-erreichbar', text: '' }],
+        [json(201, { organization: { id: 'o3', slug: 'markec' } }), { ok: false, art: 'nicht-erreichbar', text: '' }],
+        [json(201, {}), { ok: false, art: 'nicht-erreichbar', text: '' }],
+    ];
+    for (const [antwort, erwartet] of faelle) {
+        const { client } = mitAntworten(antwort);
+        assert.deepEqual(await client.markeAnlegen('aaa', 'markec', 'Marke C'), erwartet, JSON.stringify(antwort && antwort.text));
+    }
+
+    // 409 is a sentence for the person only here; elsewhere it stays "not reachable"
+    const sonst = mitAntworten(json(409, { detail: 'x' }));
+    assert.deepEqual(await sonst.client.erneuern('rrr'), { ok: false, art: 'nicht-erreichbar', text: '' });
 });
 
 test('a sign-in that could not be a header value is not sent at all', async () => {

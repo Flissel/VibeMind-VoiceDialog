@@ -36,6 +36,7 @@ function welt({ ablage = null, wahl = '' } = {}) {
         passwort: () => ({ ok: true }),
         organisationen: () => ({ ok: true, betreiber: false, organisationen: w.organisationen }),
         zugang: (token, slug) => ({ ok: true, organisation: { id: 'o', slug }, ...w.zugang }),
+        markeAnlegen: (token, kurzname, name) => ({ ok: true, organisation: { slug: kurzname, name } }),
     };
     const client = {};
     for (const name of Object.keys(vorgabe)) {
@@ -75,7 +76,7 @@ function welt({ ablage = null, wahl = '' } = {}) {
 test('rule 1: nothing stored means the sign-in window', async () => {
     const w = welt();
     const bild = await w.sitzung.starten();
-    assert.deepEqual(bild, { stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false });
+    assert.deepEqual(bild, { stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false, markeAnlegen: false });
     assert.deepEqual(w.rufe, []);
     assert.equal(w.sitzung.bearer(), '');
 });
@@ -157,7 +158,7 @@ test('rule 4: several organisations ask once; the choice is remembered after it 
     const frage = await w.sitzung.anmelden(' Ada@Example.invalid ', 'geheim');
     assert.equal(frage.stufe, 'wahl');
     assert.equal(frage.mail, 'ada@example.invalid');
-    assert.deepEqual(frage.organisationen, [{ slug: 'acme', name: 'Acme' }, { slug: 'zwei', name: 'Zwei' }]);
+    assert.deepEqual(frage.organisationen, [{ slug: 'acme', name: 'Acme', art: 'marke' }, { slug: 'zwei', name: 'Zwei', art: 'marke' }]);
     assert.equal(w.sitzung.bearer(), '', 'no sign-in is handed out before an organisation is chosen');
     assert.equal(w.wahl, '');
 
@@ -526,4 +527,237 @@ test('stopping clears the timer', async () => {
     assert.ok(w.wecker);
     w.sitzung.stoppen();
     assert.equal(w.wecker, null);
+});
+
+// --- brands: an umbrella organisation above, brands below it ---------------------------------
+const PLATTFORM = { id: 'u', slug: 'plattform', name: 'Plattform', admin: false, art: 'ueber', via: 'mitglied' };
+const VIBEMIND = { id: 'v', slug: 'vibemind', name: 'VibeMind', admin: false, art: 'marke', via: 'mitglied' };
+const MARKEB = { id: 'b', slug: 'markeb', name: 'Marke B', admin: false, art: 'marke', via: 'ueber' };
+const MARKEC = { id: 'c', slug: 'markec', name: 'Marke C', admin: false, art: 'marke', via: 'ueber' };
+
+/** Signed in to vibemind, with markeb in the list; markeb gives other spaces. */
+async function inVibemind(organisationen = [VIBEMIND, MARKEB]) {
+    const w = welt({ wahl: 'vibemind' });
+    w.organisationen = organisationen;
+    w.zugangJe = { markeb: { gesperrt: null, bereiche: ['marketing'] }, markec: { gesperrt: null, bereiche: ['sales'] } };
+    w.antwort.zugang = (token, slug) => ({ ok: true, organisation: { id: 'o', slug }, ...(w.zugangJe[slug] || w.zugang) });
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.equal(bild.organisation.slug, 'vibemind');
+    w.rufe = [];
+    w.gemeldet = [];
+    return w;
+}
+
+test('organisationWechseln wechselt ohne Neustart', async () => {
+    const w = await inVibemind();
+    const orte = [];
+    w.sitzung.beobachten((bild) => orte.push(bild.organisation && bild.organisation.slug));
+    const bild = await w.sitzung.organisationWechseln('markeb');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.deepEqual(bild.organisation, { slug: 'markeb', name: 'Marke B' });
+    assert.deepEqual(bild.bereiche, ['marketing']);
+    assert.equal(bild.meldung, '');
+    assert.deepEqual(w.sitzung.zustand(), bild);
+    assert.equal(w.wahl, 'markeb');
+    assert.equal(w.ablage.organisation.slug, 'markeb');
+    assert.deepEqual(w.ablage.bereiche, ['marketing']);
+    assert.deepEqual(w.rufe, [['zugang', 'a1', 'markeb']], 'no new sign-in, no sign-out');
+    assert.equal(w.sitzung.bearer(), 'a1');
+    assert.deepEqual(orte, ['markeb'], 'the observers are told once');
+    assert.ok(w.wecker, 'the timer runs on');
+
+    w.rufe = [];
+    await w.tick();
+    assert.deepEqual(w.rufe, [['zugang', 'a1', 'markeb']], 'the timer asks for the new brand');
+});
+
+test('Wechsel scheitert, alte Marke bleibt', async () => {
+    const faelle = [
+        ['nicht-erreichbar', (w) => { w.antwort.zugang = () => AUS; }],
+        ['kein-zugang', (w) => { w.antwort.zugang = () => ({ ok: false, art: 'kein-zugang', text: 'Kein Zugang' }); }],
+        ['gesperrt', (w) => { w.zugangJe.markeb = { gesperrt: { ebene: 'member', meldung: 'Pause' }, bereiche: [] }; }],
+        ['kein-bereich', (w) => { w.zugangJe.markeb = { gesperrt: null, bereiche: [] }; }],
+        ['gebremst', (w) => { w.antwort.zugang = () => ({ ok: false, art: 'gebremst', text: '' }); }],
+    ];
+    for (const [fall, stellen] of faelle) {
+        const w = await inVibemind();
+        const vorher = w.sitzung.zustand();
+        const ablage = JSON.stringify(w.ablage);
+        stellen(w);
+        const bild = await w.sitzung.organisationWechseln('markeb');
+        assert.equal(bild.stufe, 'angemeldet', fall);
+        assert.deepEqual(bild.organisation, vorher.organisation, fall);
+        assert.deepEqual(bild.bereiche, vorher.bereiche, fall);
+        assert.equal(bild.meldung, 'Die Marke konnte nicht gewechselt werden.', fall);
+        assert.equal(TEXT.wechselGescheitert, 'Die Marke konnte nicht gewechselt werden.');
+        assert.equal(w.wahl, 'vibemind', fall);
+        assert.equal(JSON.stringify(w.ablage), ablage, `${fall}: the store is untouched`);
+        assert.ok(!w.namen().includes('abmelden'), `${fall}: not signed out`);
+        assert.equal(w.sitzung.bearer(), 'a1', fall);
+        assert.ok(w.wecker, `${fall}: the timer runs on`);
+    }
+});
+
+test('Wechsel: 401 meldet ab wie bisher', async () => {
+    const w = await inVibemind();
+    w.antwort.zugang = () => NEIN;
+    const bild = await w.sitzung.organisationWechseln('markeb');
+    assert.equal(bild.stufe, 'offen');
+    assert.equal(bild.meldung, TEXT.abgelaufen);
+    assert.equal(w.ablage, null);
+});
+
+test('Wechsel: nur angemeldet und nur zu einer Marke aus der Liste', async () => {
+    const w = await inVibemind([PLATTFORM, VIBEMIND, MARKEB]);
+    for (const slug of ['plattform', 'gibt-es-nicht', 'vibemind', '']) {
+        const bild = await w.sitzung.organisationWechseln(slug);
+        assert.equal(bild.organisation.slug, 'vibemind', slug);
+        assert.equal(bild.meldung, '', slug);
+    }
+    assert.deepEqual(w.rufe, [], 'nothing is asked');
+
+    const wahl = welt();
+    wahl.organisationen = [VIBEMIND, MARKEB];
+    assert.equal((await wahl.sitzung.anmelden('ada@example.invalid', 'geheim')).stufe, 'wahl');
+    wahl.rufe = [];
+    assert.equal((await wahl.sitzung.organisationWechseln('markeb')).stufe, 'wahl');
+    assert.deepEqual(wahl.rufe, []);
+
+    assert.equal((await welt().sitzung.organisationWechseln('markeb')).stufe, 'offen', 'nobody signed in');
+});
+
+test('Wechsel: eine abgelaufene Anmeldung wird erst erneuert', async () => {
+    const w = await inVibemind();
+    w.jetzt = JETZT + 3600 + 5;
+    const bild = await w.sitzung.organisationWechseln('markeb');
+    assert.equal(bild.organisation.slug, 'markeb');
+    assert.deepEqual(w.rufe, [['erneuern', 'r1'], ['zugang', 'a2', 'markeb']]);
+
+    const aus = await inVibemind();
+    aus.jetzt = JETZT + 3600 + 5;
+    aus.antwort.erneuern = () => AUS;
+    const nichts = await aus.sitzung.organisationWechseln('markeb');
+    assert.equal(nichts.stufe, 'angemeldet');
+    assert.equal(nichts.organisation.slug, 'vibemind');
+    assert.equal(nichts.meldung, TEXT.wechselGescheitert);
+    assert.ok(!aus.namen().includes('zugang'), 'an expired sign-in is not sent');
+});
+
+test('uebergeordnete ist keine Wahl', async () => {
+    const w = welt();
+    w.organisationen = [PLATTFORM, VIBEMIND];
+    const bild = await w.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.deepEqual(bild.organisation, { slug: 'vibemind', name: 'VibeMind' });
+    assert.deepEqual(bild.organisationen, [{ slug: 'vibemind', name: 'VibeMind', art: 'marke' }]);
+    assert.deepEqual(w.rufe.at(-1), ['zugang', 'a1', 'vibemind']);
+
+    const zwei = welt();
+    zwei.organisationen = [PLATTFORM, VIBEMIND, MARKEB];
+    const wahl = await zwei.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(wahl.stufe, 'wahl');
+    assert.deepEqual(wahl.organisationen.map((o) => o.slug), ['vibemind', 'markeb']);
+    assert.equal((await zwei.sitzung.organisationWaehlen('plattform')).stufe, 'wahl', 'the umbrella cannot be chosen');
+
+    // a remembered umbrella is no choice either
+    const gemerkt = welt({ wahl: 'plattform' });
+    gemerkt.organisationen = [PLATTFORM, VIBEMIND, MARKEB];
+    assert.equal((await gemerkt.sitzung.anmelden('ada@example.invalid', 'geheim')).stufe, 'wahl');
+
+    // blocked in the only brand: the umbrella does not count as a second one
+    const eine = welt();
+    eine.organisationen = [PLATTFORM, VIBEMIND];
+    eine.zugang = { gesperrt: { ebene: 'member', meldung: 'Pause' }, bereiche: [] };
+    await eine.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal((await eine.sitzung.andereOrganisation()).stufe, 'gesperrt');
+});
+
+test('uebergeordnete ohne Marke: Admin waehlt leer und darf anlegen, sonst kein Zugang', async () => {
+    const admin = welt();
+    admin.organisationen = [{ ...PLATTFORM, admin: true }];
+    const bild = await admin.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(bild.stufe, 'wahl');
+    assert.deepEqual(bild.organisationen, []);
+    assert.equal(bild.markeAnlegen, true);
+
+    const mitglied = welt();
+    mitglied.organisationen = [PLATTFORM];
+    const nein = await mitglied.sitzung.anmelden('ada@example.invalid', 'geheim');
+    assert.equal(nein.stufe, 'offen');
+    assert.equal(nein.meldung, TEXT.keineOrganisation);
+    assert.equal(mitglied.ablage, null);
+});
+
+test('markeAnlegen nur mit Recht', async () => {
+    const mitglied = await inVibemind([VIBEMIND, MARKEB]);
+    assert.equal(mitglied.sitzung.zustand().markeAnlegen, false);
+    assert.equal((await mitglied.sitzung.markeAnlegen('Marke C', 'markec')).ok, false);
+    assert.ok(!mitglied.namen().includes('markeAnlegen'), 'without the right nothing is asked');
+
+    const ueberMitglied = await inVibemind([PLATTFORM, VIBEMIND, MARKEB]);
+    assert.equal(ueberMitglied.sitzung.zustand().markeAnlegen, false, 'member of the umbrella, but no admin');
+
+    const markenAdmin = await inVibemind([{ ...VIBEMIND, admin: true }, MARKEB]);
+    assert.equal(markenAdmin.sitzung.zustand().markeAnlegen, false, 'admin of a brand is not enough');
+
+    const admin = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+    assert.equal(admin.sitzung.zustand().markeAnlegen, true);
+
+    const betreiber = welt({ wahl: 'vibemind' });
+    betreiber.antwort.organisationen = () => ({ ok: true, betreiber: true, organisationen: [VIBEMIND] });
+    assert.equal((await betreiber.sitzung.anmelden('ada@example.invalid', 'geheim')).markeAnlegen, true);
+    await betreiber.sitzung.abmelden();
+    assert.equal(betreiber.sitzung.zustand().markeAnlegen, false, 'nobody signed in');
+});
+
+test('markeAnlegen: holt die Liste neu und wechselt zur neuen Marke', async () => {
+    const w = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+    w.antwort.markeAnlegen = (token, kurzname, name) => {
+        w.organisationen = [...w.organisationen, { ...MARKEC, slug: kurzname, name, admin: true }];
+        return { ok: true, organisation: { slug: kurzname, name } };
+    };
+    const r = await w.sitzung.markeAnlegen('Marke C', 'markec');
+    assert.deepEqual(r, { ok: true, text: '' });
+    assert.deepEqual(w.rufe, [['markeAnlegen', 'a1', 'markec', 'Marke C'], ['organisationen', 'a1'], ['zugang', 'a1', 'markec']]);
+    const bild = w.sitzung.zustand();
+    assert.equal(bild.stufe, 'angemeldet');
+    assert.deepEqual(bild.organisation, { slug: 'markec', name: 'Marke C' });
+    assert.deepEqual(bild.bereiche, ['sales']);
+    assert.deepEqual(bild.organisationen.map((o) => o.slug), ['vibemind', 'markeb', 'markec']);
+    assert.equal(w.wahl, 'markec');
+
+    // from the empty choice of an umbrella without brands
+    const leer = welt();
+    leer.organisationen = [{ ...PLATTFORM, admin: true }];
+    leer.antwort.markeAnlegen = (token, kurzname, name) => {
+        leer.organisationen = [...leer.organisationen, { ...VIBEMIND, admin: true, via: 'ueber' }];
+        return { ok: true, organisation: { slug: kurzname, name } };
+    };
+    assert.equal((await leer.sitzung.anmelden('ada@example.invalid', 'geheim')).stufe, 'wahl');
+    assert.deepEqual(await leer.sitzung.markeAnlegen('VibeMind', 'vibemind'), { ok: true, text: '' });
+    assert.equal(leer.sitzung.zustand().stufe, 'angemeldet');
+    assert.equal(leer.sitzung.zustand().organisation.slug, 'vibemind');
+});
+
+test('markeAnlegen: Absage mit dem Satz des Dienstes, sonst ein allgemeiner Satz; nichts aendert sich', async () => {
+    const faelle = [
+        [{ ok: false, art: 'ungueltig', text: 'Diesen Kurznamen gibt es schon' }, 'Diesen Kurznamen gibt es schon'],
+        [{ ok: false, art: 'ungueltig', text: 'Ungueltiger Kurzname' }, 'Ungueltiger Kurzname'],
+        [{ ok: false, art: 'ungueltig', text: '' }, TEXT.markeNichtAngelegt],
+        [AUS, TEXT.markeNichtAngelegt],
+        [{ ok: false, art: 'kein-zugang', text: '' }, TEXT.markeNichtAngelegt],
+    ];
+    for (const [antwort, satz] of faelle) {
+        const w = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND, MARKEB]);
+        const vorher = w.sitzung.zustand();
+        w.antwort.markeAnlegen = () => antwort;
+        assert.deepEqual(await w.sitzung.markeAnlegen('Marke C', 'markec'), { ok: false, text: satz });
+        assert.deepEqual(w.sitzung.zustand(), vorher);
+        assert.deepEqual(w.namen(), ['markeAnlegen']);
+    }
+
+    const wirft = await inVibemind([{ ...PLATTFORM, admin: true }, VIBEMIND]);
+    wirft.antwort.markeAnlegen = () => { throw new Error('kaputt'); };
+    assert.deepEqual(await wirft.sitzung.markeAnlegen('Marke C', 'markec'), { ok: false, text: TEXT.markeNichtAngelegt });
 });

@@ -10,7 +10,8 @@
  *
  *   { ok: true, … }                                   the answer, checked for its shape
  *   { ok: false, art, text }                          art: 'abgelehnt' (401), 'kein-zugang' (403),
- *                                                     'ungueltig' (422), 'gebremst' (429),
+ *                                                     'ungueltig' (422; for a new brand also 409),
+ *                                                     'gebremst' (429),
  *                                                     'nicht-erreichbar' (network, time, anything else)
  *
  * `text` is the sentence the service gave for the person in front of the app, or ''.
@@ -93,9 +94,19 @@ function organisationenVon(data) {
   const liste = [];
   for (const o of data.organizations) {
     if (!o || typeof o !== 'object' || !istText(o.id) || !istText(o.slug) || !istText(o.name)) return null;
-    liste.push({ id: o.id, slug: o.slug, name: o.name, admin: o.admin === true });
+    liste.push({
+      id: o.id, slug: o.slug, name: o.name, admin: o.admin === true,
+      art: o.art === 'ueber' ? 'ueber' : 'marke',     // the umbrella above the brands, or a brand
+      via: o.via === 'ueber' ? 'ueber' : 'mitglied',  // direct member, or through the umbrella
+    });
   }
   return { ok: true, betreiber: data.betreiber === true, organisationen: liste };
+}
+
+function markeVon(data) {
+  const org = data && typeof data === 'object' ? data.organization : null;
+  if (!org || typeof org !== 'object' || !istText(org.slug) || !istText(org.name)) return null;
+  return { ok: true, organisation: { slug: org.slug, name: org.name } };
 }
 
 function zugangVon(data) {
@@ -121,8 +132,11 @@ const KEIN_BEARER = Symbol('kein-bearer');
 function bauen({ adresse, ruf = rufEinmal, timeoutMs = TIMEOUT_MS }) {
   const basis = new URL(adresse.origin);
 
-  /** `lesen`: body -> result or null. Without it the call has no body to read (204). */
-  async function frage(methode, pfad, { bearer, koerper, lesen }) {
+  /**
+   * `lesen`: body -> result or null. Without it the call has no body to read (204).
+   * `gut`: the status of a good answer with a body. `arten`: which refusals carry a sentence.
+   */
+  async function frage(methode, pfad, { bearer, koerper, lesen, gut = 200, arten = ARTEN }) {
     if (bearer !== KEIN_BEARER && !istToken(bearer)) return fehler('abgelehnt');
     if (bearer === KEIN_BEARER) bearer = undefined;
     let antwort;
@@ -132,9 +146,9 @@ function bauen({ adresse, ruf = rufEinmal, timeoutMs = TIMEOUT_MS }) {
       return fehler('nicht-erreichbar');
     }
     const status = antwort && antwort.status;
-    if (ARTEN[status]) return fehler(ARTEN[status], textVon(antwort.text));
+    if (arten[status]) return fehler(arten[status], textVon(antwort.text));
     if (!lesen) return status === 204 || status === 200 ? { ok: true } : fehler('nicht-erreichbar');
-    if (status !== 200) return fehler('nicht-erreichbar');
+    if (status !== gut) return fehler('nicht-erreichbar');
     return lesen(jsonVon(antwort.text)) || fehler('nicht-erreichbar');
   }
 
@@ -148,6 +162,10 @@ function bauen({ adresse, ruf = rufEinmal, timeoutMs = TIMEOUT_MS }) {
     organisationen: (access_token) => frage('GET', '/v1/organisationen', { bearer: access_token, lesen: organisationenVon }),
     zugang: (access_token, slug) => frage('GET', `/v1/zugang?organization=${encodeURIComponent(slug)}`, {
       bearer: access_token, lesen: zugangVon,
+    }),
+    // 409 here is a sentence for the person (name taken, no umbrella), not a fault of the service
+    markeAnlegen: (access_token, kurzname, name) => frage('POST', '/v1/ueber/marken', {
+      bearer: access_token, koerper: { kurzname, name }, lesen: markeVon, gut: 201, arten: { ...ARTEN, 409: 'ungueltig' },
     }),
   };
 }

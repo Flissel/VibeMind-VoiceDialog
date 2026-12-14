@@ -36,6 +36,8 @@ const TEXT = Object.freeze({
   abgelehnt: 'Mail-Adresse oder Passwort stimmt nicht.',
   gebremst: 'Zu viele Versuche. Bitte in einigen Minuten erneut.',
   ungueltig: 'Die Eingabe wurde nicht angenommen.',
+  wechselGescheitert: 'Die Marke konnte nicht gewechselt werden.',
+  markeNichtAngelegt: 'Die Marke konnte nicht angelegt werden.',
 });
 
 function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, zeitgeber = { setTimeout, clearTimeout } }) {
@@ -54,11 +56,24 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
     stufe,
     mail: anmeldung ? anmeldung.mail : '',
     organisation: anmeldung && anmeldung.organisation ? { ...anmeldung.organisation } : null,
-    organisationen: organisationen.map((o) => ({ slug: o.slug, name: o.name })),
+    organisationen: waehlbar().map((o) => ({ slug: o.slug, name: o.name, art: o.art || 'marke' })),
     bereiche: anmeldung && stufe === 'angemeldet' ? [...anmeldung.bereiche] : [],
     meldung,
     verwalten: darfVerwalten(),
+    markeAnlegen: darfAnlegen(),
   });
+
+  /** The umbrella organisation above the brands is never a choice of its own. */
+  const waehlbar = () => organisationen.filter((o) => o.art !== 'ueber');
+
+  /** Operator, or admin of the umbrella organisation, as answered with the list. */
+  const anlegenRecht = () => betreiber || organisationen.some((o) => o.art === 'ueber' && o.admin === true);
+
+  /** Only while signed in or choosing. */
+  function darfAnlegen() {
+    if (!anmeldung || (stufe !== 'angemeldet' && stufe !== 'wahl')) return false;
+    return anlegenRecht();
+  }
 
   /** Only while signed in: operator, or admin of exactly the chosen organisation. */
   function darfVerwalten() {
@@ -204,12 +219,14 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
     }
     organisationen = o.organisationen;
     betreiber = o.betreiber === true;
-    if (!organisationen.length) {
+    const marken = waehlbar();
+    // only the umbrella and no brand yet: its admin may choose nothing but a new brand
+    if (!marken.length && !(organisationen.length && anlegenRecht())) {
       await abmeldenStill();
       return setze('offen', TEXT.keineOrganisation);
     }
     const gemerkt = speicher.wahlLesen();
-    const wahl = organisationen.length === 1 ? organisationen[0] : organisationen.find((x) => x.slug === gemerkt);
+    const wahl = marken.length === 1 ? marken[0] : marken.find((x) => x.slug === gemerkt);
     if (!wahl) {
       anmeldung = { ...anmeldung, organisation: null, bereiche: [] };
       speichern();
@@ -263,13 +280,82 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
 
   async function organisationWaehlen(slug) {
     if (!anmeldung || stufe !== 'wahl') return zustand();
-    const org = organisationen.find((x) => x.slug === slug);
+    const org = waehlbar().find((x) => x.slug === slug);
     return org ? auskunftHolen(org) : zustand();
+  }
+
+  /**
+   * Another brand while signed in, without a restart. Unlike the choice, a failure changes
+   * nothing: the brand in use stays with its spaces and only a sentence says it did not work.
+   * A refused sign-in (401) ends the sign-in as everywhere else.
+   */
+  async function wechseln(org) {
+    const gescheitert = () => setze('angemeldet', TEXT.wechselGescheitert);
+    if (abgelaufen()) {
+      const r = await erneuern();
+      if (r === 'abgelehnt') {
+        vergessen();
+        return setze('offen', TEXT.abgelaufen);
+      }
+      if (r !== 'ok') return gescheitert();
+    }
+    const z = await client.zugang(anmeldung.access_token, org.slug);
+    if (!z.ok && z.art === 'abgelehnt') {
+      vergessen();
+      return setze('offen', TEXT.abgelaufen);
+    }
+    if (!z.ok || z.gesperrt || !z.bereiche.length) return gescheitert();
+    anmeldung = { ...anmeldung, organisation: { slug: org.slug, name: org.name }, bereiche: z.bereiche };
+    speichern();
+    speicher.wahlSchreiben(org.slug);
+    const bild = setze('angemeldet');
+    planen();
+    return bild;
+  }
+
+  async function organisationWechseln(slug) {
+    if (!anmeldung || stufe !== 'angemeldet' || !anmeldung.organisation) return zustand();
+    if (slug === anmeldung.organisation.slug) return zustand();
+    const org = waehlbar().find((x) => x.slug === slug);
+    return org ? wechseln(org) : zustand();
+  }
+
+  /** A new brand below the umbrella; then the list is asked again and the new brand taken. */
+  async function markeAnlegen(name, kurzname) {
+    const nein = (text = TEXT.markeNichtAngelegt) => ({ ok: false, text });
+    if (!darfAnlegen()) return nein();
+    if (abgelaufen() && (await erneuern()) !== 'ok') return nein();
+    let r;
+    try {
+      r = await client.markeAnlegen(anmeldung.access_token, kurzname, name);
+    } catch (_) {
+      return nein();
+    }
+    if (!r || !r.ok) return nein((r && r.art !== 'nicht-erreichbar' && r.text) || TEXT.markeNichtAngelegt);
+    const o = await client.organisationen(anmeldung.access_token);
+    if (!o.ok) {
+      if (o.art === 'abgelehnt') {
+        vergessen();
+        setze('offen', TEXT.abgelaufen);
+      }
+      return { ok: true, text: '' }; // the brand is there; the list follows with the next start
+    }
+    organisationen = o.organisationen;
+    betreiber = o.betreiber === true;
+    const neu = waehlbar().find((x) => x.slug === r.organisation.slug);
+    if (!neu) {
+      setze(stufe, meldung); // tell the observers about the new list
+    } else if (stufe === 'wahl') {
+      await auskunftHolen(neu);
+    } else {
+      await wechseln(neu);
+    }
+    return { ok: true, text: '' };
   }
 
   /** Back to the choice, for a person who is blocked in one organisation and member of another. */
   async function andereOrganisation() {
-    if (!anmeldung || organisationen.length < 2 || stufe === 'offen') return zustand();
+    if (!anmeldung || waehlbar().length < 2 || stufe === 'offen') return zustand();
     anmeldung = { ...anmeldung, organisation: null, bereiche: [] };
     speichern();
     return setze('wahl');
@@ -340,6 +426,8 @@ function bauen({ client, speicher, rechnerstart, uhr = () => Date.now() / 1000, 
     erneutVersuchen: () => nacheinander(starten),
     anmelden: (mail, passwort) => nacheinander(() => anmelden(mail, passwort)),
     organisationWaehlen: (slug) => nacheinander(() => organisationWaehlen(slug)),
+    organisationWechseln: (slug) => nacheinander(() => organisationWechseln(slug)),
+    markeAnlegen: (name, kurzname) => nacheinander(() => markeAnlegen(name, kurzname)),
     andereOrganisation: () => nacheinander(andereOrganisation),
     abmelden: () => nacheinander(abmelden),
     passwortAendern: (alt, neu) => nacheinander(() => passwortAendern(alt, neu)),
