@@ -41,10 +41,22 @@
  *     nicht ueber den Schluessel (alt)
  *  11 ada ist Admin von acme: der Reiter Verwaltung ist sichtbar und zeigt die Verwaltung der Vorschau, eingetreten
  *     ueber die App ("Angemeldet über die App", ohne Formular und ohne Abmelden), mit den Mitgliedern; die Seite
- *     liegt am Ursprung des Dienstes (VIBEMIND_ZUGANG_URL traegt hier einen Pfad, der wegfaellt) mit ?app=1
+ *     liegt am Ursprung des Dienstes (VIBEMIND_ZUGANG_URL traegt hier einen Pfad, der wegfaellt) mit ?app=1&org=acme
+ *     (die aktive Marke ist vorgewaehlt)
  *  12 Lernen oeffnet sich ueber den Einstieg: die Ansicht zeigt "Lernen Beweis"; der Einstieg wurde im ganzen Lauf
  *     genau einmal gerufen, mit dem Ausweis der Anmeldung (die Pruefung vor dem Laden fragt /web/, nie den Einstieg);
  *     /web/ sah nie einen Authorization-Kopf; das Cookie lh_probe liegt in der Partition persist:space-learning
+ *  13 Marken (Welle 0), als vorschau@example.invalid (Admin der uebergeordneten plattform und von vibemind, markeb
+ *     ueber plattform), eigenes Profil; laeuft vor 8, solange die Vorschau lebt:
+ *     a der Knopf der Titelleiste zeigt "VibeMind" (im Anmeldefenster aus "Marke B" und "VibeMind" gewaehlt)
+ *     b Wechsel auf markeb ueber das Marken-Menue: der Knopf zeigt "Marke B", ohne Neustart (gleiche Prozess-ID)
+ *     c die Reiter folgen den Bereichen von markeb (ideas, sales, Verwaltung; Marketing weg); #titlebar-space
+ *       traegt den Hinweis "gilt noch für alle Marken"
+ *     d "+ Neue Marke…" oeffnet das Anmeldefenster in der Stufe neue-marke: der Kurzname folgt dem Namen,
+ *       "marke-b" sperrt "Anlegen"; angelegt wird markec, das Fenster schliesst, die App ist auf "Marke C",
+ *       gleiche Prozess-ID, Marketing ist wieder da (breiter als markeb)
+ *     Das native Menue laesst sich nicht per Skript klicken: der Beweis haelt die Vorlage fest, die der Klick auf den
+ *     Knopf bauen liess, und ruft die click-Funktion der Zeile, dieselbe, die die native Zeile ruft.
  *
  * Braucht:
  *   ZUGANG_VORSCHAU_ORDNER   Checkout von vibemind-os (Wurzel, darin spaces/zugang)
@@ -79,7 +91,7 @@ function imElectron() {
     LAUFPRUEFUNG.schreibeAbbruch(pruefung.ok ? 'nur ueber den Lauf starten (node tests-electron/anmeldung-beweis.js)' : pruefung.meldung);
     process.exit(LAUFPRUEFUNG.ABBRUCH_CODE);
   }
-  const { app, BrowserWindow, safeStorage, session, webContents } = require('electron');
+  const { app, BrowserWindow, Menu, safeStorage, session, webContents } = require('electron');
   app.setPath('userData', userData); // vor allem anderen: das echte Profil bleibt unberuehrt
   app.setAppPath(APP);               // main.js laedt seine Seiten relativ zum App-Ordner
   process.chdir(APP);
@@ -97,6 +109,16 @@ function imElectron() {
     process.env.NODE_PATH = process.env.BEWEIS_PAKETE;
     require('node:module').Module._initPaths();
   }
+
+  // Punkt 13: die Vorlage des zuletzt gebauten Menues (Marken-Menue), ohne es nativ aufzuklappen
+  let letzteVorlage = null;
+  const menueBauen = Menu.buildFromTemplate.bind(Menu);
+  Menu.buildFromTemplate = (vorlage) => {
+    const menue = menueBauen(vorlage);
+    letzteVorlage = vorlage;
+    menue.popup = () => {};
+    return menue;
+  };
 
   const gesehen = [];
   const art = (url) => {
@@ -150,6 +172,22 @@ function imElectron() {
     '/kekse': async ({ partition, url }) => ({
       liste: (await session.fromPartition(partition).cookies.get({ url })).map((k) => ({ name: k.name, wert: k.value })),
     }),
+    // Punkt 13: die Zeilen des zuletzt gebauten Menues, und der Klick auf eine Zeile
+    '/menue': async () => ({
+      zeilen: letzteVorlage ? letzteVorlage.map((z) => ({ label: z.label || '', type: z.type || '', checked: z.checked === true, enabled: z.enabled !== false })) : null,
+    }),
+    // vor dem Klick auf den Knopf: ein anderes Menue (etwa das der Taskleiste) zaehlt nicht
+    '/menue-vergessen': async () => {
+      letzteVorlage = null;
+      return { ok: true };
+    },
+    '/menue-klick': async ({ label }) => {
+      const zeile = (letzteVorlage || []).find((z) => z.label === label && typeof z.click === 'function');
+      if (!zeile) return { ok: false };
+      letzteVorlage = null; // ein Menue wird einmal benutzt
+      zeile.click();
+      return { ok: true };
+    },
     '/ende': async () => {
       setImmediate(() => app.quit());
       return { ok: true };
@@ -199,6 +237,7 @@ async function lauf() {
   const ADA = 'ada@example.invalid'; // nur in acme, mit dem Bereich marketing
   const BEN = 'ben@example.invalid';
   const DAN = 'dan@example.invalid';
+  const VORSCHAU = 'vorschau@example.invalid'; // plattform (Admin), vibemind (Admin), markeb ueber plattform
   const PASSWORT = 'ein-langes-passwort';
   const FALSCH = 'falsch-falsch-falsch-7731';
   const ERNEUERN = 'erneuern-'; // so beginnt der Erneuerungswert der Vorschau
@@ -229,6 +268,7 @@ async function lauf() {
   const altDatei = path.join(ordner, 'alt-schluessel');
   fs.writeFileSync(altDatei, altSchluessel);
   const profilAda = path.join(ordner, 'profil-ada');
+  const profilVorschau = path.join(ordner, 'profil-vorschau');
   const schlaf = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const beginn = Date.now();
   let fehler = 0;
@@ -665,7 +705,7 @@ async function lauf() {
     if (w11) { await schlaf(500); await steuerung('/bild', { titel: VERWALTUNG_TITEL, datei: path.join(bilder, '11-verwaltung.png') }); }
     // die Verwaltung der Vorschau: ihre Seite am Ursprung (der Pfad /zugang/ aus VIBEMIND_ZUGANG_URL faellt weg),
     // an ihrem Port, mit dem Zeichen app=1 (gedruckt wird nur ja/nein, nie die Adresse)
-    const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.frage === '?app=1' && w11.port === String(zugangPort);
+    const vonVorschau11 = Boolean(w11) && w11.pfad === '/verwaltung' && w11.frage === '?app=1&org=acme' && w11.port === String(zugangPort);
     punkt(11, 'ada ist Admin von acme: Reiter Verwaltung sichtbar, zeigt die Verwaltung der Vorschau, eingetreten ueber die App, mit Mitgliedern',
       sichtbar11 && reiter11 === true && vonVorschau11 && w11.wer.startsWith('Angemeldet über die App')
         && w11.anmeldenWeg && w11.abmeldenWeg && w11.zeilen >= 1,
@@ -699,6 +739,110 @@ async function lauf() {
         + `Ausweis bestaetigt ${lernen.ausweisGilt}x, weiter /web/ ${weiter12 ? 'ja' : 'NEIN'}; /web/ ${lernen.web}x, mit Kopf ${lernen.webMitKopf}x; `
         + `Cookies der Partition: ${namen12.join(',') || 'keine'}`);
 
+    // 13 ─ Marken: Umschalter in der Titelleiste, Wechsel ohne Neustart, neue Marke. Eigenes Profil, vor 8 (Vorschau lebt).
+    await appBeenden();
+    const KNOPF = `(() => {
+      const k = document.getElementById('marke-btn');
+      const a = document.getElementById('titlebar-space');
+      return k ? { text: k.textContent, hidden: k.hidden, disabled: k.disabled, menue: k.dataset.menue || '',
+        hinweis: a ? a.dataset.markeHinweis || '' : '' } : null;
+    })()`;
+    const knopf = () => js('haupt', KNOPF);
+    const markeMenue = async () => {
+      await steuerung('/menue-vergessen');
+      await js('haupt', `(() => { document.getElementById('marke-btn').click(); return true; })()`);
+      return wartenOderNicht('Marken-Menue', async () => { const m = await steuerung('/menue'); return m && m.zeilen ? m.zeilen : null; }, 15_000);
+    };
+    const zeilenText = (zeilen) => (zeilen || []).map((z) => (z.type === 'separator' ? '|' : z.label + (z.checked ? '*' : ''))).join(',');
+    appStarten({ BEWEIS_USERDATA: profilVorschau });
+    await anmeldefensterDa();
+    await anmeldenAls(VORSCHAU, PASSWORT);
+    const wahl13 = await warteAuf('Markenwahl', async () => { const f = await lesen(); return f && f.liste.length ? f : null; });
+    await druecke('VibeMind');
+    const vibemind13 = ['ideas', 'marketing', 'sales', 'verwaltung'];
+    const haupt13 = await hauptfensterDa(vibemind13);
+    const pid13 = haupt13.s.pid;
+    const k13a = await wartenOderNicht('Knopf VibeMind', async () => { const k = await knopf(); return k && k.text === 'VibeMind' && !k.hidden ? k : null; }, 15_000);
+    await schlaf(800);
+    await bild('haupt', '13a-knopf-vibemind.png');
+    punkt('13a', 'Marken-Knopf zeigt "VibeMind"',
+      Boolean(k13a) && k13a.menue === 'an' && !k13a.hinweis && wahl13.liste.join() === 'Marke B,VibeMind',
+      `Knopf: ${k13a ? k13a.text : 'FEHLT'}; Wahl im Anmeldefenster: ${wahl13.liste.join(',')}; Hinweis: ${k13a && k13a.hinweis ? k13a.hinweis : 'keiner'}`);
+
+    // b ─ Wechsel auf markeb ueber das Menue, ohne Neustart
+    const menue13b = await markeMenue();
+    await steuerung('/menue-klick', { label: 'Marke B' });
+    let wechsle13 = false;
+    const k13b = await wartenOderNicht('Knopf Marke B', async () => {
+      const k = await knopf();
+      if (k && k.text === 'Wechsle…') wechsle13 = true;
+      return k && k.text === 'Marke B' && !k.disabled ? k : null;
+    }, 30_000);
+    const s13b = await stand();
+    await schlaf(800);
+    await bild('haupt', '13b-knopf-markeb.png');
+    punkt('13b', 'Wechsel auf markeb ohne Neustart: Knopf "Marke B", gleiche Prozess-ID',
+      zeilenText(menue13b) === 'Marke B,VibeMind*,|,+ Neue Marke…' && Boolean(k13b) && Boolean(s13b) && s13b.pid === pid13 && lebt(pid13),
+      `Menue: ${zeilenText(menue13b) || 'keins'}; Knopf: ${k13b ? k13b.text : 'FEHLT'}${wechsle13 ? ' (davor "Wechsle…")' : ''}; `
+        + `Prozess ${s13b && s13b.pid === pid13 ? 'derselbe' : 'ANDERER'}`);
+
+    // c ─ die Reiter folgen den Bereichen von markeb
+    const markeb13 = ['ideas', 'sales', 'verwaltung'];
+    const r13c = await wartenOderNicht('Reiter von markeb', async () => { const r = await reiter(); return r && nurErlaubt(r, markeb13) ? r : null; }, 30_000);
+    const k13c = await knopf();
+    await schlaf(800);
+    await bild('haupt', '13c-reiter-markeb.png');
+    punkt('13c', 'Reiter nach den Bereichen von markeb (Marketing weg), Hinweis "gilt noch für alle Marken" in der Titelleiste',
+      Boolean(r13c) && !r13c.sichtbar.includes('marketing') && Boolean(k13c) && k13c.hinweis === 'gilt noch für alle Marken',
+      `sichtbar ${r13c ? r13c.sichtbar.join(',') : ((await reiter()) || { sichtbar: [] }).sichtbar.join(',')}; Hinweis: ${k13c && k13c.hinweis ? k13c.hinweis : 'keiner'}`);
+
+    // d ─ "+ Neue Marke…" legt markec an und wechselt dorthin
+    const menue13d = await markeMenue();
+    await steuerung('/menue-klick', { label: '+ Neue Marke…' });
+    await warteAuf('Anmeldefenster neue-marke', async () => {
+      const s = await stand();
+      if (!s || arten(s).join() !== 'anmeldung,haupt') return null;
+      const f = await lesen();
+      return f && f.titel === 'Neue Marke' ? f : null;
+    }, 20_000);
+    const FELDER = `(() => {
+      const wert = (id) => (document.getElementById(id) || {}).value || '';
+      const k = [...document.querySelectorAll('#knoepfe button')].find((b) => b.dataset.knopf === 'anlegen');
+      return { name: wert('feld-markenname'), kurz: wert('feld-kurzname'), gesperrt: k ? k.disabled : null };
+    })()`;
+    const tippe = (id, wert) => js('anmeldung', `(() => {
+      const feld = document.getElementById(${JSON.stringify(id)});
+      feld.value = ${JSON.stringify(wert)};
+      feld.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await tippe('feld-markenname', 'Marke C');
+    const vorschlag13 = await js('anmeldung', FELDER);
+    await tippe('feld-kurzname', 'marke-b');
+    const falsch13 = await js('anmeldung', FELDER);
+    await tippe('feld-kurzname', 'markec');
+    const richtig13 = await js('anmeldung', FELDER);
+    await schlaf(300);
+    await bild('anmeldung', '13d-neue-marke.png');
+    await druecke('Anlegen');
+    const k13d = await wartenOderNicht('Knopf Marke C', async () => {
+      const s = await stand();
+      if (!s || arten(s).join() !== 'haupt') return null;
+      const k = await knopf();
+      return k && k.text === 'Marke C' && !k.disabled ? { s, k } : null;
+    }, 30_000);
+    const markec13 = ['ideas', 'marketing', 'sales', 'verwaltung'];
+    const r13d = await wartenOderNicht('Reiter von markec', async () => { const r = await reiter(); return r && nurErlaubt(r, markec13) ? r : null; }, 30_000);
+    await schlaf(800);
+    await bild('haupt', '13e-knopf-markec.png');
+    punkt('13d', '"+ Neue Marke…": Kurzname folgt dem Namen, "marke-b" sperrt "Anlegen"; markec angelegt, Fenster zu, App auf "Marke C", gleiche Prozess-ID, Marketing wieder da',
+      zeilenText(menue13d) === 'Marke B*,VibeMind,|,+ Neue Marke…' && Boolean(vorschlag13) && vorschlag13.kurz === 'markec' && vorschlag13.gesperrt === false
+        && Boolean(falsch13) && falsch13.gesperrt === true && Boolean(richtig13) && richtig13.gesperrt === false
+        && Boolean(k13d) && k13d.s.pid === pid13 && Boolean(r13d) && r13d.sichtbar.includes('marketing'),
+      `Vorschlag ${vorschlag13 ? vorschlag13.kurz : '?'}; marke-b ${falsch13 && falsch13.gesperrt ? 'gesperrt' : 'NICHT gesperrt'}; `
+        + `Knopf: ${k13d ? k13d.k.text : 'FEHLT'}; Prozess ${k13d && k13d.s.pid === pid13 ? 'derselbe' : 'ANDERER'}; `
+        + `sichtbar ${r13d ? r13d.sichtbar.join(',') : 'FEHLT'}`);
+
     // 8 ─ der Zugangsdienst ist weg
     await appBeenden();
     await vorschauBeenden();
@@ -726,6 +870,7 @@ async function lauf() {
     durchsuche(ordner, suche, 'Passwort');
     durchsuche(userData, klartext, 'Anmeldung im Klartext');
     if (fs.existsSync(profilAda)) durchsuche(profilAda, klartext, 'Anmeldung im Klartext');
+    if (fs.existsSync(profilVorschau)) durchsuche(profilVorschau, klartext, 'Anmeldung im Klartext');
     // Die Ausgabe des Probedienstes (stdout und stderr): nur "probe <status> <ueber>", kein Passwort, kein
     // Schluessel, keine Anmeldung, keine Adresse
     await probeBeenden();

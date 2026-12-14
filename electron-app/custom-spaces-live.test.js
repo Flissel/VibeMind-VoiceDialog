@@ -280,3 +280,24 @@ test('a rebuilt tab keeps its place in the strip, and the navigator is told when
     assert.deepEqual(w.synced, ['custom-eins'], 'not for a space the person is not in');
     assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing', 'custom-eins', 'custom-zwei']);
 });
+
+test('another brand: nachtragen adds the external spaces the start did not describe, with tab, scene entry and turn', async () => {
+    const list = [SALES];
+    const w = world({ list });
+    assert.deepEqual([...await w.window.VibeExternalSpaces.nachtragen()], [], 'nothing before install');
+    await w.settle();
+    assert.deepEqual(w.tabs(), ['ideas', 'sales']);
+    list.push(MARKETING);
+    assert.deepEqual([...await w.window.VibeExternalSpaces.nachtragen()], ['marketing']);
+    assert.deepEqual(w.tabs(), ['ideas', 'sales', 'marketing']);
+    const entry = w.app.spaces.marketing;
+    assert.ok(entry && entry.external);
+    assert.ok(w.scene.children.includes(entry.group));
+    w.tab('marketing').onclick();
+    assert.deepEqual(w.switches.map((s) => [s.id, s.options.quelle]), [['marketing', 'tab']]);
+    assert.deepEqual([...await w.window.VibeExternalSpaces.nachtragen()], [], 'twice: nothing twice');
+    assert.equal(w.scene.children.filter((c) => c === entry.group).length, 1);
+    w.app.clock.elapsedTime = 3;
+    w.frame();
+    assert.notEqual(entry.gate.ring.rotation.y, 0, 'the turn loop knows it');
+});

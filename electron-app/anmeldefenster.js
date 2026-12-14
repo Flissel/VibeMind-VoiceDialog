@@ -7,13 +7,17 @@
  * page of the app, the Python backend or a log ever sees them.
  *
  * Modes: 'anmelden' (follows the stages of the session), 'passwort' (change the password, opened
- * from the menu while signed in) and 'kein-ziel' (the sign-in is switched on, but no access service
- * is configured: the app stays closed and says so).
+ * from the menu while signed in), 'neue-marke' (make a new brand, opened from the brand menu while
+ * signed in; closes after success, the app is then on the new brand) and 'kein-ziel' (the sign-in is
+ * switched on, but no access service is configured: the app stays closed and says so).
+ * A new brand can also be made in 'anmelden' at the choice, by an account that may make one.
  */
 const path = require('node:path');
+const { KURZNAME } = require('./marken');
 
 const MAIL_MAX = 320;
 const PASSWORT_MAX = 1024;
+const MARKENNAME_MAX = 200;
 const OPTIONEN = Object.freeze({ width: 420, height: 560, resizable: false, maximizable: false, fullscreenable: false,
   frame: false, show: false, backgroundColor: '#050510' });
 
@@ -71,6 +75,26 @@ function bauen({ BrowserWindow, ipcMain, sitzung, pfad = __dirname }) {
     if (ergebnis.ok) return bild(sitzung.zustand(), { geaendert: true });
     return bild(sitzung.zustand(), { hinweis: ergebnis.text || 'Das Passwort wurde nicht geändert.' });
   }));
+  ipcMain.handle('anmeldung:marke', nurFenster(async ({ name, kurzname }) => {
+    const z = sitzung.zustand();
+    const hier = modus === 'neue-marke' || (modus === 'anmelden' && z.stufe === 'wahl');
+    if (!hier || z.markeAnlegen !== true) return bild();
+    if (!istText(name, MARKENNAME_MAX) || !name.trim() || typeof kurzname !== 'string' || !KURZNAME.test(kurzname)) {
+      return bild(z, { hinweis: 'Bitte einen Namen und einen gültigen Kurznamen eingeben.' });
+    }
+    const dieses = fenster;
+    const ergebnis = await sitzung.markeAnlegen(name.trim(), kurzname);
+    if (!ergebnis || !ergebnis.ok) {
+      return bild(sitzung.zustand(), { hinweis: (ergebnis && ergebnis.text) || 'Die Marke konnte nicht angelegt werden.' });
+    }
+    // from the menu: done, the window closes once the answer is on its way (the app is on the new brand)
+    if (modus === 'neue-marke') {
+      setImmediate(() => {
+        if (fenster === dieses && offen()) fenster.close();
+      });
+    }
+    return bild(sitzung.zustand(), { angelegt: true });
+  }));
   ipcMain.on('anmeldung:schliessen', (event) => {
     if (offen() && event.sender === fenster.webContents) fenster.close();
   });
@@ -119,4 +143,4 @@ function bauen({ BrowserWindow, ipcMain, sitzung, pfad = __dirname }) {
   return { zeigen, schliessen, offen };
 }
 
-module.exports = { OPTIONEN, MAIL_MAX, PASSWORT_MAX, bauen };
+module.exports = { OPTIONEN, MAIL_MAX, PASSWORT_MAX, MARKENNAME_MAX, bauen };

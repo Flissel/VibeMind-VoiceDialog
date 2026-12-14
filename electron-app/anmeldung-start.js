@@ -18,6 +18,7 @@
 const path = require('node:path');
 const einstellungenLesen = require('./zugang-einstellungen').lesen;
 const { verborgeneBereiche, startBereich, mitRolle } = require('./zugang-bereiche');
+const { MARKENFAEHIG } = require('./marken');
 
 const KEIN_KONTO = Object.freeze({ an: false, mail: '', organisation: '' });
 const KEINE_MARKE = Object.freeze({ an: false, slug: '', name: '', liste: Object.freeze([]), anlegen: false });
@@ -126,6 +127,15 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     }
     const marke = markeVon(bild);
     const erlaubt = mitRolle(bild.bereiche, bild.verwalten);
+    // a picture without a slug names no brand: never a switch, only narrower (fail closed)
+    if (!marke) {
+      if (grenze.einschraenken(erlaubt)) {
+        schalterMelden();
+        const manager = externe();
+        if (manager) manager.closeDisallowed();
+      }
+      return;
+    }
     if (letzteMarke === null || marke === letzteMarke) {
       letzteMarke = marke;
       if (!grenze.einschraenken(erlaubt)) return;
@@ -157,12 +167,44 @@ function menue({ zustand, mehrereOrganisationen, tun = {} }) {
   return zeilen;
 }
 
+/**
+ * The brand menu of the title bar (renderer/marke.js) as a template for Menu.buildFromTemplate: one radio
+ * row per brand (the active one checked), with the right to make one a separator and "+ Neue Marke…", and
+ * a sentence of the session (a switch that did not work) as a grey row. Names only, never a token.
+ */
+function markeMenueVorlage({ zustand, tun = {} }) {
+  const aktiv = markeVon(zustand);
+  const zeilen = (Array.isArray(zustand.organisationen) ? zustand.organisationen : []).map(({ slug, name }) => ({
+    label: name || slug, type: 'radio', checked: slug === aktiv, click: () => tun.wechseln(slug),
+  }));
+  if (zustand.markeAnlegen === true) zeilen.push({ type: 'separator' }, { label: '+ Neue Marke…', click: () => tun.anlegen() });
+  if (zustand.meldung) {
+    if (zeilen.length) zeilen.push({ type: 'separator' });
+    zeilen.push({ label: zustand.meldung, enabled: false });
+  }
+  return zeilen;
+}
+
+/** What the main window learns about the brand (marke:zustand): einrichten().marke() and the brand-aware spaces. */
+function markeFuerSeite(marke, markenfaehig = MARKENFAEHIG) {
+  const m = marke && marke.an ? marke : KEINE_MARKE;
+  return {
+    an: m.an === true,
+    slug: typeof m.slug === 'string' ? m.slug : '',
+    name: typeof m.name === 'string' ? m.name : '',
+    liste: (Array.isArray(m.liste) ? m.liste : []).map(({ slug, name }) => ({ slug, name })),
+    anlegen: m.anlegen === true,
+    markenfaehig: [...markenfaehig],
+  };
+}
+
 /** Switched on without an access service: there is nothing to sign in to, the window only says so. */
 function ruhendeSitzung() {
   const leer = () => ({ stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false, markeAnlegen: false });
   const nichts = async () => leer();
   return {
     starten: nichts, erneutVersuchen: nichts, anmelden: nichts, organisationWaehlen: nichts, andereOrganisation: nichts,
+    organisationWechseln: nichts, markeAnlegen: async () => ({ ok: false, text: '' }),
     abmelden: async () => {}, passwortAendern: async () => ({ ok: false, art: 'nicht-erreichbar', text: '' }),
     bearer: () => '', zustand: leer, beobachten: () => () => {}, stoppen() {},
   };
@@ -180,6 +222,7 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
   let speicher = null;
   let sitzung = null;
   let fenster = null;
+  let wechselLaeuft = false;
   if (an) {
     if (mitDienst) {
       speicher = teile.speicher || require('./zugang-speicher').bauen({ safeStorage, ordner: path.join(app.getPath('userData'), 'zugang') });
@@ -250,6 +293,45 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
       });
       Menu.buildFromTemplate(vorlage).popup({ window: hauptfenster });
     },
+    /**
+     * The brand menu at the button of the title bar. A switch tells the main window first that it runs
+     * (marke_stand, the button says "Wechsle…") and afterwards how it went; the new brand itself comes
+     * with marke_geaendert (beiAenderung). One switch at a time. "+ Neue Marke…" opens the sign-in
+     * window in the stage neue-marke.
+     */
+    markeMenue(hauptfenster) {
+      if (!mitDienst || !hauptfenster || hauptfenster.isDestroyed()) return;
+      const zustand = sitzung.zustand();
+      if (zustand.stufe !== 'angemeldet') return;
+      const senden = (nachricht) => {
+        if (!hauptfenster.isDestroyed()) hauptfenster.webContents.send('python-message', nachricht);
+      };
+      const vorlage = markeMenueVorlage({
+        zustand,
+        tun: {
+          wechseln: (slug) => {
+            if (wechselLaeuft || slug === markeVon(sitzung.zustand())) return;
+            wechselLaeuft = true;
+            senden({ type: 'marke_stand', wechselt: true, meldung: '' });
+            let lauf;
+            try {
+              lauf = Promise.resolve(sitzung.organisationWechseln(slug));
+            } catch (_) {
+              lauf = Promise.resolve(sitzung.zustand());
+            }
+            lauf.catch(() => sitzung.zustand())
+              .then((bild) => {
+                wechselLaeuft = false;
+                senden({ type: 'marke_stand', wechselt: false, meldung: bild && typeof bild.meldung === 'string' ? bild.meldung : '' });
+              });
+          },
+          anlegen: () => {
+            fenster.zeigen('neue-marke', hauptfenster);
+          },
+        },
+      });
+      Menu.buildFromTemplate(vorlage).popup({ window: hauptfenster });
+    },
     /** For section 3 (services): the valid sign-in of this run, or ''. */
     bearer: () => (mitDienst ? sitzung.bearer() : ''),
     stoppen() {
@@ -258,4 +340,4 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
   };
 }
 
-module.exports = { KEIN_KONTO, KEINE_MARKE, erlaubnis, vorDemStart, nachDemFenster, neuStarten, beiAenderung, menue, ruhendeSitzung, einrichten };
+module.exports = { KEIN_KONTO, KEINE_MARKE, erlaubnis, vorDemStart, nachDemFenster, neuStarten, beiAenderung, menue, markeMenueVorlage, markeFuerSeite, ruhendeSitzung, einrichten };

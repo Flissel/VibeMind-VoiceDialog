@@ -280,7 +280,7 @@ function followCustomSpaces({ env = process.env, logger = console, manager = nul
 }
 
 // Messages only the main process sends; a line of the Python backend must not pass for one.
-const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status', 'space_switches_changed', 'marke_geaendert']);
+const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status', 'space_switches_changed', 'marke_geaendert', 'marke_stand']);
 
 /** False for a message of the Python backend that claims a type only the main process may send. */
 function pythonMayForward(message) {
@@ -591,19 +591,34 @@ function withAuthorization(requestHeaders, header) {
 /** The name of the header that carries the active brand (marken.js). */
 const KOPF_ORGANISATION = 'X-VibeMind-Organisation';
 
-/** Sets the active brand; one the page sent itself (any case) is replaced, so the page cannot pick another. */
-function withOrganisation(requestHeaders, slug) {
-  const rest = Object.fromEntries(Object.entries(requestHeaders || {}).filter(([name]) => name.toLowerCase() !== KOPF_ORGANISATION.toLowerCase()));
-  return { ...rest, [KOPF_ORGANISATION]: slug };
+/** The headers without any X-VibeMind-Organisation (any case). */
+function withoutOrganisation(requestHeaders) {
+  return Object.fromEntries(Object.entries(requestHeaders || {}).filter(([name]) => name.toLowerCase() !== KOPF_ORGANISATION.toLowerCase()));
 }
 
-/** The headers a request of a space's own page gets from the main process: the sign-in or key, and the brand. */
+/** Sets the active brand; one the page sent itself (any case) is replaced, so the page cannot pick another. */
+function withOrganisation(requestHeaders, slug) {
+  return { ...withoutOrganisation(requestHeaders), [KOPF_ORGANISATION]: slug };
+}
+
+/**
+ * The headers a request of a space's own page gets from the main process: the sign-in or key, and the brand.
+ * A space with the sign-in never passes on an X-VibeMind-Organisation of its page: only the app sets one,
+ * and only for a brand-aware space with an active brand.
+ */
 function mainHeaders(requestHeaders, auth) {
+  const eigene = auth.art === 'anmeldung' ? withoutOrganisation(requestHeaders) : requestHeaders;
   const header = auth.header();
-  if (!header) return requestHeaders;
+  if (!header) return eigene;
   const slug = auth.kopfOrganisation ? auth.kopfOrganisation() : '';
-  const withAuth = withAuthorization(requestHeaders, header);
+  const withAuth = withAuthorization(eigene, header);
   return slug ? withOrganisation(withAuth, slug) : withAuth;
+}
+
+/** The headers of any request to a space's origin: its own page gets mainHeaders, another page nothing added. */
+function headersFor(details, auth) {
+  if (fromOwnPage(details, auth.origins)) return mainHeaders(details.requestHeaders, auth);
+  return auth.art === 'anmeldung' ? withoutOrganisation(details.requestHeaders) : details.requestHeaders;
 }
 
 /** The address of Verwaltung with the active brand preselected (`org=`); without a brand the plain address. */
@@ -839,7 +854,7 @@ class ExternalSpaceManager {
       // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
       // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
       view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        callback({ requestHeaders: fromOwnPage(details, auth.origins) ? mainHeaders(details.requestHeaders, auth) : details.requestHeaders });
+        callback({ requestHeaders: headersFor(details, auth) });
       });
       this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
     }

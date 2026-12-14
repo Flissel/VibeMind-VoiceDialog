@@ -106,7 +106,7 @@ const AgentFarmManager = require('./agentfarm-manager');
 // MiroFish Integration
 const MiroFishManager = require('./mirofish-manager');
 const { ExternalSpaceManager, describeForRenderer, followCustomSpaces, pythonMayForward, allSpaceIds } = require('./external-spaces');
-const { einrichten: anmeldungEinrichten, KEIN_KONTO } = require('./anmeldung-start');
+const { einrichten: anmeldungEinrichten, KEIN_KONTO, markeFuerSeite } = require('./anmeldung-start');
 const { verborgeneBereiche, startBereich } = require('./zugang-bereiche');
 const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
@@ -2238,6 +2238,11 @@ function setupIpcHandlers() {
     ipcMain.handle('konto:zustand', (event) => (vomHauptfenster(event) && anmeldung ? anmeldung.konto() : KEIN_KONTO));
     ipcMain.on('konto:menue', (event) => {
         if (vomHauptfenster(event) && anmeldung) anmeldung.kontoMenue(mainWindow);
+    });
+    // The brand button of the title bar (renderer/marke.js): names and slugs, and the brand menu.
+    ipcMain.handle('marke:zustand', (event) => markeFuerSeite(vomHauptfenster(event) && anmeldung ? anmeldung.marke() : null));
+    ipcMain.on('marke:menue', (event) => {
+        if (vomHauptfenster(event) && anmeldung) anmeldung.markeMenue(mainWindow);
     });
 
     // The local page "Auftraege" reads the project manager (pm-data.js) and Schedule, Research and

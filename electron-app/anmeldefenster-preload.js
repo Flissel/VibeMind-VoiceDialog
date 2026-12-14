@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('anmeldung', {
     erneut: () => ipcRenderer.invoke('anmeldung:erneut'),
     abmelden: () => ipcRenderer.invoke('anmeldung:abmelden'),
     passwort: (alt, neu) => ipcRenderer.invoke('anmeldung:passwort', { alt, neu }),
+    // a new brand (stage neue-marke): its name and short name, checked again in the main process
+    markeAnlegen: (name, kurzname) => ipcRenderer.invoke('anmeldung:marke', { name, kurzname }),
     schliessen: () => ipcRenderer.send('anmeldung:schliessen'),
     beiAenderung: (fn) => {
         ipcRenderer.on('anmeldung:geaendert', (_event, bild) => fn(bild));

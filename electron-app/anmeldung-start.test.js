@@ -293,6 +293,24 @@ test('beiAenderung: the first picture without a known brand only notes it', () =
     assert.deepEqual(app.rufe, []);
 });
 
+test('beiAenderung: a picture without a slug is no switch, it only narrows (fail closed)', () => {
+    const { sitzung, app, grenze, gesendet, manager } = wechselAufbau(bild('angemeldet', ['ideas', 'sales']), ['ideas', 'sales']);
+    const ohneSlug = (bereiche) => ({ ...bild('angemeldet', bereiche), organisation: { slug: '', name: 'Ohne' } });
+    sitzung.melde(ohneSlug(['ideas', 'sales', 'marketing']));
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales'], 'nothing wider');
+    assert.deepEqual(gesendet, []);
+    assert.deepEqual(manager.rufe, []);
+    sitzung.melde({ ...ohneSlug(['ideas']), organisation: null });
+    assert.deepEqual(grenze.liste(), ['ideas'], 'narrower still works');
+    assert.ok(!gesendet.some(([, n]) => n.type === 'marke_geaendert'), 'never a brand message');
+    assert.deepEqual(manager.rufe, ['closeDisallowed']);
+    // the brand of before is still the one compared with: back to acme is no switch either
+    sitzung.melde(bild('angemeldet', ['ideas', 'sales']));
+    assert.deepEqual(grenze.liste(), ['ideas']);
+    assert.ok(!gesendet.some(([, n]) => n.type === 'marke_geaendert'));
+    assert.deepEqual(app.rufe, []);
+});
+
 test('beiAenderung: a switch before the main window and the spaces exist breaks nothing', () => {
     const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
     const grenze = erlaubnis();
@@ -493,7 +511,7 @@ test('preload and page: the account button is there, hidden until the sign-in is
 
 test('every test file of the sign-in runs with the unit tests', () => {
     const skript = JSON.parse(read('package.json')).scripts['test:unit'];
-    for (const datei of ['zugang-einstellungen', 'zugang-client', 'rechnerstart', 'zugang-speicher', 'zugang-sitzung', 'zugang-bereiche', 'anmeldefenster', 'anmeldung-start', 'marken']) {
+    for (const datei of ['zugang-einstellungen', 'zugang-client', 'rechnerstart', 'zugang-speicher', 'zugang-sitzung', 'zugang-bereiche', 'anmeldefenster', 'anmeldung-start', 'marken', 'marke-menue']) {
         assert.ok(skript.split(/\s+/).includes(datei + '.test.js'), datei);
     }
 });

@@ -442,6 +442,21 @@ contextBridge.exposeInMainWorld('vibemind', {
     // the account button of the title bar, with the sign-in on (anmeldung-start.js): { an, mail, organisation }
     getKonto: () => ipcRenderer.invoke('konto:zustand'),
     kontoMenue: () => ipcRenderer.send('konto:menue'),
+    // the brand button of the title bar (renderer/marke.js): { an, slug, name, liste, anlegen, markenfaehig }, and its menu
+    getMarke: () => ipcRenderer.invoke('marke:zustand'),
+    markeMenue: () => ipcRenderer.send('marke:menue'),
+    // another brand is active (main process only, anmeldung-start.js beiAenderung): { marke: { slug, name } }
+    onMarkeGeaendert: (callback) => {
+        ipcRenderer.on('python-message', (_event, message) => {
+            if (message && message.type === 'marke_geaendert') callback(message);
+        });
+    },
+    // a switch from the brand menu runs ({ wechselt: true }) or is over ({ wechselt: false, meldung })
+    onMarkeStand: (callback) => {
+        ipcRenderer.on('python-message', (_event, message) => {
+            if (message && message.type === 'marke_stand') callback(message);
+        });
+    },
     // Blue Rose panel: "Was soll ich als Nächstes tun?" -> { ok, text } (blue-rose-data.js)
     blueRoseRecommend: (place) => ipcRenderer.invoke('blue-rose:recommend', place),
     showExternalSpace: (id) => ipcRenderer.send('show-external-space', id),

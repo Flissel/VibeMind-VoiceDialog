@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const THREE = require('./renderer/lib/three.min.js');
 const { hiddenSpaces } = require('./space-switches');
-const { apply } = require('./renderer/space-switches');
+const { apply, zeigen, abgleichen, auffrischen } = require('./renderer/space-switches');
 const { pickSpace } = require('./renderer/space-pick');
 
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
@@ -135,6 +135,63 @@ test('switched off: no tab, out of the scene, objects kept, not clickable', () =
     assert.equal(doc.tabs.clawport.attrs['aria-hidden'], 'true');
     assert.equal(doc.tabs.ideas.hidden, false);
     assert.equal(pickSpace(ray, app.spaces, 'ideas'), null, 'no click opens it');
+});
+
+test('another brand with more spaces: abgleichen shows again what is no longer hidden, and hides what now is', () => {
+    const scene = new THREE.Scene();
+    const board = new THREE.Group();
+    scene.add(board);
+    const tor = new THREE.Group();
+    scene.add(tor);
+    const app = { scene, spaces: { ideas: { objects: [] }, marketing: { group: board, objects: [board] }, sales: { group: tor, objects: [tor] } } };
+    const doc = fakeDoc(['ideas', 'marketing', 'sales']);
+    for (const tab of Object.values(doc.tabs)) {
+        tab.removeAttribute = function (k) { delete this.attrs[k]; };
+        tab.style.removeProperty = function (name) { delete this.props[name]; };
+    }
+    const rules = pageRules();
+
+    apply(app, doc, ['marketing']);
+    assert.equal(board.parent, null);
+    // the next brand grants marketing and takes sales away
+    assert.deepEqual(abgleichen(app, doc, ['sales']), { versteckt: ['sales'], gezeigt: ['marketing'] });
+    assert.equal(app.spaces.marketing.hidden, false);
+    assert.equal(board.parent, scene, 'back in the scene where it was');
+    assert.equal(doc.tabs.marketing.hidden, false);
+    assert.equal(doc.tabs.marketing.attrs['aria-hidden'], undefined);
+    assert.equal(computedDisplay(doc.tabs.marketing, rules), 'flex', 'the tab is really shown again');
+    assert.equal(app.spaces.sales.hidden, true);
+    assert.equal(tor.parent, null);
+    assert.equal(computedDisplay(doc.tabs.sales, rules), 'none');
+
+    // the same list twice changes nothing, and nothing goes into the scene twice
+    assert.deepEqual(abgleichen(app, doc, ['sales']), { versteckt: ['sales'], gezeigt: [] });
+    assert.equal(scene.children.filter((c) => c === board).length, 1);
+    assert.equal(tor.parent, null);
+    // a space never hidden is not touched by zeigen
+    assert.deepEqual(zeigen(app, doc, ['ideas', 'gibt-es-nicht']), []);
+});
+
+test('marke_geaendert: new external spaces first, then the switches anew, then away from a hidden space', async () => {
+    const rufe = [];
+    const app = {
+        spaces: { ideas: { objects: [] }, sales: { objects: [] } }, currentSpace: 'sales',
+        navigateToSpace: (id, options) => { rufe.push(['navigate', id, options.quelle]); app.currentSpace = id; return true; },
+    };
+    const doc = fakeDoc(['ideas', 'sales']);
+    const bridge = {
+        getSpaceSwitches: async () => { rufe.push('switches'); return ['sales']; },
+        getStartSpace: async () => 'ideas',
+    };
+    const extern = { nachtragen: async () => { rufe.push('nachtragen'); app.spaces.marketing = { objects: [] }; return ['marketing']; } };
+    await auffrischen({ bridge, app, doc, extern });
+    assert.deepEqual(rufe, ['nachtragen', 'switches', ['navigate', 'ideas', 'anmeldung']]);
+    assert.equal(app.spaces.sales.hidden, true);
+    assert.notEqual(app.spaces.marketing.hidden, true);
+    // without the external part (an older page) the switches still follow
+    rufe.length = 0;
+    await auffrischen({ bridge, app, doc, extern: null });
+    assert.deepEqual(rufe, ['switches']);
 });
 
 test('the scene does not enter a space switched off, by any way; key cycling skips it', () => {

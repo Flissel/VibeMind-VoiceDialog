@@ -703,6 +703,34 @@ test('the view sends X-VibeMind-Organisation only for a brand-aware space, and o
     assert.equal(leer.state.loads[0][1].headers['X-VibeMind-Organisation'], undefined);
 });
 
+test('a space with the sign-in never passes on an X-VibeMind-Organisation of its page', () => {
+    const own = 'https://marketing.example.test/mockup/';
+    const send = (view, details) => { let sent; view.hooks[0].handler(details, (r) => { sent = r; }); return sent.requestHeaders; };
+    const vonDort = { resourceType: 'xhr', webContents: { getURL: () => own }, frame: { url: own } };
+    const seiteSchickt = { 'X-VIBEMIND-ORGANISATION': 'markeb', 'x-vibemind-organisation': 'markec', Accept: '*/*' };
+
+    // Welle 0: Marketing is not brand-aware, so the app sets none, and the page's goes too
+    const leer = markenManager({ slug: 'vibemind' });
+    leer.manager.show('marketing');
+    assert.deepEqual(send(leer.electron.made[0], { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', Authorization: 'Bearer a1' });
+
+    // brand-aware without a brand: absent
+    const { electron, manager, state } = markenManager({ liste: ['marketing'], slug: '' });
+    manager.show('marketing');
+    const view = electron.made[0];
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', Authorization: 'Bearer a1' });
+    // with a brand: only the app's own
+    state.slug = 'vibemind';
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*', Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'vibemind' });
+    // no sign-in right now: no Authorization, and still none of the page
+    const ohne = markenManager({ liste: ['marketing'], slug: 'vibemind' });
+    ohne.manager._bearer = () => '';
+    ohne.manager.show('marketing');
+    assert.deepEqual(send(ohne.electron.made[0], { ...vonDort, requestHeaders: { ...seiteSchickt } }), { Accept: '*/*' });
+    // a request of another page to the space's origin: not passed on either
+    assert.deepEqual(send(view, { requestHeaders: { ...seiteSchickt }, resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } }), { Accept: '*/*' });
+});
+
 test('Verwaltung folgt der Marke', () => {
     const { electron, manager, state } = markenManager({ slug: 'vibemind', erlaubt: ['verwaltung', 'sales', 'marketing'] });
     manager.show('verwaltung');

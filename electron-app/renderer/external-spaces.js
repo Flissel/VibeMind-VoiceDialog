@@ -8,6 +8,9 @@
  *
  * Custom spaces (ids "custom-…") may come, change or go while the app runs: the main process sends
  * `external_spaces_changed` with the new list, and only the custom entries of it are applied here.
+ *
+ * Another brand may grant spaces the start did not describe (they have no tab at all): nachtragen asks
+ * for the list again and adds what is missing (called by space-switches.js on marke_geaendert).
  */
 (function (root) {
     'use strict';
@@ -279,6 +282,24 @@
         });
     }
 
+    /**
+     * Adds the spaces of the current list that the scene does not have yet (a wider brand). Spaces already
+     * there stay as they are; showing a hidden one again is space-switches.js's part. Returns the ids added.
+     */
+    async function nachtragen() {
+        const bridge = root.vibemind;
+        if (!state.installed || !bridge || typeof bridge.getExternalSpaces !== 'function') return [];
+        const list = await bridge.getExternalSpaces();
+        const added = [];
+        for (const space of Array.isArray(list) ? list : []) {
+            if (!space || typeof space.id !== 'string' || state.app.spaces[space.id]) continue;
+            if (!addSpace(state.app, state.THREE, space)) continue;
+            state.list = state.list.filter((entry) => entry.id !== space.id).concat(space);
+            added.push(space.id);
+        }
+        return added;
+    }
+
     async function install() {
         const bridge = root.vibemind;
         if (!bridge || !bridge.getExternalSpaces) return [];
@@ -316,7 +337,7 @@
         return list;
     }
 
-    const api = { sceneEntry, buildGate, addTab, addSpace, removeSpace, install };
+    const api = { sceneEntry, buildGate, addTab, addSpace, removeSpace, nachtragen, install };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
     } else {

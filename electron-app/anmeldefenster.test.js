@@ -93,7 +93,7 @@ test('the page cannot navigate away and cannot open windows', () => {
 
 test('only the sign-in window itself may use its channels', async () => {
     const { e, sitzung, fenster, ruf } = aufbau();
-    const kanaele = ['anmeldung:zustand', 'anmeldung:anmelden', 'anmeldung:organisation', 'anmeldung:andere', 'anmeldung:erneut', 'anmeldung:abmelden', 'anmeldung:passwort'];
+    const kanaele = ['anmeldung:zustand', 'anmeldung:anmelden', 'anmeldung:organisation', 'anmeldung:andere', 'anmeldung:erneut', 'anmeldung:abmelden', 'anmeldung:passwort', 'anmeldung:marke'];
     assert.deepEqual(Object.keys(e.handler).sort(), [...kanaele].sort());
     for (const kanal of kanaele) await assert.rejects(ruf(kanal, { mail: 'a@example.invalid', passwort: 'x' }, {}), /nicht erlaubt/, 'no window open: ' + kanal);
     fenster.zeigen();
@@ -210,7 +210,7 @@ test('the preload runs in the sandbox and gives the page its own calls only', ()
     assert.equal(exposed.length, 1);
     assert.equal(exposed[0].name, 'anmeldung');
     assert.deepEqual(Object.keys(exposed[0].api).sort(),
-        ['abmelden', 'andereOrganisation', 'anmelden', 'beiAenderung', 'erneut', 'organisation', 'passwort', 'schliessen', 'zustand']);
+        ['abmelden', 'andereOrganisation', 'anmelden', 'beiAenderung', 'erneut', 'markeAnlegen', 'organisation', 'passwort', 'schliessen', 'zustand']);
     exposed[0].api.anmelden('ada@example.invalid', 'geheim');
     exposed[0].api.passwort('alt', 'neu');
     // the objects come from the other context, so compare what they hold, not their prototype
