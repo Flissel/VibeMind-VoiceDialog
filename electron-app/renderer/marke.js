@@ -13,13 +13,18 @@
  * - A switcher with a menu, another brand than vibemind, a space that is not brand-aware: #titlebar-space
  *   gets the hint " · Daten hier gelten noch für alle Marken" (data-marke-hinweis, drawn by titlebar.css
  *   after its text, so the text that other scripts write there stays theirs). The Desktop space never;
- *   a member of one brand only never either (there is nothing to switch).
+ *   a member of one brand only never either (there is nothing to switch); the spaces in FOLGT_DER_MARKE
+ *   never either: Verwaltung already follows the brand (external-spaces.js gives its address org=<slug>
+ *   and reloads it on a switch). The hint is drawn again on every arrival in a space
+ *   (vibemind:space-arrived), so it goes when Verwaltung is entered and comes back when it is left.
  */
 (function (root) {
     'use strict';
 
     const HEIMAT = 'vibemind';
     const HINWEIS = 'Daten hier gelten noch für alle Marken';
+    // spaces that follow the brand on their own, outside the brand-aware list (markenfaehig)
+    const FOLGT_DER_MARKE = Object.freeze(['verwaltung']);
     const WECHSLE = 'Wechsle…';
     const FEHLGESCHLAGEN = 'Wechsel fehlgeschlagen';
     const FEHLGESCHLAGEN_MS = 4000;
@@ -36,7 +41,7 @@
         if (!marke || !marke.an || !marke.slug || marke.slug === HEIMAT || !mitMenue(marke)) return '';
         if (typeof space !== 'string' || !space || space === 'desktop') return '';
         const liste = Array.isArray(marke.markenfaehig) ? marke.markenfaehig : [];
-        return liste.includes(space) ? '' : HINWEIS;
+        return liste.includes(space) || FOLGT_DER_MARKE.includes(space) ? '' : HINWEIS;
     }
 
     /** What the button shows: { hidden, text, disabled, menue, title }. */
@@ -143,7 +148,7 @@
         return true;
     }
 
-    const api = { HINWEIS, FEHLGESCHLAGEN, mitMenue, hinweis, knopfBild, install };
+    const api = { HINWEIS, FOLGT_DER_MARKE, FEHLGESCHLAGEN, mitMenue, hinweis, knopfBild, install };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
     } else {

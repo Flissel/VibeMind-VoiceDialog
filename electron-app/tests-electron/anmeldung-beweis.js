@@ -54,8 +54,9 @@
  *     b Wechsel auf markeb ueber das Marken-Menue: der Knopf zeigt "Marke B", ohne Neustart (gleiche Prozess-ID)
  *     v der offene Reiter Verwaltung folgt dem Wechsel: seine Adresse endet auf ?app=1&org=markeb, die Seite hat
  *       markeb vorgewaehlt
- *     c die Reiter folgen den Bereichen von markeb (ideas, sales, Verwaltung; Marketing weg); #titlebar-space
- *       traegt den Hinweis "Daten hier gelten noch für alle Marken"
+ *     c die Reiter folgen den Bereichen von markeb (ideas, sales, Verwaltung; Marketing weg); ueber der offenen
+ *       Verwaltung (sie folgt der Marke) traegt #titlebar-space keinen Hinweis; nach dem Wechsel auf ideas traegt
+ *       es den Hinweis "Daten hier gelten noch für alle Marken"
  *     d "+ Neue Marke…" oeffnet das Anmeldefenster in der Stufe neue-marke: der Kurzname folgt dem Namen,
  *       "marke-b" sperrt "Anlegen"; angelegt wird markec, das Fenster schliesst, die App ist auf "Marke C",
  *       gleiche Prozess-ID, Marketing ist wieder da (breiter als markeb)
@@ -866,15 +867,35 @@ async function lauf() {
         + `danach ${w13v ? `${w13v.frage}, vorgewaehlt ${w13v.vorgewaehlt || 'keine'}` : 'keine Seite'}; `
         + `Bilder vorher ${bild13vVorher}, danach ${bild13vNachher}`);
 
-    // c ─ die Reiter folgen den Bereichen von markeb
+    // c ─ die Reiter folgen den Bereichen von markeb; der Hinweis fehlt ueber der Verwaltung (sie folgt der Marke)
+    //     und steht da, sobald ein Bereich offen ist, der der Marke noch nicht folgt (ideas)
+    const HINWEIS13 = 'Daten hier gelten noch für alle Marken';
+    const raum = () => js('haupt', `(() => (window.multiverseApp && window.multiverseApp.currentSpace) || '')()`);
     const markeb13 = ['ideas', 'sales', 'verwaltung'];
     const r13c = await wartenOderNicht('Reiter von markeb', async () => { const r = await reiter(); return r && nurErlaubt(r, markeb13) ? r : null; }, 30_000);
-    const k13c = await knopf();
+    const raum13cVerwaltung = await raum();
+    const k13cVerwaltung = await knopf();
+    await schlaf(800);
+    await bild('haupt', '13c2-verwaltung-ohne-hinweis.png');
+    const reiter13cIdeas = await js('haupt', `(() => {
+      const reiter = document.getElementById('tab-ideas');
+      if (reiter) reiter.click();
+      return Boolean(reiter);
+    })()`);
+    const k13c = await wartenOderNicht('Hinweis ueber ideas', async () => {
+      const k = await knopf();
+      return (await raum()) === 'ideas' && k && k.hinweis === HINWEIS13 ? k : null;
+    }, 30_000);
+    const raum13cIdeas = await raum();
     await schlaf(800);
     await bild('haupt', '13c-reiter-markeb.png');
-    punkt('13c', 'Reiter nach den Bereichen von markeb (Marketing weg), Hinweis "Daten hier gelten noch für alle Marken" in der Titelleiste',
-      Boolean(r13c) && !r13c.sichtbar.includes('marketing') && Boolean(k13c) && k13c.hinweis === 'Daten hier gelten noch für alle Marken',
-      `sichtbar ${r13c ? r13c.sichtbar.join(',') : ((await reiter()) || { sichtbar: [] }).sichtbar.join(',')}; Hinweis: ${k13c && k13c.hinweis ? k13c.hinweis : 'keiner'}`);
+    punkt('13c', 'Reiter nach den Bereichen von markeb (Marketing weg); ueber der Verwaltung kein Hinweis, ueber ideas der Hinweis "Daten hier gelten noch für alle Marken" in der Titelleiste',
+      Boolean(r13c) && !r13c.sichtbar.includes('marketing')
+        && raum13cVerwaltung === 'verwaltung' && Boolean(k13cVerwaltung) && !k13cVerwaltung.hinweis
+        && reiter13cIdeas === true && Boolean(k13c) && raum13cIdeas === 'ideas' && k13c.hinweis === HINWEIS13,
+      `sichtbar ${r13c ? r13c.sichtbar.join(',') : ((await reiter()) || { sichtbar: [] }).sichtbar.join(',')}; `
+        + `offen ${raum13cVerwaltung || 'keiner'}: Hinweis ${k13cVerwaltung && k13cVerwaltung.hinweis ? k13cVerwaltung.hinweis : 'keiner'}; `
+        + `danach offen ${raum13cIdeas || 'keiner'}: Hinweis ${k13c && k13c.hinweis ? k13c.hinweis : 'keiner'}`);
 
     // d ─ "+ Neue Marke…" legt markec an und wechselt dorthin
     const menue13d = await markeMenue();

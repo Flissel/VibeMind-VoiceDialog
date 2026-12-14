@@ -262,6 +262,9 @@ test('hinweis: another brand than vibemind on a space that is not brand-aware; n
     assert.equal(marke.hinweis({ ...b, markenfaehig: ['sales'] }, 'sales'), '', 'a brand-aware space: no hint');
     assert.equal(marke.hinweis(b, ''), '');
     assert.equal(marke.hinweis({ ...b, an: false }, 'sales'), '');
+    // Verwaltung already follows the brand (its address carries org=<slug>, reloaded on a switch)
+    assert.equal(marke.hinweis(b, 'verwaltung'), '', 'Verwaltung follows the brand: no hint');
+    assert.deepEqual([...marke.FOLGT_DER_MARKE], ['verwaltung']);
 });
 
 test('the hint sits on #titlebar-space and follows the space and the brand', async () => {
@@ -278,6 +281,16 @@ test('the hint sits on #titlebar-space and follows the space and the brand', asy
     win.multiverseApp.currentSpace = 'desktop';
     events['vibemind:space-arrived']({ detail: { space: 'desktop' } });
     assert.equal(doc.anker.dataset.markeHinweis, undefined, 'the Desktop space never');
+    // into Verwaltung the hint goes, out of it the hint comes back: it follows the space, not only the brand
+    win.multiverseApp.currentSpace = 'sales';
+    events['vibemind:space-arrived']({ detail: { space: 'sales' } });
+    assert.equal(doc.anker.dataset.markeHinweis, 'Daten hier gelten noch für alle Marken');
+    win.multiverseApp.currentSpace = 'verwaltung';
+    events['vibemind:space-arrived']({ detail: { space: 'verwaltung' } });
+    assert.equal(doc.anker.dataset.markeHinweis, undefined, 'Verwaltung follows the brand: no hint');
+    win.multiverseApp.currentSpace = 'ideas';
+    events['vibemind:space-arrived']({ detail: { space: 'ideas' } });
+    assert.equal(doc.anker.dataset.markeHinweis, 'Daten hier gelten noch für alle Marken', 'back once Verwaltung is left');
 });
 
 // ---- the sign-in window: stage "neue-marke" ----
