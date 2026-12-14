@@ -17,7 +17,7 @@
 const path = require('node:path');
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
-const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('./custom-spaces');
+const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } = require('./custom-spaces');
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
@@ -91,7 +91,9 @@ const EXTERNAL_SPACES = Object.freeze([
     // A column on the right with the agent "abrechnung" (Pipeline Teil C): a page shipped with the app in a
     // view of its own, with its own bridge. The page of the service stays without one. Only a listed space
     // has this; a custom space is built from its own allow list (custom-spaces.js) and never gets it.
-    chat: { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380 },
+    // nurHeimMarke: the agent knows no brand yet and works on the data of vibemind, so the column is there
+    // only while no other brand is active (_chatOf); a switch takes it off screen (_spaltenNachWechsel).
+    chat: { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380, nurHeimMarke: true },
   },
   {
     // The admin page of the access service. A role space (zugang-bereiche.js): only for the operator and
@@ -706,11 +708,48 @@ class ExternalSpaceManager {
     return typeof url === 'string' && url.startsWith('file:');
   }
 
-  /** The chat column of a space ({ seite, preload, breite }), or null. Never for a custom space. */
+  /**
+   * The chat column of a space ({ seite, preload, breite }), or null. Never for a custom space, and a column
+   * bound to the home brand (nurHeimMarke) never while another brand is active. ownsChat asks this, so the
+   * chat of such a column is refused then (main.js abrechnung:chat-send).
+   */
   _chatOf(space) {
     const chat = space && !space.custom ? space.chat : null;
+    if (chat && chat.nurHeimMarke === true && this._slug() && this._slug() !== HEIM_MARKE) return null;
     return chat && typeof chat.seite === 'string' && typeof chat.preload === 'string' && Number.isInteger(chat.breite) && chat.breite > 0
       ? chat : null;
+  }
+
+  /**
+   * The active brand changed: every column bound to the home brand is taken off screen, closed and forgotten,
+   * so no conversation of before stays. The space on screen gets a fresh column when the new brand allows one.
+   */
+  _spaltenNachWechsel() {
+    const fenster = this.mainWindow;
+    for (const [id, entry] of this.views) {
+      const space = this.spaces.get(id);
+      const chat = space && !space.custom ? space.chat : null;
+      if (!chat || chat.nurHeimMarke !== true) continue;
+      const alt = entry.chat;
+      if (alt) {
+        if (this.column === alt) {
+          if (fenster && typeof fenster.removeBrowserView === 'function') fenster.removeBrowserView(alt);
+          this.column = null;
+        }
+        entry.chat = null;
+        try {
+          if (typeof alt.webContents.close === 'function' && !(typeof alt.webContents.isDestroyed === 'function' && alt.webContents.isDestroyed())) alt.webContents.close();
+        } catch (error) {
+          this._log.log(`[ExternalSpaces] ${id}: Spalte nicht geschlossen (${error && error.name})`);
+        }
+      }
+      if (this.visibleId === id && this._chatOf(space) && fenster && typeof fenster.addBrowserView === 'function') {
+        entry.chat = this._createChat(id);
+        fenster.addBrowserView(entry.chat);
+        this.column = entry.chat;
+      }
+    }
+    this._updateBounds();
   }
 
   /**
@@ -806,10 +845,12 @@ class ExternalSpaceManager {
    * The active brand changed (anmeldung-start.js beiAenderung): every open view of a brand-aware space
    * the person may still use, and the Verwaltung tab, load afresh from their start, so the page asks
    * again with the new brand (Verwaltung with org=<slug>). What the old page went through (its places for
-   * the way back, its landing) is forgotten: no way back leads into a page of the old brand. A view that
-   * is not open stays unopened. Returns the ids loaded again.
+   * the way back, its landing) is forgotten: no way back leads into a page of the old brand. A chat column
+   * bound to the home brand goes off screen first (_spaltenNachWechsel). A view that is not open stays
+   * unopened. Returns the ids loaded again.
    */
   neuLadenMarkenfaehig() {
+    this._spaltenNachWechsel();
     const geladen = [];
     for (const id of [...this.views.keys()]) {
       const space = this.spaces.get(id);

@@ -21,6 +21,7 @@ function harness() {
                 },
                 loadURL: async () => {}, loadFile: async () => {},
                 on() {}, openDevTools() {}, isDestroyed: () => false, send() {},
+                setWindowOpenHandler: (handler) => { this.windowOpen = handler; },
                 getURL: () => CODING,
             };
             views.push(this);
@@ -36,9 +37,10 @@ function harness() {
     return { views, FakeBrowserView, mainWindow, checked, overlayDeps };
 }
 
-function manager(h, { env = { CODING_UI_URL: CODING }, bearer = null, marke = undefined, logger = quiet } = {}) {
+function manager(h, { env = { CODING_UI_URL: CODING }, bearer = null, marke = undefined, logger = quiet, shell = undefined } = {}) {
     return new DashboardManager(h.mainWindow, {
         BrowserView: h.FakeBrowserView, env, bearer, logger, dashboardPath: 'C:/nirgends/index.html', overlayDeps: h.overlayDeps,
+        ...(shell === undefined ? {} : { shell }),
         ...(marke === undefined ? {} : { marke }),
     });
 }
@@ -229,4 +231,18 @@ test('neuLadenMarke: die offene Coding-Seite laedt neu, mit der neuen Marke; ohn
     await aus.overlayReady;
     assert.equal(aus.neuLadenMarke(), false, 'sign-in off: the page does not follow a brand');
     assert.equal(ohne.checked.length, 1);
+});
+
+test('die Coding-Ansicht oeffnet kein Fenster: eine Web-Adresse geht in den Browser, alles andere nirgends hin', () => {
+    for (const bearer of [null, () => 'w1']) {
+        const h = harness();
+        const geoeffnet = [];
+        manager(h, { bearer, shell: { openExternal: (url) => geoeffnet.push(url) } }).createView();
+        const view = h.views[0];
+        assert.equal(typeof view.windowOpen, 'function', 'a handler, with and without the sign-in');
+        for (const url of ['https://fremd.example.invalid/', 'http://127.0.0.1:8163/neu', 'file:///C:/x', 'javascript:alert(1)', 'vibemind-video://x', 'kein url']) {
+            assert.deepEqual(view.windowOpen({ url }), { action: 'deny' }, url);
+        }
+        assert.deepEqual(geoeffnet, ['https://fremd.example.invalid/', 'http://127.0.0.1:8163/neu']);
+    }
 });

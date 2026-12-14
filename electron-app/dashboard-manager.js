@@ -45,6 +45,8 @@ class DashboardManager {
   constructor(mainWindow, dependencies = {}) {
     const { BrowserView } = resolveElectronParts(dependencies, ['BrowserView']);
     this.BrowserView = BrowserView;
+    // shell only for a web address the page wants to open in a window (setWindowOpenHandler); read late
+    this._shell = dependencies.shell || null;
     this._env = dependencies.env || process.env;
     this._overlayDeps = dependencies.overlayDeps || {};
     this.overlayReady = null;
@@ -159,6 +161,15 @@ class DashboardManager {
       });
       this._log.log('[DashboardManager] Project Space: Anmeldung wird mitgegeben');
     }
+
+    // The page opens no window of its own: a web address goes to the browser, anything else (file:,
+    // javascript:, protocol handlers) nowhere, as for the external spaces (external-spaces.js).
+    this.dashboardView.webContents.setWindowOpenHandler(({ url }) => {
+      let target = null;
+      try { target = new URL(url); } catch (_) { /* not an address */ }
+      if (target && (target.protocol === 'http:' || target.protocol === 'https:')) (this._shell || require('electron').shell).openExternal(url);
+      return { action: 'deny' };
+    });
 
     this._startOverlay();
 

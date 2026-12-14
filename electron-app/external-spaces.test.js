@@ -2033,7 +2033,7 @@ function columnManager(electron, env = { ABRECHNUNG_UI_URL: 'https://abrechnung.
 
 test('abrechnung has a chat column', async () => {
     const entry = EXTERNAL_SPACES.find((s) => s.id === 'abrechnung');
-    assert.deepEqual(entry.chat, { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380 });
+    assert.deepEqual(entry.chat, { seite: 'abrechnung-chat/index.html', preload: 'abrechnung-chat-preload.js', breite: 380, nurHeimMarke: true });
 
     const electron = columnElectron(1200);
     const manager = columnManager(electron);
@@ -2149,4 +2149,73 @@ test('main process: the chat of Abrechnung only answers its own column', () => {
         'the log goes to the log file only, without console.log');
     assert.match(main, /require\('\.\/abrechnung-chat'\)\.createAbrechnungChat\(\{ env: process\.env, log: abrechnungChatLog \}\)/);
     assert.ok(main.indexOf("ipcMain.handle('abrechnung:chat-state'") > main.indexOf("ipcMain.handle('orders:pm-chat-send'"), 'next to the handlers of Aufträge');
+});
+
+// ---- Marken (Welle 1a, Fix-Runde 1): the Abrechnung column talks to an agent that knows no brand, so it is
+//      there only for the home brand (vibemind); a switch takes it off screen and brings a fresh one back ----
+
+function markenSpalte(slug) {
+    const electron = columnElectron(1200);
+    const state = { slug };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} },
+        env: { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', SALES_UI_URL: 'https://sales.example.test/' },
+        erlaubt: () => ['abrechnung', 'sales'], bearer: () => 'a1', marke: () => state.slug,
+    });
+    manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
+    return { electron, manager, state };
+}
+
+test('the Abrechnung column only for the home brand: on another brand no column, and its chat is refused', () => {
+    const b = markenSpalte('markeb');
+    assert.equal(b.manager.show('abrechnung'), true, 'the page of the service follows the brand by its header');
+    const views = b.electron.window.getBrowserViews();
+    assert.equal(views.length, 1, 'no column');
+    assert.equal(b.electron.made.length, 1, 'no column view is even made');
+    assert.equal(views[0].bounds.width, 1200, 'the page takes the whole width');
+    assert.equal(b.manager.ownsChat('abrechnung', views[0].webContents), false, 'abrechnung:chat-send asks this: refused');
+
+    for (const slug of ['vibemind', '']) {
+        const v = markenSpalte(slug);
+        v.manager.show('abrechnung');
+        const [page, chat] = v.electron.window.getBrowserViews();
+        assert.ok(chat, `column on ${slug || 'no brand'}`);
+        assert.equal(v.manager.ownsChat('abrechnung', chat.webContents), true);
+        assert.equal(page.bounds.width, 820);
+    }
+});
+
+test('a brand switch takes the column off screen; back on the home brand a fresh column, no transcript of before', () => {
+    const { electron, manager, state } = markenSpalte('vibemind');
+    manager.show('abrechnung');
+    const [page, alt] = electron.window.getBrowserViews();
+    assert.equal(manager.ownsChat('abrechnung', alt.webContents), true);
+
+    state.slug = 'markeb';
+    manager.neuLadenMarkenfaehig();
+    assert.deepEqual(electron.window.getBrowserViews(), [page], 'the column is off screen');
+    assert.equal(alt.closed, true, 'and closed: its transcript is gone');
+    assert.equal(manager.ownsChat('abrechnung', alt.webContents), false);
+    assert.equal(page.bounds.width, 1200, 'the page takes the whole width');
+
+    state.slug = 'vibemind';
+    manager.neuLadenMarkenfaehig();
+    const [seite, neu] = electron.window.getBrowserViews();
+    assert.equal(seite, page);
+    assert.ok(neu && neu !== alt, 'a fresh column, not the old one');
+    assert.equal(neu.file, path.join(__dirname, 'abrechnung-chat', 'index.html'));
+    assert.equal(manager.ownsChat('abrechnung', neu.webContents), true);
+    assert.deepEqual(neu.bounds, { x: 820, y: 75, width: 380, height: 825 });
+
+    // a column off screen (another tab open) is closed on a switch too; the next opening makes a fresh one
+    manager.show('sales');
+    state.slug = 'markeb';
+    manager.neuLadenMarkenfaehig();
+    assert.equal(neu.closed, true);
+    state.slug = 'vibemind';
+    manager.neuLadenMarkenfaehig();
+    manager.show('abrechnung');
+    const spalte = electron.window.getBrowserViews()[1];
+    assert.ok(spalte && spalte !== neu && spalte !== alt);
+    assert.equal(electron.window.getBrowserViews().length, 2);
 });
