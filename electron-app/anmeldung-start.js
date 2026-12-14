@@ -9,6 +9,7 @@
  *                          (closing it earlier would leave the app without a window, and it would quit)
  *   folgen(...)            from then on: no longer signed in -> the app starts again; a space taken
  *                          away -> it disappears at once. A space added shows after the next start.
+ *                          Another brand -> its spaces at once, without a start (beiAenderung).
  *
  * Switched off (VIBEMIND_ANMELDUNG, the default) nothing is built and every answer is the one the app
  * gave before the sign-in existed: `erlaubt()` is null, which hides nothing but the role spaces
@@ -19,6 +20,7 @@ const einstellungenLesen = require('./zugang-einstellungen').lesen;
 const { verborgeneBereiche, startBereich, mitRolle } = require('./zugang-bereiche');
 
 const KEIN_KONTO = Object.freeze({ an: false, mail: '', organisation: '' });
+const KEINE_MARKE = Object.freeze({ an: false, slug: '', name: '', liste: Object.freeze([]), anlegen: false });
 
 /**
  * The spaces the app goes by: the ones granted at the start, and of those only what is still granted.
@@ -39,6 +41,18 @@ function erlaubnis() {
       const kleiner = bleibt.length !== liste.length;
       liste = bleibt;
       return kleiner;
+    },
+    /**
+     * Another brand: its spaces replace the list, wider ones too. True when the spaces changed.
+     * With the sign-in off the list stays null.
+     */
+    wechseln(neu) {
+      if (liste === null) return false;
+      const vorher = new Set(liste);
+      const jetzt = [...neu];
+      const anders = jetzt.length !== liste.length || jetzt.some((id) => !vorher.has(id));
+      liste = jetzt;
+      return anders;
     },
   };
 }
@@ -78,22 +92,58 @@ function neuStarten(app) {
   app.quit();
 }
 
-/** Follows the session while the app runs. Returns the function that stops following. */
+/** The slug of the brand in a picture of the session, '' when it names none. */
+function markeVon(bild) {
+  const o = bild && bild.organisation;
+  return o && typeof o.slug === 'string' ? o.slug : '';
+}
+
+/**
+ * Follows the session while the app runs. Returns the function that stops following.
+ *
+ * The same brand: spaces only ever shrink (a new one shows after the next start). Another brand
+ * (organisationWechseln): its spaces replace the list, wider ones too, the brand-aware pages and the
+ * Verwaltung tab load again, and the main window is told; the app does not start again. A failed
+ * switch keeps the old brand in the picture (zugang-sitzung.js), so nothing happens here.
+ */
 function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, env = process.env, alle = () => [] }) {
+  // the brand of the last picture; null until one is known (the first picture only notes it)
+  const anfang = typeof sitzung.zustand === 'function' ? sitzung.zustand() : null;
+  let letzteMarke = anfang && anfang.stufe === 'angemeldet' ? markeVon(anfang) : null;
+  const senden = (nachricht) => {
+    const fenster = hauptfenster();
+    if (fenster && !fenster.isDestroyed()) fenster.webContents.send('python-message', nachricht);
+  };
+  const schalterMelden = () => {
+    const ids = alle();
+    const hidden = verborgeneBereiche(env, grenze.liste(), ids);
+    senden({ type: 'space_switches_changed', hidden, start: startBereich(ids, hidden) });
+  };
   return sitzung.beobachten((bild) => {
     if (bild.stufe !== 'angemeldet') {
       neuStarten(app);
       return;
     }
-    if (!grenze.einschraenken(mitRolle(bild.bereiche, bild.verwalten))) return;
-    const ids = alle();
-    const hidden = verborgeneBereiche(env, grenze.liste(), ids);
-    const fenster = hauptfenster();
-    if (fenster && !fenster.isDestroyed()) {
-      fenster.webContents.send('python-message', { type: 'space_switches_changed', hidden, start: startBereich(ids, hidden) });
+    const marke = markeVon(bild);
+    const erlaubt = mitRolle(bild.bereiche, bild.verwalten);
+    if (letzteMarke === null || marke === letzteMarke) {
+      letzteMarke = marke;
+      if (!grenze.einschraenken(erlaubt)) return;
+      schalterMelden();
+      const manager = externe();
+      if (manager) manager.closeDisallowed();
+      return;
     }
+    letzteMarke = marke;
+    grenze.wechseln(erlaubt);
+    schalterMelden();
     const manager = externe();
-    if (manager) manager.closeDisallowed();
+    if (manager) {
+      manager.closeDisallowed();
+      manager.neuLadenMarkenfaehig();
+    }
+    const name = bild.organisation && typeof bild.organisation.name === 'string' ? bild.organisation.name : '';
+    senden({ type: 'marke_geaendert', marke: { slug: marke, name } });
   });
 }
 
@@ -109,7 +159,7 @@ function menue({ zustand, mehrereOrganisationen, tun = {} }) {
 
 /** Switched on without an access service: there is nothing to sign in to, the window only says so. */
 function ruhendeSitzung() {
-  const leer = () => ({ stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false });
+  const leer = () => ({ stufe: 'offen', mail: '', organisation: null, organisationen: [], bereiche: [], meldung: '', verwalten: false, markeAnlegen: false });
   const nichts = async () => leer();
   return {
     starten: nichts, erneutVersuchen: nichts, anmelden: nichts, organisationWaehlen: nichts, andereOrganisation: nichts,
@@ -164,6 +214,19 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
       const z = sitzung.zustand();
       return { an: true, mail: z.mail, organisation: z.organisation ? z.organisation.name : '' };
     },
+    /** The active brand, the brands to choose and whether a new one may be made: names and slugs only. */
+    marke() {
+      if (!mitDienst) return { ...KEINE_MARKE, liste: [] };
+      const z = sitzung.zustand();
+      const o = z.organisation;
+      return {
+        an: true,
+        slug: o && typeof o.slug === 'string' ? o.slug : '',
+        name: o && typeof o.name === 'string' ? o.name : '',
+        liste: (Array.isArray(z.organisationen) ? z.organisationen : []).map(({ slug, name }) => ({ slug, name })),
+        anlegen: z.markeAnlegen === true,
+      };
+    },
     kontoMenue(hauptfenster) {
       if (!mitDienst || !hauptfenster || hauptfenster.isDestroyed()) return;
       const zustand = sitzung.zustand();
@@ -195,4 +258,4 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
   };
 }
 
-module.exports = { KEIN_KONTO, erlaubnis, vorDemStart, nachDemFenster, neuStarten, beiAenderung, menue, einrichten };
+module.exports = { KEIN_KONTO, KEINE_MARKE, erlaubnis, vorDemStart, nachDemFenster, neuStarten, beiAenderung, menue, ruhendeSitzung, einrichten };

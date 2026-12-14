@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { vorDemStart, nachDemFenster, beiAenderung, neuStarten, menue, erlaubnis, einrichten } = require('./anmeldung-start');
+const { vorDemStart, nachDemFenster, beiAenderung, neuStarten, menue, erlaubnis, einrichten, ruhendeSitzung } = require('./anmeldung-start');
 const konto = require('./renderer/konto');
 
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
@@ -198,6 +198,112 @@ test('a space taken away before the main window exists: nothing breaks', () => {
     assert.doesNotThrow(() => s2.melde(bild('angemeldet', ['ideas'])));
 });
 
+// ---- Marken: a switch of the brand while the app runs (Welle 0) ----
+
+const markeB = (bereiche, extra = {}) => ({ ...bild('angemeldet', bereiche), organisation: { slug: 'markeb', name: 'Marke B' }, ...extra });
+
+function wechselAufbau(anfang, start = ['ideas']) {
+    const sitzung = fakeSitzung(anfang);
+    const app = fakeApp();
+    const grenze = erlaubnis();
+    grenze.setzen(start);
+    const gesendet = [];
+    const fenster = { isDestroyed: () => false, webContents: { send: (...args) => gesendet.push(args) } };
+    const manager = { rufe: [], closeDisallowed() { this.rufe.push('closeDisallowed'); }, neuLadenMarkenfaehig() { this.rufe.push('neuLadenMarkenfaehig'); } };
+    beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster: () => fenster, externe: () => manager, env: {}, alle: () => ['ideas', 'desktop', 'sales', 'marketing'] });
+    return { sitzung, app, grenze, gesendet, manager };
+}
+
+test('erlaubnis().wechseln: replaces the list, wider too, and says whether something changed', () => {
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas']);
+    assert.equal(grenze.wechseln(['ideas', 'sales']), true);
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales']);
+    assert.equal(grenze.wechseln(['sales', 'ideas']), false, 'the same spaces in another order: no change');
+    assert.equal(grenze.wechseln(['marketing']), true);
+    assert.deepEqual(grenze.liste(), ['marketing']);
+    const neu = ['ideas'];
+    grenze.wechseln(neu);
+    neu.push('sales');
+    assert.deepEqual(grenze.liste(), ['ideas'], 'a copy, not the list handed in');
+
+    const aus = erlaubnis();
+    assert.equal(aus.wechseln(['ideas']), false);
+    assert.equal(aus.liste(), null, 'sign-in off stays off');
+});
+
+test('beiAenderung bei Markenwechsel startet nicht neu', () => {
+    const { sitzung, app, grenze, gesendet, manager } = wechselAufbau(bild('angemeldet', ['ideas']));
+
+    sitzung.melde(markeB(['ideas', 'sales', 'marketing']));
+    assert.deepEqual(app.rufe, [], 'no relaunch, no quit');
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales', 'marketing'], 'the brand brings its own spaces, more too');
+    assert.deepEqual(gesendet, [
+        ['python-message', { type: 'space_switches_changed', hidden: ['clawport', 'desktop'], start: 'ideas' }],
+        ['python-message', { type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } }],
+    ]);
+    assert.deepEqual(manager.rufe, ['closeDisallowed', 'neuLadenMarkenfaehig']);
+
+    // the same brand again: back to the rule of today, only ever narrower
+    sitzung.melde(markeB(['ideas', 'sales', 'marketing', 'learning']));
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales', 'marketing']);
+    assert.equal(gesendet.length, 2);
+    assert.deepEqual(manager.rufe, ['closeDisallowed', 'neuLadenMarkenfaehig']);
+
+    // and back to the first brand: a switch once more
+    sitzung.melde(bild('angemeldet', ['ideas']));
+    assert.deepEqual(grenze.liste(), ['ideas']);
+    assert.deepEqual(gesendet.at(-1), ['python-message', { type: 'marke_geaendert', marke: { slug: 'acme', name: 'Acme' } }]);
+    assert.deepEqual(app.rufe, []);
+});
+
+test('ohne Wechsel weiter nur einschraenken', () => {
+    const { sitzung, app, grenze, gesendet, manager } = wechselAufbau(bild('angemeldet', ['ideas', 'sales']), ['ideas', 'sales']);
+    sitzung.melde(bild('angemeldet', ['ideas', 'sales', 'marketing']));
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales'], 'more spaces of the same brand wait for the next start');
+    assert.deepEqual(gesendet, []);
+    assert.deepEqual(manager.rufe, []);
+    sitzung.melde(bild('angemeldet', ['sales']));
+    assert.deepEqual(grenze.liste(), ['sales']);
+    assert.deepEqual(gesendet, [['python-message', { type: 'space_switches_changed', hidden: ['clawport', 'ideas', 'desktop', 'marketing'], start: 'sales' }]]);
+    assert.deepEqual(manager.rufe, ['closeDisallowed'], 'no reload of brand-aware pages without a switch');
+    assert.deepEqual(app.rufe, []);
+});
+
+test('review focus 4: a failed switch keeps the old brand, nothing reloads, the app keeps running', () => {
+    const { sitzung, app, grenze, gesendet, manager } = wechselAufbau(bild('angemeldet', ['ideas']));
+    // the session keeps the old brand and only says it did not work (zugang-sitzung.js wechseln)
+    sitzung.melde({ ...bild('angemeldet', ['ideas']), meldung: 'Der Wechsel hat nicht geklappt.' });
+    assert.deepEqual(grenze.liste(), ['ideas']);
+    assert.deepEqual(gesendet, []);
+    assert.deepEqual(manager.rufe, []);
+    assert.deepEqual(app.rufe, []);
+});
+
+test('beiAenderung: the first picture without a known brand only notes it', () => {
+    const { sitzung, app, grenze, gesendet, manager } = wechselAufbau(bild('offen'));
+    sitzung.melde(bild('angemeldet', ['ideas', 'sales']));
+    assert.deepEqual(gesendet, [], 'noted, nothing reloaded');
+    assert.deepEqual(manager.rufe, []);
+    assert.deepEqual(grenze.liste(), ['ideas'], 'and the rule of today: nothing wider');
+    sitzung.melde(markeB(['sales']));
+    assert.deepEqual(grenze.liste(), ['sales']);
+    assert.deepEqual(gesendet.at(-1), ['python-message', { type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } }]);
+    assert.deepEqual(manager.rufe, ['closeDisallowed', 'neuLadenMarkenfaehig']);
+    assert.deepEqual(app.rufe, []);
+});
+
+test('beiAenderung: a switch before the main window and the spaces exist breaks nothing', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas']);
+    const app = fakeApp();
+    beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster: () => null, externe: () => null, env: {}, alle: () => ['ideas', 'sales'] });
+    assert.doesNotThrow(() => sitzung.melde(markeB(['ideas', 'sales'])));
+    assert.deepEqual(grenze.liste(), ['ideas', 'sales']);
+    assert.deepEqual(app.rufe, []);
+});
+
 test('neuStarten: relaunch and quit, once per app', () => {
     const app = fakeApp();
     neuStarten(app);
@@ -278,6 +384,45 @@ test('einrichten, switched on: the parts are handed over and the menu acts throu
     assert.equal(sitzung.rufe.at(-1), 'stoppen');
 });
 
+test('einrichten().marke(): the active brand, the brands to choose and whether one may be made; names only', async () => {
+    const KEINE = { an: false, slug: '', name: '', liste: [], anlegen: false };
+    const aus = einrichten({ env: {}, app: fakeApp(), logger: stumm });
+    assert.deepEqual(aus.marke(), KEINE, 'sign-in off');
+    const ohneDienst = einrichten({ env: { VIBEMIND_ANMELDUNG: 'an' }, app: fakeApp(), logger: stumm, teile: { fenster: fakeFenster(bild('offen')) } });
+    assert.deepEqual(ohneDienst.marke(), KEINE, 'switched on without an access service');
+
+    const sitzung = fakeSitzung({
+        ...bild('angemeldet', ['ideas']),
+        organisation: { slug: 'vibemind', name: 'VibeMind' },
+        organisationen: [{ slug: 'vibemind', name: 'VibeMind', art: 'marke' }, { slug: 'markeb', name: 'Marke B', art: 'marke' }],
+        markeAnlegen: true,
+        access_token: 'aaa.bbb.ccc', refresh_token: 'rrrrrrrr',
+    });
+    sitzung.bearer = () => 'aaa.bbb.ccc';
+    const a = einrichten({ env: { VIBEMIND_ANMELDUNG: 'an', VIBEMIND_ZUGANG_URL: 'http://127.0.0.1:8173' }, app: fakeApp(), logger: stumm,
+        teile: { sitzung, fenster: fakeFenster(bild('offen')), speicher: {} } });
+    const marke = a.marke();
+    assert.deepEqual(marke, {
+        an: true, slug: 'vibemind', name: 'VibeMind',
+        liste: [{ slug: 'vibemind', name: 'VibeMind' }, { slug: 'markeb', name: 'Marke B' }],
+        anlegen: true,
+    });
+    assert.doesNotMatch(JSON.stringify(marke), /aaa\.bbb\.ccc|rrrrrrrr|ada@example/, 'never a token, never the mail');
+
+    // the stage of a choice: no brand yet, an empty list, the right to make one
+    sitzung.jetzt = { ...bild('wahl'), organisation: null, organisationen: [], markeAnlegen: true };
+    assert.deepEqual(a.marke(), { an: true, slug: '', name: '', liste: [], anlegen: true });
+    sitzung.jetzt = { ...bild('angemeldet', ['ideas']), markeAnlegen: undefined };
+    assert.equal(a.marke().anlegen, false);
+});
+
+test('the resting session (no access service) knows no brand and may make none', async () => {
+    const leer = ruhendeSitzung().zustand();
+    assert.equal(leer.markeAnlegen, false);
+    assert.deepEqual(leer.organisationen, []);
+    assert.equal(leer.organisation, null);
+});
+
 test('the account button shows itself only while the sign-in is on', async () => {
     const knopf = { hidden: true, title: '', listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } };
     const doc = { getElementById: (id) => (id === 'konto-btn' ? knopf : null) };
@@ -313,6 +458,8 @@ test('main.js: the sign-in comes before anything else of the app starts, the win
     assert.match(main, /ipcMain\.handle\('get-external-spaces', \(\) => describeForRenderer\(process\.env, erlaubteBereiche\(\)\)\)/);
     assert.match(main, /ipcMain\.handle\('get-start-space'/);
     assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{ erlaubt: erlaubteBereiche, bearer: /);
+    assert.match(main, /externalSpaces = new ExternalSpaceManager\(mainWindow, \{[^\n]*marke: anmeldung\.an \? \(\) => anmeldung\.marke\(\)\.slug : null \}\);/,
+        'the external spaces learn the active brand, a slug only');
     assert.match(main, /followCustomSpaces\(\{ env: process\.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche \}\)/);
 
     // the timer of the session ends with the app
@@ -323,7 +470,7 @@ test('main.js: the sign-in comes before anything else of the app starts, the win
 test('main.js hands the sign-in to the spaces', () => {
     const main = read('main.js');
     const bearer = 'bearer: anmeldung.an ? () => anmeldung.bearer() : null';
-    assert.ok(main.includes(`externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, ${bearer} });`), 'the external spaces');
+    assert.ok(main.includes(`externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, ${bearer}, marke: anmeldung.an ? () => anmeldung.marke().slug : null });`), 'the external spaces');
     assert.ok(main.includes(`videoManager = new VideoManager(mainWindow, { ${bearer} });`), 'the video sources');
     assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*bearer: dependencies\.bearer/, 'handed on to the video sources');
 });
@@ -346,7 +493,7 @@ test('preload and page: the account button is there, hidden until the sign-in is
 
 test('every test file of the sign-in runs with the unit tests', () => {
     const skript = JSON.parse(read('package.json')).scripts['test:unit'];
-    for (const datei of ['zugang-einstellungen', 'zugang-client', 'rechnerstart', 'zugang-speicher', 'zugang-sitzung', 'zugang-bereiche', 'anmeldefenster', 'anmeldung-start']) {
+    for (const datei of ['zugang-einstellungen', 'zugang-client', 'rechnerstart', 'zugang-speicher', 'zugang-sitzung', 'zugang-bereiche', 'anmeldefenster', 'anmeldung-start', 'marken']) {
         assert.ok(skript.split(/\s+/).includes(datei + '.test.js'), datei);
     }
 });

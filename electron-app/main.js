@@ -3314,7 +3314,7 @@ app.whenReady().then(async () => {
         mirofishManager = new MiroFishManager(mainWindow);
     });
     await startupPolicy.runExternalStartup('External spaces', async () => {
-        externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: anmeldung.an ? () => anmeldung.bearer() : null });
+        externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, bearer: anmeldung.an ? () => anmeldung.bearer() : null, marke: anmeldung.an ? () => anmeldung.marke().slug : null });
         // The custom spaces file may change while the app runs (custom-spaces-watch.js)
         const followCustom = followCustomSpaces({ env: process.env, logger: console, manager: externalSpaces, mainWindow, erlaubt: erlaubteBereiche });
         const customWatch = watchCustomSpaces(customSpacesFile(process.env), followCustom.onChange);

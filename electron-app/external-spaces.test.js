@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const THREE = require('./renderer/lib/three.min.js');
 const {
-    EXTERNAL_SPACES, resolveSpaces, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager,
+    EXTERNAL_SPACES, resolveSpaces, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager, pythonMayForward,
 } = require('./external-spaces');
 const { sceneEntry, buildGate } = require('./renderer/external-spaces');
 const { pickSpace } = require('./renderer/space-pick');
@@ -634,6 +634,113 @@ test('Verwaltung is named to the page only when the list the app goes by holds i
     assert.deepEqual(named.map((s) => s.id), ['verwaltung']);
     assert.equal(named[0].configured, true);
     assert.doesNotMatch(JSON.stringify(named), /example\.invalid|VIBEMIND_ZUGANG_URL|urlPfad/, 'the renderer learns no address');
+});
+
+// ---- Marken: the active brand goes only to brand-aware spaces; Verwaltung follows it (Welle 0) ----
+
+test('authFor schickt die Marke nur markenfaehigen Spaces', () => {
+    const env = { MARKETING_UI_URL: 'https://marketing.example.test/mockup/' };
+    const marketing = marketingOf(env);
+    const ideas = { id: 'ideas', label: 'Ideas', url: 'https://ideas.example.test/', anmeldung: true };
+    let slug = 'vibemind';
+    const marke = () => slug;
+
+    assert.equal(authFor(marketing, env, () => 'a1', { log() {} }, { marke }).kopfOrganisation, undefined,
+        'MARKENFAEHIG is empty in Welle 0: no space gets the brand');
+    assert.equal(authFor(marketing, env, () => 'a1').kopfOrganisation, undefined, 'without the parameter: as before');
+
+    const liste = ['marketing'];
+    const auth = authFor(marketing, env, () => 'a1', { log() {} }, { marke, markenfaehig: liste });
+    assert.equal(typeof auth.kopfOrganisation, 'function');
+    assert.equal(auth.kopfOrganisation(), 'vibemind');
+    slug = 'markeb';
+    assert.equal(auth.kopfOrganisation(), 'markeb', 'read anew on every call');
+    assert.equal(auth.header(), 'Bearer a1');
+
+    assert.equal(authFor(ideas, {}, () => 'a1', { log() {} }, { marke, markenfaehig: liste }).kopfOrganisation, undefined, 'not listed: never');
+    assert.equal(authFor(marketing, env, null, { log() {} }, { marke, markenfaehig: liste }), null, 'sign-in off: nothing at all');
+    const mitSchluessel = authFor(marketingOf({ ...env, MARKETING_UI_KEY: 'erfunden-456' }), { MARKETING_UI_KEY: 'erfunden-456' }, null, { log() {} }, { marke, markenfaehig: liste });
+    assert.equal(mitSchluessel.art, 'schluessel');
+    assert.equal(mitSchluessel.kopfOrganisation, undefined, 'the key way never carries the brand');
+    assert.equal(authFor(marketing, env, () => 'a1', { log() {} }, { markenfaehig: liste }).kopfOrganisation, undefined, 'no brand given: none');
+});
+
+function markenManager({ liste, slug, erlaubt = null }) {
+    const electron = fakeElectron();
+    const env = { MARKETING_UI_URL: 'https://marketing.example.test/mockup/', SALES_UI_URL: 'https://sales.example.test/', VIBEMIND_ZUGANG_URL: 'https://h.example.invalid:8173' };
+    const state = { slug, loads: [] };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env,
+        bearer: () => 'a1', marke: () => state.slug, erlaubt: () => erlaubt, ...(liste ? { markenfaehig: liste } : {}),
+    });
+    manager._load = (id) => { state.loads.push([id, manager._targets(manager.spaces.get(id))[0]]); manager.views.get(id).result = { ok: true }; };
+    return { electron, manager, state };
+}
+
+test('the view sends X-VibeMind-Organisation only for a brand-aware space, and only with a brand', () => {
+    const own = 'https://marketing.example.test/mockup/';
+    const send = (view, details) => { let sent; view.hooks[0].handler(details, (r) => { sent = r; }); return sent.requestHeaders; };
+    const vonDort = { resourceType: 'xhr', webContents: { getURL: () => own }, frame: { url: own } };
+
+    const { electron, manager, state } = markenManager({ liste: ['marketing'], slug: 'vibemind' });
+    manager.show('marketing');
+    const view = electron.made[0];
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: {} }), { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'vibemind' });
+    assert.equal(state.loads[0][1].headers['X-VibeMind-Organisation'], 'vibemind', 'the check before loading sends it too');
+    state.slug = 'markeb';
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: { 'x-vibemind-organisation': 'vibemind' } }),
+        { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' }, 'the page cannot pick another brand');
+    state.slug = '';
+    assert.deepEqual(send(view, { ...vonDort, requestHeaders: {} }), { Authorization: 'Bearer a1' }, 'no brand: no header');
+    state.slug = 'markeb';
+    assert.deepEqual(send(view, { requestHeaders: { Accept: '*/*' }, resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } }),
+        { Accept: '*/*' }, 'a foreign page gets neither');
+
+    // Welle 0: the list is empty, Marketing gets the sign-in and no brand
+    const leer = markenManager({ slug: 'vibemind' });
+    leer.manager.show('marketing');
+    assert.deepEqual(send(leer.electron.made[0], { ...vonDort, requestHeaders: {} }), { Authorization: 'Bearer a1' });
+    assert.equal(leer.state.loads[0][1].headers['X-VibeMind-Organisation'], undefined);
+});
+
+test('Verwaltung folgt der Marke', () => {
+    const { electron, manager, state } = markenManager({ slug: 'vibemind', erlaubt: ['verwaltung', 'sales', 'marketing'] });
+    manager.show('verwaltung');
+    assert.equal(state.loads[0][1].url, 'https://h.example.invalid:8173/verwaltung?app=1&org=vibemind', 'the tab shows the active brand from the first load');
+    manager.show('sales');
+
+    state.slug = 'markeb';
+    const vorher = electron.made.length;
+    manager.neuLadenMarkenfaehig();
+    assert.equal(electron.made.length, vorher, 'no view is opened');
+    assert.deepEqual(state.loads.slice(2).map(([id]) => id), ['verwaltung'], 'Sales is not brand-aware: not reloaded');
+    assert.equal(state.loads[2][1].url, 'https://h.example.invalid:8173/verwaltung?app=1&org=markeb');
+    assert.equal(state.loads[2][1].headers.Authorization, 'Bearer a1', 'the check still carries the sign-in');
+    assert.equal(state.loads[2][1].headers['X-VibeMind-Organisation'], undefined, 'Verwaltung goes by org=, not by the header');
+
+    state.slug = '';
+    manager.show('verwaltung');
+    assert.equal(manager.home('verwaltung'), true);
+    assert.equal(state.loads.at(-1)[1].url, 'https://h.example.invalid:8173/verwaltung?app=1', 'no brand: the plain address');
+});
+
+test('neuLadenMarkenfaehig reloads only open, allowed, brand-aware views', () => {
+    const erlaubt = ['marketing', 'sales'];
+    const { electron, manager, state } = markenManager({ liste: ['marketing', 'sales'], slug: 'vibemind', erlaubt });
+    assert.deepEqual(manager.neuLadenMarkenfaehig(), [], 'nothing open: nothing loaded');
+    assert.equal(electron.made.length, 0);
+
+    manager.show('marketing');
+    manager.show('sales');
+    erlaubt.splice(erlaubt.indexOf('sales'), 1);
+    state.slug = 'markeb';
+    assert.deepEqual(manager.neuLadenMarkenfaehig(), ['marketing'], 'a space taken away is not loaded again');
+    assert.deepEqual(state.loads.map(([id]) => id), ['marketing', 'sales', 'marketing']);
+    assert.equal(state.loads.at(-1)[1].headers['X-VibeMind-Organisation'], 'markeb');
+});
+
+test('the brand message belongs to the main process', () => {
+    assert.equal(pythonMayForward({ type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } }), false);
 });
 
 // ---- Lernen: the sign-in of the app goes once to the entry address of LearnHouse (einstiegFor) ----

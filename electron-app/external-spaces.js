@@ -21,6 +21,7 @@ const { readCustomSpaces, readCustomSpacesState, customSpacesFile } = require('.
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
+const { MARKENFAEHIG, markenfaehig } = require('./marken');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -279,7 +280,7 @@ function followCustomSpaces({ env = process.env, logger = console, manager = nul
 }
 
 // Messages only the main process sends; a line of the Python backend must not pass for one.
-const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status', 'space_switches_changed']);
+const MAIN_OWNED_TYPES = new Set(['external_spaces_changed', 'external_space_nav', 'external_space_status', 'space_switches_changed', 'marke_geaendert']);
 
 /** False for a message of the Python backend that claims a type only the main process may send. */
 function pythonMayForward(message) {
@@ -309,8 +310,12 @@ const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
  * renewed one goes at once; its key is not sent, not even in place of a missing sign-in. The sign-in
  * goes only over https or to this machine; another address gets nothing (one log line, no address).
  * Every other space keeps its key as before (art 'schluessel').
+ *
+ * marke: () => the slug of the active brand ('' while there is none), or null. A space with the sign-in
+ * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG, empty in Welle 0) also gets
+ * kopfOrganisation(): the slug for X-VibeMind-Organisation, read anew on every call. Never any other space.
  */
-function authFor(space, env = process.env, bearer = null, logger = console) {
+function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = MARKENFAEHIG } = {}) {
   if (!space.url) return null;
   if (typeof bearer === 'function' && space.anmeldung) {
     const address = new URL(space.url);
@@ -322,7 +327,14 @@ function authFor(space, env = process.env, bearer = null, logger = console) {
       const value = bearer();
       return typeof value === 'string' && value ? `Bearer ${value}` : '';
     };
-    return { ...ownOrigins(space.url), header, art: 'anmeldung' };
+    const auth = { ...ownOrigins(space.url), header, art: 'anmeldung' };
+    if (typeof marke === 'function' && !space.custom && markenfaehig(space.id, liste)) {
+      auth.kopfOrganisation = () => {
+        const slug = marke();
+        return typeof slug === 'string' ? slug : '';
+      };
+    }
+    return auth;
   }
   if (!space.bearerEnv) return null;
   const key = typeof env[space.bearerEnv] === 'string' ? env[space.bearerEnv].trim() : '';
@@ -576,6 +588,32 @@ function withAuthorization(requestHeaders, header) {
   return has ? requestHeaders : { ...requestHeaders, Authorization: header };
 }
 
+/** The name of the header that carries the active brand (marken.js). */
+const KOPF_ORGANISATION = 'X-VibeMind-Organisation';
+
+/** Sets the active brand; one the page sent itself (any case) is replaced, so the page cannot pick another. */
+function withOrganisation(requestHeaders, slug) {
+  const rest = Object.fromEntries(Object.entries(requestHeaders || {}).filter(([name]) => name.toLowerCase() !== KOPF_ORGANISATION.toLowerCase()));
+  return { ...rest, [KOPF_ORGANISATION]: slug };
+}
+
+/** The headers a request of a space's own page gets from the main process: the sign-in or key, and the brand. */
+function mainHeaders(requestHeaders, auth) {
+  const header = auth.header();
+  if (!header) return requestHeaders;
+  const slug = auth.kopfOrganisation ? auth.kopfOrganisation() : '';
+  const withAuth = withAuthorization(requestHeaders, header);
+  return slug ? withOrganisation(withAuth, slug) : withAuth;
+}
+
+/** The address of Verwaltung with the active brand preselected (`org=`); without a brand the plain address. */
+function mitOrganisation(address, slug) {
+  if (!address || typeof slug !== 'string' || !slug) return address;
+  const url = new URL(address);
+  url.searchParams.set('org', slug);
+  return url.href;
+}
+
 class ExternalSpaceManager {
   constructor(mainWindow, dependencies = {}) {
     const { BrowserView, shell } = resolveElectronParts(dependencies, ['BrowserView', 'shell']);
@@ -601,6 +639,10 @@ class ExternalSpaceManager {
     this._erlaubt = dependencies.erlaubt || (() => null);
     // () => the sign-in of this run ('' while there is none), or null when the sign-in is off (authFor)
     this._bearer = typeof dependencies.bearer === 'function' ? dependencies.bearer : null;
+    // () => the slug of the active brand ('' while there is none), or null when the sign-in is off
+    this._marke = typeof dependencies.marke === 'function' ? dependencies.marke : null;
+    // the brand-aware spaces (marken.js); a list of its own only in tests
+    this._markenfaehig = Array.isArray(dependencies.markenfaehig) ? dependencies.markenfaehig : MARKENFAEHIG;
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
@@ -700,7 +742,7 @@ class ExternalSpaceManager {
     if (!space.url) return [];
     const onOpen = this._pathOnOpen.get(space.id);
     this._pathOnOpen.delete(space.id);
-    const goal = onOpen || space.url;
+    const goal = onOpen || this._startGoal(space);
     const einstieg = this._einstieg(space);
     // With an entry address the view loads it, and LearnHouse sends the page on to `weiter`. The check
     // before loading stays on the web address (checkUrl): if the check called the entry, it would
@@ -716,10 +758,51 @@ class ExternalSpaceManager {
     // it too. The target is the space's own address or a page of it, never another origin.
     // A space with an entry address has no key and no sign-in of authFor (see _einstieg); the check never
     // carries the sign-in there.
-    const auth = einstieg ? null : authFor(space, this._env, this._bearer, this._log);
+    const auth = einstieg ? null : this._auth(space);
     const header = auth && new URL(goal).origin === new URL(space.url).origin ? auth.header() : '';
-    if (header) target.headers = { ...(target.headers || {}), Authorization: header };
+    if (header) {
+      target.headers = { ...(target.headers || {}), Authorization: header };
+      const slug = auth.kopfOrganisation ? auth.kopfOrganisation() : '';
+      if (slug) target.headers[KOPF_ORGANISATION] = slug;
+    }
     return [target];
+  }
+
+  /** The key or sign-in of a space for this run (authFor), with the active brand where the space follows it. */
+  _auth(space) {
+    return authFor(space, this._env, this._bearer, this._log, { marke: this._marke, markenfaehig: this._markenfaehig });
+  }
+
+  /** The slug of the active brand, '' when there is none (or the sign-in is off). */
+  _slug() {
+    const slug = this._marke ? this._marke() : '';
+    return typeof slug === 'string' ? slug : '';
+  }
+
+  /** Where a fresh load of a space starts: its address; Verwaltung with the active brand preselected. */
+  _startGoal(space) {
+    return space.id === 'verwaltung' && !space.custom ? mitOrganisation(space.url, this._slug()) : space.url;
+  }
+
+  /**
+   * The active brand changed (anmeldung-start.js beiAenderung): every open view of a brand-aware space
+   * the person may still use, and the Verwaltung tab, load afresh from their start, so the page asks
+   * again with the new brand (Verwaltung with org=<slug>). A view that is not open stays unopened.
+   * Returns the ids loaded again.
+   */
+  neuLadenMarkenfaehig() {
+    const geladen = [];
+    for (const id of [...this.views.keys()]) {
+      const space = this.spaces.get(id);
+      if (!space || space.custom || !this._allowed(id)) continue;
+      if (id !== 'verwaltung' && !markenfaehig(id, this._markenfaehig)) continue;
+      this._pathOnOpen.delete(id);
+      this._wanted.delete(id);
+      this._startLoad(id);
+      geladen.push(id);
+    }
+    if (geladen.length) this._log.log(`[ExternalSpaces] Marke gewechselt, neu geladen: ${geladen.join(', ')}`);
+    return geladen;
   }
 
   /**
@@ -751,12 +834,12 @@ class ExternalSpaceManager {
       applyVibeMindLook(view.webContents, space.id, { extraCss: space.look, accentRgb: rgbOf(space.color),
         logger: { warn: (m) => this._log.log(m) } });
     }
-    const auth = authFor(space, this._env, this._bearer, this._log);
+    const auth = this._auth(space);
     if (auth) {
-      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header
+      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
+      // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
       view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
-        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
+        callback({ requestHeaders: fromOwnPage(details, auth.origins) ? mainHeaders(details.requestHeaders, auth) : details.requestHeaders });
       });
       this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
     }
