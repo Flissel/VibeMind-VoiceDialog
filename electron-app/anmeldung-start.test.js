@@ -455,6 +455,25 @@ test('the account button shows itself only while the sign-in is on', async () =>
     assert.deepEqual(rufe, ['menue']);
 });
 
+test('the tooltip of the account button follows a switch of the brand', async () => {
+    const knopf = { hidden: true, title: '', listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } };
+    const doc = { getElementById: (id) => (id === 'konto-btn' ? knopf : null) };
+    let jetzt = { an: true, mail: 'ada@example.invalid', organisation: 'VibeMind' };
+    let geaendert = null;
+    const bridge = { getKonto: async () => jetzt, kontoMenue() {}, onMarkeGeaendert: (fn) => { geaendert = fn; } };
+    assert.equal(await konto.install(doc, bridge), true);
+    assert.equal(knopf.title, 'ada@example.invalid · VibeMind');
+    jetzt = { an: true, mail: 'ada@example.invalid', organisation: 'Marke B' };
+    geaendert({ type: 'marke_geaendert', marke: { slug: 'markeb', name: 'Marke B' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(knopf.title, 'ada@example.invalid · Marke B');
+    // a failed read keeps the last tooltip
+    bridge.getKonto = async () => { throw new Error('weg'); };
+    geaendert({ type: 'marke_geaendert', marke: { slug: 'markec', name: 'Marke C' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(knopf.title, 'ada@example.invalid · Marke B');
+});
+
 test('main.js: the sign-in comes before anything else of the app starts, the window closes after the main window exists', () => {
     const main = read('main.js');
     const bereit = main.indexOf('app.whenReady().then(async () => {');

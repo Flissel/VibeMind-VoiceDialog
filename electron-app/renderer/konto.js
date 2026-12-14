@@ -1,7 +1,8 @@
 /**
  * The account button in the title bar: shown only while the sign-in is switched on (main process:
  * ../anmeldung-start.js). A click opens the account menu, which the main process draws; this page
- * learns the mail address and the name of the organisation for the tooltip, nothing else.
+ * learns the mail address and the name of the organisation for the tooltip, nothing else. After a switch
+ * of the brand (marke_geaendert) the tooltip is read again.
  */
 (function (root) {
     'use strict';
@@ -12,8 +13,17 @@
         if (!knopf || !bridge || typeof bridge.getKonto !== 'function') return false;
         const konto = await bridge.getKonto();
         if (!konto || !konto.an) return false;
-        knopf.title = [konto.mail, konto.organisation].filter(Boolean).join(' · ');
+        const titel = (k) => [k.mail, k.organisation].filter(Boolean).join(' · ');
+        knopf.title = titel(konto);
         knopf.addEventListener('click', () => bridge.kontoMenue());
+        if (typeof bridge.onMarkeGeaendert === 'function') {
+            bridge.onMarkeGeaendert(async () => {
+                try {
+                    const neu = await bridge.getKonto();
+                    if (neu && neu.an) knopf.title = titel(neu);
+                } catch (_) { /* the last tooltip stays */ }
+            });
+        }
         knopf.hidden = false;
         return true;
     }
