@@ -124,10 +124,21 @@ function notizPfadPruefen(pfad) {
   if (typeof pfad !== 'string' || pfad.length > NOTIZ_MAX_PFAD) return null;
   if (!pfad.startsWith(NOTIZ_ORDNER)) return null;
   const name = pfad.slice(NOTIZ_ORDNER.length);
+  // Steuerzeichen (auch C1), Richtungszeichen, Ordnertrenner und in Windows-Namen verbotene Zeichen.
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f/\\:<>"|?*]/.test(name)) return null;
+  if (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:<>"|?*]/.test(name)) return null;
   if (name.startsWith('.') || !/^.+\.md$/.test(name)) return null;
   return pfad;
+}
+
+/**
+ * Die eine Notiz, die zu diesem Konzept gehoert: knowledge/Konzepte/<Name>.html -> knowledge/Konzepte/<Name> – Video.md
+ * (so legt der Werkbank-Bote sie an, video_rueckweg.notiz_pfad). Andere Konzepte haben keine Video-Notiz: null.
+ */
+function eigeneNotiz(konzeptPfad) {
+  if (typeof konzeptPfad !== 'string' || !konzeptPfad.startsWith(NOTIZ_ORDNER) || !konzeptPfad.endsWith('.html')) return null;
+  const name = konzeptPfad.slice(NOTIZ_ORDNER.length, -'.html'.length);
+  return notizPfadPruefen(`${NOTIZ_ORDNER}${name} \u2013 Video.md`);
 }
 
 /**
@@ -299,7 +310,9 @@ class KonzeptAnsicht {
     await this.schliessen();
     this.html = html;
     this.pfad = geprueft;
-    this.notiz = notizAusKonzept(html);
+    // Der Kasten steht im (nicht vertrauten) Konzept: er darf nur auf die eigene Video-Notiz zeigen.
+    const notiz = notizAusKonzept(html);
+    this.notiz = notiz !== null && notiz === eigeneNotiz(geprueft) ? notiz : null;
     this.navigationen = 0;
     const leiste = this._leiste();
     const view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES } });
@@ -377,6 +390,6 @@ module.exports = {
   KonzeptAnsicht,
   KONZEPT_CSP, KONZEPT_PARTITION, KONZEPT_SCHEMA, KONZEPT_URL, LEISTE_HOEHE, LEISTE_KANAL, LEISTE_STAND, MAX_ZEICHEN,
   TOTER_PROXY, TOTER_PROXY_ERWARTET, WEB_PREFERENCES,
-  absperren, adresseBleibt, anfrageErlaubt, konzeptAntwort, leistenAktion, notizAusKonzept, notizPfadPruefen,
+  absperren, adresseBleibt, anfrageErlaubt, eigeneNotiz, konzeptAntwort, leistenAktion, notizAusKonzept, notizPfadPruefen,
   sitzungEinrichten, titelAus,
 };

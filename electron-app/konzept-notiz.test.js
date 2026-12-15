@@ -32,6 +32,7 @@ test('Notiz-Pfad: nur eine .md-Datei direkt in knowledge/Konzepte/, sonst null',
     '/knowledge/Konzepte/a.md', 'knowledge\\Konzepte\\a.md', 'knowledge//Konzepte/a.md', './knowledge/Konzepte/a.md',
     'knowledge/Konzepte/a:b.md', 'knowledge/Konzepte/a?.md', 'knowledge/Konzepte/a\u0000.md', 'knowledge/Konzepte/a\n.md',
     'knowledge/Konzepte/a.md ', 'knowledge/Konzepte/a.md.', 'knowledge/Konzepte/' + 'a'.repeat(600) + '.md',
+    'knowledge/Konzepte/a\u0085.md', 'knowledge/Konzepte/a\u202e.md', 'knowledge/Konzepte/a\u2066.md', 'knowledge/Konzepte/a\u200f.md',
   ]) assert.equal(notizPfadPruefen(p), null, JSON.stringify(p));
 });
 
@@ -133,6 +134,23 @@ test('Ansicht: ohne Kasten kein Knopf, und notiz wird ignoriert; neues Konzept o
   assert.deepEqual(aktionen, []);
 });
 
+test('Ansicht: ein Kasten, der auf eine andere Notiz zeigt, gibt keinen Knopf (nur die eigene Video-Notiz)', async () => {
+  const e = fakeElectron();
+  const aktionen = [];
+  const k = new KonzeptAnsicht({ BrowserView: e.FakeBrowserView, session: e.session, logger: ruhig, onAktion: (...a) => aktionen.push(a) });
+  for (const [pfad, notiz] of [
+    ['knowledge/Konzepte/Quitte.html', 'knowledge/Konzepte/Birne \u2013 Video.md'],
+    ['knowledge/Konzepte/Quitte.html', 'knowledge/Konzepte/Geheim.md'],
+    ['knowledge/Anderswo/Quitte.html', 'knowledge/Konzepte/Quitte \u2013 Video.md'],
+    ['knowledge/Konzepte/Quitte.htm', 'knowledge/Konzepte/Quitte \u2013 Video.md'],
+  ]) {
+    await k.zeigen({ mainWindow: e.win, pfad, html: seite(kasten(notiz)) });
+    assert.deepEqual(e.views[0].webContents.sent.at(-1)[1].notiz, false, `${pfad} -> ${notiz}`);
+    e.views[0].webContents.ipcOn.get(LEISTE_KANAL)({}, 'notiz');
+  }
+  assert.deepEqual(aktionen, []);
+});
+
 // ---- Leiste: Preload und Seite ----
 
 test('Preload der Leiste: notiz schickt nur das Wort; der Stand gibt nur ja/nein weiter', () => {
@@ -191,8 +209,11 @@ function rowboatHarness() {
     constructor(options) {
       this.options = options;
       this.scripts = [];
+      this.handlers = new Map();
+      const selbst = this;
       this.webContents = {
-        on() {}, setWindowOpenHandler() {}, insertCSS() {}, isDestroyed: () => false, send() {}, close() {},
+        on(ch, fn) { if (!selbst.handlers.has(ch)) selbst.handlers.set(ch, []); selbst.handlers.get(ch).push(fn); },
+        setWindowOpenHandler() {}, insertCSS() {}, isDestroyed: () => false, send() {}, close() {},
         loadURL: async () => {}, loadFile: async () => {},
         executeJavaScript: async (s) => { this.scripts.push(s); },
         mainFrame: { name: 'haupt' },
@@ -201,6 +222,7 @@ function rowboatHarness() {
       views.push(this);
     }
     setBounds() {}
+    geladen() { for (const fn of this.handlers.get('did-finish-load') || []) fn(); }
   }
   const mainWindow = {
     on() {}, setBrowserView() {}, addBrowserView() {}, removeBrowserView() {}, isDestroyed: () => false,
@@ -234,6 +256,7 @@ const warte = () => new Promise((res) => setImmediate(res));
 test('Rowboat: notiz schliesst das Konzept, prueft die Datei und oeffnet sie in Rowboats Oberflaeche', async () => {
   const h = rowboatHarness();
   h.r.show();
+  h.views.at(-1).geladen();
   await h.r.konzeptZeigen('knowledge/Konzepte/Quitte.html');
   h.client.calls.length = 0;
   h.konzept.onAktion('notiz', 'knowledge/Konzepte/Quitte.html', NOTIZ);
@@ -257,6 +280,7 @@ test('Rowboat: notiz ohne Datei, als Verknuepfung, Ordner, Fehler oder fremder P
   ]) {
     const h = rowboatHarness();
     h.r.show();
+    h.views.at(-1).geladen();
     await h.r.konzeptZeigen('knowledge/Konzepte/Quitte.html');
     h.client.stat = stat;
     h.client.statFehler = fehler;
@@ -265,4 +289,26 @@ test('Rowboat: notiz ohne Datei, als Verknuepfung, Ordner, Fehler oder fremder P
     assert.equal(h.konzept.geschlossen, 1);
     assert.deepEqual(h.views[0].scripts, [], JSON.stringify([stat, notiz]));
   }
+});
+
+test('Rowboat: wird die Ansicht waehrend der Pruefung neu gebaut oder ist sie nicht geladen, geht nichts verloren ins Leere', async () => {
+  const h = rowboatHarness();
+  h.r.show();
+  h.views.at(-1).geladen();
+  await h.r.konzeptZeigen('knowledge/Konzepte/Quitte.html');
+  let weiter;
+  h.client.invoke = (ch, args) => { h.client.calls.push([ch, args]); return new Promise((res) => { weiter = () => res(h.client.stat); }); };
+  h.konzept.onAktion('notiz', 'knowledge/Konzepte/Quitte.html', NOTIZ);
+  await warte();
+  h.r._rebuildView();
+  weiter();
+  await warte(); await warte();
+  for (const v of h.views) assert.deepEqual(v.scripts, [], 'nicht in die alte und nicht in die ungeladene neue Ansicht');
+
+  const g = rowboatHarness();
+  g.r.show();
+  await g.r.konzeptZeigen('knowledge/Konzepte/Quitte.html');
+  g.konzept.onAktion('notiz', 'knowledge/Konzepte/Quitte.html', NOTIZ);
+  await warte(); await warte();
+  assert.deepEqual(g.views[0].scripts, [], 'Seite noch nicht geladen');
 });

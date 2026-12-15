@@ -401,15 +401,20 @@ class RowboatManager {
    */
   async _notizOeffnen(notiz) {
     const pfad = notizPfadPruefen(notiz);
-    if (pfad === null || !this.rowboatView) return;
+    const view = this.rowboatView;
+    if (pfad === null || !view) return;
     const stat = await this.client.invoke('workspace:stat', { path: pfad });
     if (!stat || stat.kind !== 'file' || stat.isSymlink === true) {
       _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
       return;
     }
-    if (!this.rowboatView) return;
+    // Nur in dieselbe, fertig geladene Rowboat-Oberflaeche (nicht in eine neu gebaute oder die Statuskarte).
+    if (this.rowboatView !== view || !this._pageLoaded || !this._detachIpc || !this.client.connected) {
+      _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
+      return;
+    }
     const skript = `window.dispatchEvent(new CustomEvent('rowboat:open-note', { detail: { path: ${JSON.stringify(pfad)} } }))`;
-    await this.rowboatView.webContents.executeJavaScript(skript);
+    await view.webContents.executeJavaScript(skript);
   }
 
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */
