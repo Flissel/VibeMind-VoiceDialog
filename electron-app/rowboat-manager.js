@@ -21,7 +21,7 @@
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
-const { MAX_ZEICHEN } = require('./konzept-ansicht');
+const { MAX_ZEICHEN, notizPfadPruefen } = require('./konzept-ansicht');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
@@ -63,7 +63,7 @@ class RowboatManager {
     this._hinweisGemeldet = new Set();
     // Gezeichnete Konzepte (konzept-ansicht.js): abgeschottete Ansicht ueber diesem Reiter, nur solange er sichtbar ist.
     this.konzept = dependencies.konzeptAnsicht || null;
-    if (this.konzept) this.konzept.onAktion = (aktion, pfad) => this._konzeptAktion(aktion, pfad);
+    if (this.konzept) this.konzept.onAktion = (aktion, pfad, notiz) => this._konzeptAktion(aktion, pfad, notiz);
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
     this.topOffset = 32 + 43;
@@ -380,14 +380,41 @@ class RowboatManager {
     }
   }
 
-  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen) oder in Rowboats Graphen. */
-  _konzeptAktion(aktion, pfad) {
+  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen), in Rowboats Graphen oder zur Notiz zum Video. */
+  _konzeptAktion(aktion, pfad, notiz) {
     this._konzeptSchliessen();
+    if (aktion === 'notiz') {
+      this._notizOeffnen(notiz).catch((err) => _rbLog(`Notiz zum Video nicht geoeffnet – ${err.message}`));
+      return;
+    }
     if (aktion !== 'graph' || !pfad || !this.rowboatView) return;
     // Dasselbe Ereignis wie Rowboats Knopf „Im Graphen zeigen“; geht in Rowboats Oberflaeche, nie ins Konzept.
     const skript = `window.dispatchEvent(new CustomEvent('rowboat:show-in-graph', { detail: { path: ${JSON.stringify(pfad)} } }))`;
     Promise.resolve(this.rowboatView.webContents.executeJavaScript(skript))
       .catch((err) => _rbLog(`Im Graphen zeigen fehlgeschlagen – ${err.message}`));
+  }
+
+  /**
+   * Notiz zum Video (Pfad aus dem Kasten, vom Hauptprozess gelesen): noch einmal pruefen, dann fragen, ob es genau
+   * eine Datei ist (keine Verknuepfung), und sie mit Rowboats eigenem Ereignis „Notiz oeffnen“ in seiner Oberflaeche
+   * zeigen. Geht nie ins Konzept; ohne Datei bleibt es bei der Lesefassung.
+   */
+  async _notizOeffnen(notiz) {
+    const pfad = notizPfadPruefen(notiz);
+    const view = this.rowboatView;
+    if (pfad === null || !view) return;
+    const stat = await this.client.invoke('workspace:stat', { path: pfad });
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) {
+      _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
+      return;
+    }
+    // Nur in dieselbe, fertig geladene Rowboat-Oberflaeche (nicht in eine neu gebaute oder die Statuskarte).
+    if (this.rowboatView !== view || !this._pageLoaded || !this._detachIpc || !this.client.connected) {
+      _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
+      return;
+    }
+    const skript = `window.dispatchEvent(new CustomEvent('rowboat:open-note', { detail: { path: ${JSON.stringify(pfad)} } }))`;
+    await view.webContents.executeJavaScript(skript);
   }
 
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */

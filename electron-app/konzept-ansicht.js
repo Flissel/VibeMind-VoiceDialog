@@ -17,9 +17,11 @@
  *   gemessen mit netLog (konzept-ansicht-probe.js);
  * - immer nur ein Konzept zugleich: zeigen() laeuft hintereinander, ein neues schliesst das alte.
  *
- * Darueber eine 28-px-Leiste (konzept-leiste.html, eigene Datei der App) mit „Gezeichnet | Lesefassung" und
- * „Im Graphen zeigen". Nur diese Leiste darf etwas ausloesen (ihr eigener webContents.ipc), sie bekommt nur
- * den Titel, nie eine Adresse.
+ * Darueber eine 28-px-Leiste (konzept-leiste.html, eigene Datei der App) mit „Gezeichnet | Lesefassung",
+ * „Im Graphen zeigen" und, wenn das Konzept den Kasten des Video-Rueckwegs traegt, „Notiz zum Video öffnen".
+ * Nur diese Leiste darf etwas ausloesen (ihr eigener webContents.ipc), sie bekommt nur den Titel und ja/nein
+ * fuer den Notiz-Knopf, nie eine Adresse. Den Notiz-Pfad liest der Hauptprozess aus der schon gelesenen Datei
+ * (notizAusKonzept); der Knopf im Kasten selbst bleibt in der Ansicht wirkungslos (kein Kanal hinaus).
  */
 'use strict';
 
@@ -38,6 +40,12 @@ const LEISTE_HOEHE = 28;
 const MAX_ZEICHEN = 4 * 1024 * 1024;
 const LEISTE_KANAL = 'konzept-leiste';
 const LEISTE_STAND = 'konzept-leiste-stand';
+// Kasten des Video-Rueckwegs (spaces/marketing/workers/video_rueckweg.py, _kasten): genau diese Form.
+const NOTIZ_KASTEN_ANFANG = '<aside id="rowboat-video-rueckweg">';
+const NOTIZ_KASTEN_ENDE = '</aside>';
+const NOTIZ_ORDNER = 'knowledge/Konzepte/';
+const NOTIZ_MAX_PFAD = 500;
+const NOTIZ_ENTITAETEN = { amp: '&', lt: '<', gt: '>', quot: '"', '#x27': "'", '#39': "'" };
 
 const WEB_PREFERENCES = Object.freeze({
   partition: KONZEPT_PARTITION,
@@ -104,7 +112,58 @@ function adresseBleibt(url, imDokument) {
 
 /** Was die Leiste schicken darf. */
 function leistenAktion(wert) {
-  return wert === 'lesefassung' || wert === 'graph' ? wert : null;
+  return wert === 'lesefassung' || wert === 'graph' || wert === 'notiz' ? wert : null;
+}
+
+/**
+ * Notiz zum Video: nur eine .md-Datei direkt in knowledge/Konzepte/ (so schreibt sie der Werkbank-Bote), mit `/`,
+ * ohne `..`, ohne versteckten Namen, ohne Steuerzeichen und ohne in Windows-Namen verbotene Zeichen; sonst null.
+ * Dieselbe Strenge wie konzeptOeffnenPfad, nur fuer die eine Art Datei.
+ */
+function notizPfadPruefen(pfad) {
+  if (typeof pfad !== 'string' || pfad.length > NOTIZ_MAX_PFAD) return null;
+  if (!pfad.startsWith(NOTIZ_ORDNER)) return null;
+  const name = pfad.slice(NOTIZ_ORDNER.length);
+  // Steuerzeichen (auch C1), Richtungszeichen, Ordnertrenner und in Windows-Namen verbotene Zeichen.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:<>"|?*]/.test(name)) return null;
+  if (name.startsWith('.') || !/^.+\.md$/.test(name)) return null;
+  return pfad;
+}
+
+/**
+ * Die eine Notiz, die zu diesem Konzept gehoert: knowledge/Konzepte/<Name>.html -> knowledge/Konzepte/<Name> – Video.md
+ * (so legt der Werkbank-Bote sie an, video_rueckweg.notiz_pfad). Andere Konzepte haben keine Video-Notiz: null.
+ */
+function eigeneNotiz(konzeptPfad) {
+  if (typeof konzeptPfad !== 'string' || !konzeptPfad.startsWith(NOTIZ_ORDNER) || !konzeptPfad.endsWith('.html')) return null;
+  const name = konzeptPfad.slice(NOTIZ_ORDNER.length, -'.html'.length);
+  return notizPfadPruefen(`${NOTIZ_ORDNER}${name} \u2013 Video.md`);
+}
+
+/**
+ * Pfad der Notiz aus dem Konzept: genau ein Kasten `<aside id="rowboat-video-rueckweg">…</aside>` mit genau einem
+ * `data-pfad="…"`; die Entitaeten, die html.escape schreibt, werden aufgeloest, jede andere macht das Ergebnis null.
+ * Ohne Kasten, bei mehreren oder bei allem Zweifelhaften: null (dann gibt es keinen Knopf).
+ */
+function notizAusKonzept(html) {
+  if (typeof html !== 'string' || html.length > MAX_ZEICHEN) return null;
+  const a = html.indexOf(NOTIZ_KASTEN_ANFANG);
+  if (a === -1 || html.indexOf(NOTIZ_KASTEN_ANFANG, a + 1) !== -1) return null;
+  const e = html.indexOf(NOTIZ_KASTEN_ENDE, a);
+  if (e === -1) return null;
+  const kasten = html.slice(a, e);
+  const treffer = [...kasten.matchAll(/\sdata-pfad="([^"]*)"/g)];
+  if (treffer.length !== 1) return null;
+  let unbekannt = false;
+  // Jedes & muss eine der bekannten Entitaeten beginnen; ein loses & oder eine andere Entitaet: null.
+  const roh = treffer[0][1].replace(/&(?:([A-Za-z0-9#]{1,8});)?/g, (_m, name) => {
+    if (name && Object.prototype.hasOwnProperty.call(NOTIZ_ENTITAETEN, name)) return NOTIZ_ENTITAETEN[name];
+    unbekannt = true;
+    return '';
+  });
+  if (unbekannt) return null;
+  return notizPfadPruefen(roh);
 }
 
 /**
@@ -174,6 +233,7 @@ class KonzeptAnsicht {
     this.sitzungOk = null;
     this.html = null;
     this.pfad = null;
+    this.notiz = null;
     this.view = null;
     this.leiste = null;
     this.fenster = null;
@@ -205,7 +265,13 @@ class KonzeptAnsicht {
       // Zweites Schloss: nur der Hauptrahmen der Leiste (sie hat keine Unterrahmen).
       if (event && event.senderFrame && event.senderFrame !== leiste.webContents.mainFrame) return;
       const aktion = leistenAktion(wert);
-      if (aktion && this.onAktion) this.onAktion(aktion, this.pfad);
+      if (!aktion || !this.onAktion) return;
+      if (aktion === 'notiz') {
+        // Nur wenn gerade ein Konzept mit Kasten offen ist; der Pfad kommt aus dem Hauptprozess, nie aus der Leiste.
+        if (this.view && this.notiz) this.onAktion('notiz', this.pfad, this.notiz);
+        return;
+      }
+      this.onAktion(aktion, this.pfad);
     });
     Promise.resolve(leiste.webContents.loadFile(this.leisteDatei)).catch(() => this.logger.warn('[KonzeptAnsicht] Leiste nicht geladen'));
     this.leiste = leiste;
@@ -215,7 +281,7 @@ class KonzeptAnsicht {
   _stand() {
     const wc = this.leiste && this.leiste.webContents;
     if (!wc || (wc.isDestroyed && wc.isDestroyed())) return;
-    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad) });
+    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad), notiz: Boolean(this.notiz) });
   }
 
   /** Ist gerade ein Konzept gezeichnet? */
@@ -244,6 +310,9 @@ class KonzeptAnsicht {
     await this.schliessen();
     this.html = html;
     this.pfad = geprueft;
+    // Der Kasten steht im (nicht vertrauten) Konzept: er darf nur auf die eigene Video-Notiz zeigen.
+    const notiz = notizAusKonzept(html);
+    this.notiz = notiz !== null && notiz === eigeneNotiz(geprueft) ? notiz : null;
     this.navigationen = 0;
     const leiste = this._leiste();
     const view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES } });
@@ -290,6 +359,7 @@ class KonzeptAnsicht {
     const view = this.view;
     this.view = null;
     this.html = null;
+    this.notiz = null;
     if (this.fenster && !(this.fenster.isDestroyed && this.fenster.isDestroyed())) {
       if (view) this.fenster.removeBrowserView(view);
       if (this.leiste) this.fenster.removeBrowserView(this.leiste);
@@ -320,5 +390,6 @@ module.exports = {
   KonzeptAnsicht,
   KONZEPT_CSP, KONZEPT_PARTITION, KONZEPT_SCHEMA, KONZEPT_URL, LEISTE_HOEHE, LEISTE_KANAL, LEISTE_STAND, MAX_ZEICHEN,
   TOTER_PROXY, TOTER_PROXY_ERWARTET, WEB_PREFERENCES,
-  absperren, adresseBleibt, anfrageErlaubt, konzeptAntwort, leistenAktion, sitzungEinrichten, titelAus,
+  absperren, adresseBleibt, anfrageErlaubt, eigeneNotiz, konzeptAntwort, leistenAktion, notizAusKonzept, notizPfadPruefen,
+  sitzungEinrichten, titelAus,
 };
