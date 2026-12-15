@@ -30,6 +30,7 @@ function harness() {
         setWindowOpenHandler: (fn) => { self.windowOpen = fn; },
         isDestroyed: () => false,
         destroy: () => {},
+        navigationHistory: { clear: () => { self.loads.push(['verlauf-vergessen']); } },
         openDevTools: () => {},
         session: { webRequest: { onBeforeSendHeaders: (filter, fn) => { self.headerFilter = filter; self.headerFn = fn; } } },
       };
@@ -167,6 +168,110 @@ test('video sources use the sign-in the same way', async () => {
     rendererPath: 'C:\\Laura\\index.html', overlayDeps: h3.overlayDeps, bearer });
   assert.equal(withSignIn.quellen.bearer, bearer);
   assert.equal(manager(h3).quellen.bearer, null, 'without it the sign-in is off');
+});
+
+// ---- Marken (Welle 1b): "Aus dem Marketing" follows the active brand like the Marketing space ----
+
+const REELS = 'https://marketing.example.test/oberflaeche/reels';
+const ENV_ANMELDUNG = { MARKETING_UI_URL: 'https://marketing.example.test/oberflaeche/newsletter' };
+
+/** VideoQuellen with the sign-in on and a brand; `checked` collects the headers of the check before loading. */
+function markenQuellen({ slug = 'markeb', token = 'a1' } = {}) {
+  const h = harness();
+  const state = { slug, token };
+  const checked = [];
+  const overlayDeps = { ...h.overlayDeps, fetchImpl: async (url, options) => { checked.push(options.headers); return h.overlayDeps.fetchImpl(url, options); } };
+  const q = new VideoQuellen({ mainWindow: h.mainWindow, BrowserView: h.FakeBrowserView, shell: h.shell, env: ENV_ANMELDUNG, logger: quiet, overlayDeps,
+    bearer: () => state.token, marke: () => state.slug });
+  return { h, q, state, checked };
+}
+
+async function marketingOffen(m) {
+  m.q.show({ setBounds() {} });
+  assert.equal(m.q.choose(m.h.views[0].webContents, 'marketing'), true);
+  await m.q.marketingReady;
+  return m.h.views[1];
+}
+
+const ask = (view, details) => new Promise((r) => view.headerFn(details, r));
+
+test('kopf mit marke: "Aus dem Marketing" sends X-VibeMind-Organisation, the check before loading too', async () => {
+  const m = markenQuellen();
+  const mk = await marketingOffen(m);
+  assert.deepEqual(m.checked.at(-1), { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' }, 'the check before loading');
+  assert.deepEqual((await ask(mk, { resourceType: 'media', requestHeaders: {}, frame: { url: REELS } })).requestHeaders,
+    { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' });
+  m.state.slug = 'vibemind';
+  assert.equal((await ask(mk, { resourceType: 'media', requestHeaders: {}, frame: { url: REELS } })).requestHeaders['X-VibeMind-Organisation'], 'vibemind',
+    'read anew on every request');
+  m.state.token = '';
+  assert.deepEqual((await ask(mk, { resourceType: 'media', requestHeaders: { Accept: '*/*' }, frame: { url: REELS } })).requestHeaders,
+    { Accept: '*/*', 'X-VibeMind-Organisation': 'vibemind' }, 'no sign-in value right now: the brand still goes');
+  m.state.slug = '';
+  assert.deepEqual((await ask(mk, { resourceType: 'media', requestHeaders: { Accept: '*/*' }, frame: { url: REELS } })).requestHeaders,
+    { Accept: '*/*' }, 'no brand: no header');
+  m.state.slug = 'markeb';
+  assert.deepEqual((await ask(mk, { resourceType: 'subFrame', requestHeaders: { Accept: '*/*' }, frame: { url: 'https://fremd.example.test/' } })).requestHeaders,
+    { Accept: '*/*' }, 'a foreign page gets none');
+
+  // the target names the brand only with the sign-in: the key way never carries it
+  assert.equal(marketingTarget(ENV, null, quiet, () => 'markeb').auth.kopfOrganisation, undefined);
+  assert.equal(marketingTarget(ENV_ANMELDUNG, () => 'a1', quiet, () => 'markeb').auth.kopfOrganisation(), 'markeb');
+
+  // the Video manager hands its marke dependency on to the video sources
+  const h3 = harness();
+  const marke = () => 'markeb';
+  const mitMarke = new VideoManager(h3.mainWindow, { BrowserView: h3.FakeBrowserView, shell: h3.shell, logger: quiet, env: ENV,
+    rendererPath: 'C:\\Laura\\index.html', overlayDeps: h3.overlayDeps, bearer: () => 'a1', marke });
+  assert.equal(mitMarke.quellen.marke, marke);
+  assert.equal(manager(h3).quellen.marke, null, 'without it no brand');
+});
+
+test('seiten-kopf wird ersetzt: the page cannot pick another brand, and a foreign page cannot pass one on', async () => {
+  const m = markenQuellen();
+  const mk = await marketingOffen(m);
+  const seiteSchickt = { 'X-VIBEMIND-ORGANISATION': 'vibemind', 'x-vibemind-organisation': 'markec', Accept: '*/*' };
+  assert.deepEqual((await ask(mk, { resourceType: 'xhr', requestHeaders: { ...seiteSchickt }, frame: { url: REELS } })).requestHeaders,
+    { Accept: '*/*', Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' });
+  m.state.slug = '';
+  assert.deepEqual((await ask(mk, { resourceType: 'xhr', requestHeaders: { ...seiteSchickt }, frame: { url: REELS } })).requestHeaders,
+    { Accept: '*/*', Authorization: 'Bearer a1' }, 'no brand: the page\'s goes too');
+  m.state.slug = 'markeb';
+  assert.deepEqual((await ask(mk, { resourceType: 'subFrame', requestHeaders: { ...seiteSchickt }, frame: { url: 'https://fremd.example.test/' } })).requestHeaders,
+    { Accept: '*/*' }, 'a foreign page: nothing added, its brand header goes');
+});
+
+test('neuLadenMarke laedt offene ansicht neu: history forgotten first, then the page with the new brand', async () => {
+  const m = markenQuellen({ slug: 'vibemind' });
+  const mk = await marketingOffen(m);
+  assert.deepEqual(mk.loads, [['url', REELS]]);
+  m.state.slug = 'markeb';
+  m.q.neuLadenMarke();
+  await m.q.marketingReady;
+  await tick();
+  assert.deepEqual(mk.loads, [['url', REELS], ['verlauf-vergessen'], ['url', REELS], ['verlauf-vergessen']],
+    'forgotten before the load and once more after it: no way back into the page of the old brand');
+  assert.deepEqual(m.checked.at(-1), { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' }, 'the check asks with the new brand');
+  assert.equal(m.h.views.length, 2, 'no new view');
+
+  // open but not shown (Laura chosen, or the space left): it loads afresh too, for the next look
+  m.q.choose(m.h.views[0].webContents, 'laura');
+  m.q.hide();
+  m.state.slug = 'vibemind';
+  m.q.neuLadenMarke();
+  await m.q.marketingReady;
+  assert.equal(mk.loads.filter(([art]) => art === 'url').length, 3);
+  assert.deepEqual(m.checked.at(-1)['X-VibeMind-Organisation'], 'vibemind');
+});
+
+test('neuLadenMarke ohne offene ansicht tut nichts', () => {
+  const m = markenQuellen();
+  assert.doesNotThrow(() => m.q.neuLadenMarke());
+  assert.equal(m.h.views.length, 0, 'no view is made');
+  m.q.show({ setBounds() {} });
+  m.q.neuLadenMarke();
+  assert.equal(m.h.views.length, 1, 'only the bar: Laura is not the marketing page');
+  assert.equal(m.q.marketingView, null);
 });
 
 test('only the bar may switch; leaving the space hides everything; the choice stays for the next visit', () => {

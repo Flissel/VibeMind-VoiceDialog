@@ -316,7 +316,7 @@ const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
  * Every other space keeps its key as before (art 'schluessel').
  *
  * marke: () => the slug of the active brand ('' while there is none), or null. A space with the sign-in
- * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG: Abrechnung, Portfolio, Coding) also gets
+ * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG: Abrechnung, Portfolio, Coding, Marketing) also gets
  * kopfOrganisation(): the slug for X-VibeMind-Organisation, read anew on every call. Never any other space.
  */
 function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = MARKENFAEHIG } = {}) {

@@ -3149,7 +3149,7 @@ app.whenReady().then(async () => {
         app.quit();
         return;
     }
-    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, coding: () => dashboardManager, alle: () => allSpaceIds(process.env) });
+    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, coding: () => dashboardManager, video: () => (videoManager ? videoManager.quellen : null), alle: () => allSpaceIds(process.env) });
 
     // Register vibemind-video:// protocol handler for video playback
     protocol.handle('vibemind-video', (request) => {
@@ -3378,7 +3378,7 @@ app.whenReady().then(async () => {
         console.error('[Main] Laura-Host nicht installiert:', err.message);
     }
     try {
-        videoManager = new VideoManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null });
+        videoManager = new VideoManager(mainWindow, { bearer: anmeldung.an ? () => anmeldung.bearer() : null, marke: anmeldung.an ? () => anmeldung.marke().slug : null });
         console.log('[Main] Laura host and VideoManager initialized');
     } catch (err) {
         console.error('[Main] VideoManager nicht verfuegbar:', err.message);

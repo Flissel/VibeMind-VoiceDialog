@@ -37,11 +37,12 @@ test('KURZNAME: weder Bindestrich noch Unterstrich, 2 bis 31 Zeichen, vorne ein 
     }
 });
 
-test('MARKENFAEHIG: genau Abrechnung, Portfolio und die Coding-Seite, fest; eine andere Liste nur als Parameter', () => {
-    assert.deepEqual([...MARKENFAEHIG], ['abrechnung', 'portfolio', 'projects']);
+test('MARKENFAEHIG: genau Abrechnung, Portfolio, die Coding-Seite und Marketing, fest; eine andere Liste nur als Parameter', () => {
+    assert.deepEqual([...MARKENFAEHIG], ['abrechnung', 'portfolio', 'projects', 'marketing']);
     assert.equal(Object.isFrozen(MARKENFAEHIG), true);
-    for (const id of ['abrechnung', 'portfolio', 'projects']) assert.equal(markenfaehig(id), true, id);
-    assert.equal(markenfaehig('marketing'), false);
+    for (const id of ['abrechnung', 'portfolio', 'projects', 'marketing']) assert.equal(markenfaehig(id), true, id);
+    assert.equal(markenfaehig('marketing'), true, 'Marketing follows the brand (Welle 1b)');
+    assert.equal(markenfaehig('sales'), false);
     assert.equal(markenfaehig('desktop'), false, 'the Desktop space never');
     assert.equal(markenfaehig('verwaltung'), false, 'Verwaltung follows the brand by its address, not by the header');
     assert.equal(markenfaehig('custom-leseliste'), false, 'a custom space follows the brand by its org, not by the header');
@@ -49,4 +50,5 @@ test('MARKENFAEHIG: genau Abrechnung, Portfolio und die Coding-Seite, fest; eine
     assert.equal(markenfaehig('ideas', ['marketing']), false);
     assert.equal(markenfaehig(undefined, ['marketing']), false);
     assert.equal(markenfaehig('marketing', null), false, 'no list: nothing is brand-aware');
+    assert.equal(markenfaehig('marketing', ['abrechnung']), false, 'a list of its own without Marketing');
 });

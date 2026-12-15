@@ -6,9 +6,11 @@
  * The marketing page is the one the Marketing space already embeds (external-spaces.js): same
  * address (MARKETING_UI_URL), same key (MARKETING_UI_KEY as Bearer) or, with the sign-in of the app
  * on, that sign-in instead, added here in the main process and only to requests of that page itself;
- * the page never sees the value. It runs in its
- * own session (one request listener per session), stays on its own origin and opens anything else
- * in the browser. No new interface of the service is used.
+ * the page never sees the value. With the sign-in on it also carries the active brand as
+ * X-VibeMind-Organisation (marken.js: Marketing follows the brand), set as for the Marketing space
+ * (headersFor): a header the page sends itself is replaced, a foreign page gets none; a brand switch
+ * loads it again (neuLadenMarke). It runs in its own session (one request listener per session),
+ * stays on its own origin and opens anything else in the browser. No new interface of the service is used.
  *
  * A bar of 28 px above the page (video-quellen.html, a file of the app) switches between the two.
  * Only the bar may switch (its webContents is checked); it gets yes/no, never an address.
@@ -16,7 +18,7 @@
 'use strict';
 
 const path = require('node:path');
-const { resolveSpaces, authFor, fromOwnPage, withAuthorization } = require('./external-spaces');
+const { resolveSpaces, authFor, headersFor, KOPF_ORGANISATION } = require('./external-spaces');
 const { loadOverlay } = require('./overlay-status');
 
 const BAR_HEIGHT = 28;
@@ -27,14 +29,15 @@ const HINT = 'Die Videos kommen vom Marketing-Dienst, der außerhalb der App lä
 
 /**
  * Where the reels of the marketing service are, with its key or the sign-in of the app (bearer, see
- * authFor in external-spaces.js); null when no address is known.
+ * authFor in external-spaces.js) and, with the sign-in, the active brand (marke: () => slug, or null);
+ * null when no address is known.
  */
-function marketingTarget(env = process.env, bearer = null, logger = console) {
+function marketingTarget(env = process.env, bearer = null, logger = console, marke = null) {
   const space = resolveSpaces(env).find((s) => s.id === 'marketing');
   if (!space || !space.url) return null;
   let url;
   try { url = new URL(MARKETING_PFAD, space.url); } catch (_) { return null; }
-  return { url: url.href, origin: url.origin, auth: authFor(space, env, bearer, logger) };
+  return { url: url.href, origin: url.origin, auth: authFor(space, env, bearer, logger, { marke }) };
 }
 
 function quelleOf(value) {
@@ -42,13 +45,15 @@ function quelleOf(value) {
 }
 
 class VideoQuellen {
-  constructor({ mainWindow, BrowserView, shell, env = process.env, logger = console, overlayDeps = {}, topOffset = 75, bearer = null } = {}) {
+  constructor({ mainWindow, BrowserView, shell, env = process.env, logger = console, overlayDeps = {}, topOffset = 75, bearer = null, marke = null } = {}) {
     this.mainWindow = mainWindow;
     this.BrowserView = BrowserView;
     this.shell = shell;
     this.env = env;
     // () => the sign-in of this run ('' while there is none), or null when the sign-in is off
     this.bearer = typeof bearer === 'function' ? bearer : null;
+    // () => the slug of the active brand ('' while there is none), or null when the sign-in is off
+    this.marke = typeof marke === 'function' ? marke : null;
     this.logger = logger;
     // authFor writes with log(); the logger of the Video manager has info and warn
     this._authLog = { log: (message) => this.logger.warn(message) };
@@ -85,17 +90,17 @@ class VideoQuellen {
 
   _marketing() {
     if (this.marketingView) return this.marketingView;
-    const target = marketingTarget(this.env, this.bearer, this._authLog);
+    const target = this._target();
     const view = new this.BrowserView({
       webPreferences: { partition: MARKETING_PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     this.marketingView = view;
     const auth = target && target.auth;
     if (auth) {
-      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header
+      // header() and the brand on every request: a renewed sign-in or another brand goes at once; '' (none right
+      // now) sets no header. As for the Marketing space (headersFor): a brand header of the page is replaced.
       view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        const header = fromOwnPage(details, auth.origins) ? auth.header() : '';
-        callback({ requestHeaders: header ? withAuthorization(details.requestHeaders, header) : details.requestHeaders });
+        callback({ requestHeaders: headersFor(details, auth) });
       });
     }
     const origins = auth ? auth.origins : (target ? [target.origin] : []);
@@ -115,12 +120,45 @@ class VideoQuellen {
   }
 
   _loadMarketing() {
-    const target = marketingTarget(this.env, this.bearer, this._authLog);
-    const header = target && target.auth ? target.auth.header() : '';
-    const targets = target ? [{ kind: 'url', url: target.url, ...(header ? { headers: { Authorization: header } } : {}) }] : [];
+    const target = this._target();
+    const auth = target && target.auth;
+    // the check before loading sends what the view sends: the sign-in or key, and the brand whenever one is active
+    const headers = {};
+    const header = auth ? auth.header() : '';
+    if (header) headers.Authorization = header;
+    const slug = auth && auth.kopfOrganisation ? auth.kopfOrganisation() : '';
+    if (slug) headers[KOPF_ORGANISATION] = slug;
+    const targets = target ? [{ kind: 'url', url: target.url, ...(Object.keys(headers).length ? { headers } : {}) }] : [];
     this.marketingResult = null;
     this.marketingReady = loadOverlay(this.marketingView.webContents, { space: 'Aus dem Marketing', targets, hint: HINT },
       { ...this.overlayDeps, onResult: (result) => { this.marketingResult = result; } });
+  }
+
+  _target() {
+    return marketingTarget(this.env, this.bearer, this._authLog, this.marke);
+  }
+
+  /**
+   * The active brand changed (anmeldung-start.js beiAenderung): an open "Aus dem Marketing" loads afresh, so the
+   * page asks again with the new brand, shown or not. Its history is forgotten before the load and once more
+   * after it (clearing keeps the current entry): no way back leads into a page of the old brand. A view that
+   * was never opened stays unopened.
+   */
+  neuLadenMarke() {
+    const view = this.marketingView;
+    if (!view) return;
+    this._verlaufVergessen(view);
+    this._loadMarketing();
+    const geladen = this.marketingReady;
+    Promise.resolve(geladen).then(() => { if (this.marketingView === view) this._verlaufVergessen(view); }, () => {});
+    this.logger.info('[VideoQuellen] Marke gewechselt, Aus dem Marketing neu geladen');
+  }
+
+  _verlaufVergessen(view) {
+    const wc = view.webContents;
+    if (!wc || (wc.isDestroyed && wc.isDestroyed())) return;
+    if (wc.navigationHistory && typeof wc.navigationHistory.clear === 'function') wc.navigationHistory.clear();
+    else if (typeof wc.clearHistory === 'function') wc.clearHistory();
   }
 
   _content() {

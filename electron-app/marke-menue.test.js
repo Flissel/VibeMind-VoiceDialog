@@ -119,9 +119,9 @@ test('markeMenue: nothing while not signed in, without the service or without a 
 test('markeFuerSeite: names, slugs, the right and the brand-aware spaces; never a token', () => {
     const bild = markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false });
     assert.deepEqual(bild, { an: true, slug: 'markeb', name: 'Marke B', liste: [{ slug: 'markeb', name: 'Marke B' }], anlegen: false,
-        markenfaehig: ['abrechnung', 'portfolio', 'projects'] });
+        markenfaehig: ['abrechnung', 'portfolio', 'projects', 'marketing'] });
     assert.deepEqual(markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: [], anlegen: true }, ['sales']).markenfaehig, ['sales']);
-    assert.deepEqual(markeFuerSeite(null), { an: false, slug: '', name: '', liste: [], anlegen: false, markenfaehig: ['abrechnung', 'portfolio', 'projects'] });
+    assert.deepEqual(markeFuerSeite(null), { an: false, slug: '', name: '', liste: [], anlegen: false, markenfaehig: ['abrechnung', 'portfolio', 'projects', 'marketing'] });
 });
 
 test('the resting session switches and makes nothing', async () => {
@@ -273,9 +273,9 @@ test('hinweis: none over a custom space (it follows the brand by its org) and no
     assert.equal(marke.hinweis(b, 'custom-leseliste'), '', 'a custom space is shown only on its brand');
     assert.equal(marke.hinweis(b, 'custom-probeb'), '');
     assert.equal(marke.hinweis(b, 'customer'), 'Daten hier gelten noch für alle Marken', 'only the prefix custom- counts');
-    // what the page gets from the main process (markeFuerSeite): Abrechnung, Portfolio and Coding follow the brand
+    // what the page gets from the main process (markeFuerSeite): Abrechnung, Portfolio, Coding and Marketing follow the brand
     const echt = markeFuerSeite({ an: true, slug: 'markeb', name: 'Marke B', liste: b.liste, anlegen: false });
-    for (const space of ['abrechnung', 'portfolio', 'projects']) assert.equal(marke.hinweis(echt, space), '', space);
+    for (const space of ['abrechnung', 'portfolio', 'projects', 'marketing']) assert.equal(marke.hinweis(echt, space), '', space);
     assert.equal(marke.hinweis(echt, 'sales'), 'Daten hier gelten noch für alle Marken');
 });
 

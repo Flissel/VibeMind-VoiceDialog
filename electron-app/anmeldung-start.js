@@ -104,12 +104,13 @@ function markeVon(bild) {
  *
  * The same brand: spaces only ever shrink (a new one shows after the next start). Another brand
  * (organisationWechseln): its spaces replace the list, wider ones too, an open custom space of the old
- * brand closes, the brand-aware pages, the Verwaltung tab and the Coding page (`coding`, dashboard-manager.js)
- * load again, and the main window is told; the app does not start again. The hidden spaces go by the brand of
- * the picture (zugang-bereiche.js: a custom space only on its own). A failed switch keeps the old brand in the
- * picture (zugang-sitzung.js), so nothing happens here.
+ * brand closes, the brand-aware pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
+ * "Aus dem Marketing" of the Video Studio (`video`, video-quellen.js) load again, and the main window is told;
+ * the app does not start again. The hidden spaces go by the brand of the picture (zugang-bereiche.js: a custom
+ * space only on its own). A failed switch keeps the old brand in the picture (zugang-sitzung.js), so nothing
+ * happens here.
  */
-function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, env = process.env, alle = () => [] }) {
+function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, video = () => null, env = process.env, alle = () => [] }) {
   // the brand of the last picture; null until one is known (the first picture only notes it)
   const anfang = typeof sitzung.zustand === 'function' ? sitzung.zustand() : null;
   let letzteMarke = anfang && anfang.stufe === 'angemeldet' ? markeVon(anfang) : null;
@@ -156,6 +157,8 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     }
     const seite = coding();
     if (seite) seite.neuLadenMarke();
+    const quellen = video();
+    if (quellen) quellen.neuLadenMarke();
     const name = bild.organisation && typeof bild.organisation.name === 'string' ? bild.organisation.name : '';
     senden({ type: 'marke_geaendert', marke: { slug: marke, name } });
   });
@@ -251,9 +254,9 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
     nachDemFenster: () => nachDemFenster({ fenster }),
     /** The spaces the signed-in person may use right now, or null while the sign-in is off. */
     erlaubt: () => grenze.liste(),
-    folgen({ hauptfenster, externe, coding, alle } = {}) {
+    folgen({ hauptfenster, externe, coding, video, alle } = {}) {
       if (!mitDienst) return () => {};
-      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, coding, env, alle });
+      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, coding, video, env, alle });
     },
     /** For the account button of the main window: names only. */
     konto() {

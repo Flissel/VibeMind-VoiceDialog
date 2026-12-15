@@ -212,9 +212,10 @@ function wechselAufbau(anfang, start = ['ideas']) {
     const fenster = { isDestroyed: () => false, webContents: { send: (...args) => gesendet.push(args) } };
     const manager = { rufe: [], closeDisallowed() { this.rufe.push('closeDisallowed'); }, neuLadenMarkenfaehig() { this.rufe.push('neuLadenMarkenfaehig'); } };
     const coding = { rufe: [], neuLadenMarke() { this.rufe.push('neuLadenMarke'); return true; } };
-    beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster: () => fenster, externe: () => manager, coding: () => coding, env: {},
+    const video = { rufe: [], neuLadenMarke() { this.rufe.push('neuLadenMarke'); } };
+    beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster: () => fenster, externe: () => manager, coding: () => coding, video: () => video, env: {},
         alle: () => ['ideas', 'desktop', 'sales', 'marketing'] });
-    return { sitzung, app, grenze, gesendet, manager, coding };
+    return { sitzung, app, grenze, gesendet, manager, coding, video };
 }
 
 test('erlaubnis().wechseln: replaces the list, wider too, and says whether something changed', () => {
@@ -324,6 +325,38 @@ test('beiAenderung: a switch loads the Coding page again; narrowing or a failed 
     assert.deepEqual(coding.rufe, ['neuLadenMarke']);
     sitzung.melde(bild('angemeldet', ['ideas']));
     assert.deepEqual(coding.rufe, ['neuLadenMarke', 'neuLadenMarke'], 'and back');
+});
+
+test('beiAenderung: a real switch loads "Aus dem Marketing" of the Video Studio again, once; the same brand does not', () => {
+    const { sitzung, video } = wechselAufbau(bild('angemeldet', ['ideas', 'sales']), ['ideas', 'sales']);
+    sitzung.melde(bild('angemeldet', ['sales']));
+    assert.deepEqual(video.rufe, [], 'narrower, same brand');
+    sitzung.melde({ ...bild('angemeldet', ['sales']), meldung: 'Der Wechsel hat nicht geklappt.' });
+    assert.deepEqual(video.rufe, [], 'a failed switch');
+    sitzung.melde(markeB(['ideas', 'sales']));
+    assert.deepEqual(video.rufe, ['neuLadenMarke'], 'a real switch: exactly once');
+    sitzung.melde(markeB(['ideas', 'sales']));
+    assert.deepEqual(video.rufe, ['neuLadenMarke'], 'the same brand again: not');
+    sitzung.melde(bild('angemeldet', ['ideas']));
+    assert.deepEqual(video.rufe, ['neuLadenMarke', 'neuLadenMarke'], 'and back');
+});
+
+test('einrichten().folgen hands the video sources on to beiAenderung', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
+    const a = einrichten({ env: { VIBEMIND_ANMELDUNG: 'an', VIBEMIND_ZUGANG_URL: 'http://127.0.0.1:8173' }, app: fakeApp(), logger: stumm,
+        teile: { sitzung, fenster: fakeFenster(bild('angemeldet', ['ideas'])), speicher: {} } });
+    const video = { rufe: [], neuLadenMarke() { this.rufe.push('neuLadenMarke'); } };
+    a.folgen({ hauptfenster: () => null, externe: () => null, video: () => video, alle: () => ['ideas'] });
+    sitzung.melde(markeB(['ideas']));
+    assert.deepEqual(video.rufe, ['neuLadenMarke']);
+});
+
+test('beiAenderung: without the Video Studio (not made yet) a switch breaks nothing', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas']);
+    beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, hauptfenster: () => null, externe: () => null, coding: () => null, video: () => null, env: {}, alle: () => ['ideas'] });
+    assert.doesNotThrow(() => sitzung.melde(markeB(['ideas'])));
 });
 
 test('beiAenderung: the hidden spaces follow the brand of the picture; a custom space of the old brand goes, the new one comes', (t) => {
@@ -529,7 +562,7 @@ test('main.js: the sign-in comes before anything else of the app starts, the win
     const zu = main.indexOf('anmeldung.nachDemFenster();', bereit);
     assert.ok(zu > fensterDa, 'review focus 1: the sign-in window closes only after createWindow()');
     assert.match(main.slice(fensterDa, zu + 40), /^createWindow\(\);\s+(\/\/[^\n]*\n\s+)*anmeldung\.nachDemFenster\(\);/, 'directly after it');
-    assert.match(main, /anmeldung\.folgen\(\{ hauptfenster: \(\) => mainWindow, externe: \(\) => externalSpaces, coding: \(\) => dashboardManager, alle: \(\) => allSpaceIds\(process\.env\) \}\)/);
+    assert.match(main, /anmeldung\.folgen\(\{ hauptfenster: \(\) => mainWindow, externe: \(\) => externalSpaces, coding: \(\) => dashboardManager, video: \(\) => \(videoManager \? videoManager\.quellen : null\), alle: \(\) => allSpaceIds\(process\.env\) \}\)/);
 
     // what the page and the external spaces get is bounded by the sign-in
     assert.match(main, /ipcMain\.handle\('get-space-switches', \(\) => verborgeneBereiche\(process\.env, erlaubteBereiche\(\), allSpaceIds\(process\.env\), aktiveMarke\(\)\)\)/);
@@ -551,10 +584,11 @@ test('main.js hands the sign-in to the spaces', () => {
     const main = read('main.js');
     const bearer = 'bearer: anmeldung.an ? () => anmeldung.bearer() : null';
     assert.ok(main.includes(`externalSpaces = new ExternalSpaceManager(mainWindow, { erlaubt: erlaubteBereiche, ${bearer}, marke: anmeldung.an ? () => anmeldung.marke().slug : null });`), 'the external spaces');
-    assert.ok(main.includes(`videoManager = new VideoManager(mainWindow, { ${bearer} });`), 'the video sources');
+    assert.ok(main.includes(`videoManager = new VideoManager(mainWindow, { ${bearer}, marke: anmeldung.an ? () => anmeldung.marke().slug : null });`), 'the video sources learn the active brand, a slug only');
     assert.ok(main.includes(`dashboardManager = new DashboardManager(mainWindow, { ${bearer}, marke: anmeldung.an ? () => anmeldung.marke().slug : null });`),
         'the Coding page learns the active brand, a slug only');
     assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*bearer: dependencies\.bearer/, 'handed on to the video sources');
+    assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*marke: dependencies\.marke/, 'the brand too');
 });
 
 test('main.js: only the main window may ask for the account and open its menu', () => {
