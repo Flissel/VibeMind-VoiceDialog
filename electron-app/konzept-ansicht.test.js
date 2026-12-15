@@ -235,7 +235,7 @@ test('Ansicht: zeichnet die eine Datei, Leiste darueber, Titel als Text, Grenzen
   assert.equal(view.options.webPreferences.preload, undefined);
   assert.deepEqual(view.webContents.loads, [KONZEPT_URL]);
   assert.deepEqual(e.win.attached, [leiste, view]);
-  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte' }]);
+  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte', notiz: false }], 'ohne Kasten kein Notiz-Knopf');
   assert.equal(k.pfad, 'knowledge/Konzepte/Quitte.html');
   k.setBounds({ x: 0, y: 75, width: 1200, height: 725 });
   assert.deepEqual(leiste.bounds, { x: 0, y: 75, width: 1200, height: 28 });

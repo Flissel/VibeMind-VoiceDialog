@@ -19,6 +19,8 @@
   button:hover { background: rgba(255, 51, 102, 0.2); }
   button[aria-pressed="true"] { background: rgba(255, 51, 102, 0.32); border-color: rgba(255, 51, 102, 0.7); cursor: default; }
   .rechts { margin-left: auto; }
+  #notiz[hidden] + #graph { margin-left: auto; }
+  [hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -27,7 +29,8 @@
     <button type="button" id="gezeichnet" aria-pressed="true">Gezeichnet</button>
     <button type="button" id="lesefassung" aria-pressed="false" title="Zurück zur Lesefassung in Rowboat">Lesefassung</button>
   </span>
-  <button type="button" id="graph" class="rechts">Im Graphen zeigen</button>
+  <button type="button" id="notiz" class="rechts" hidden title="Die Notiz zum fertigen Video in Rowboat öffnen">Notiz zum Video öffnen</button>
+  <button type="button" id="graph">Im Graphen zeigen</button>
   <script src="konzept-leiste-seite.js"></script>
 </body>
 </html>
