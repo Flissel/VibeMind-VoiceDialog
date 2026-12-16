@@ -190,6 +190,22 @@ test('Stapel direkt: Fassade mit Datei-Kanaelen, Faehigkeiten, Protokoll, start 
   assert.equal(stapel.wissensHtml.enthaelt('app://workspace/notizen/a.html'), true);
 });
 
+test('Stapel direkt: deps.organisation (aktive Marke) kommt unveraendert beim Client an; ohne sie nichts; embed bleibt ohne', T, () => {
+  const direkt = waehleModus({ VIBEMIND_ROWBOAT_MODUS: 'direkt' }, { fernDatei: () => null, rendererBuild: () => null });
+  const organisation = () => 'markeb';
+
+  const mit = falscheTeile();
+  const stapel = baueRowboatStapel(direkt, { ...mit.deps, organisation });
+  assert.equal(stapel.client.opts.organisation, organisation, 'dieselbe Funktion');
+
+  const ohne = falscheTeile();
+  assert.equal(baueRowboatStapel(direkt, ohne.deps).client.opts.organisation, undefined);
+
+  const embed = falscheTeile();
+  baueRowboatStapel(waehleModus({}), { ...embed.deps, organisation });
+  assert.deepEqual(embed.log[0], ['embed:neu', ['logger']], 'Embed-Client bekommt nur den Logger');
+});
+
 test('Netzsperre: direkt gibt sie dem Protokoll (gleiche Sperre am Stapel), embed bekommt keine', T, () => {
   const t = falscheTeile();
   const zeilen = [];
