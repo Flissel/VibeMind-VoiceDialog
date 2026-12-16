@@ -55,14 +55,17 @@ async function falscherKern({ rpc = {}, health } = {}) {
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       if (req.method === 'GET' && req.url === '/health') {
-        st.health.push({ authorization: req.headers.authorization });
+        st.health.push({ authorization: req.headers.authorization, organisation: req.headers['x-vibemind-organisation'] });
         if (health) return health(req, res);
         return antworte(res, 200, { ok: true, name: 'rowboat-server', apiVersion: 0, serverVersion: SERVER_VERSION });
       }
       const m = /^\/rpc\/([^/?]+)$/.exec(req.url);
       if (req.method === 'POST' && m) {
         const kanal = decodeURIComponent(m[1]);
-        st.rpc.push({ kanal, body, authorization: req.headers.authorization, contentType: req.headers['content-type'] });
+        st.rpc.push({
+          kanal, body, authorization: req.headers.authorization, contentType: req.headers['content-type'],
+          organisation: req.headers['x-vibemind-organisation'],
+        });
         if (req.headers.authorization !== `Bearer ${TOKEN}`) {
           return antworte(res, 401, { error: { code: 'unauthorized', message: 'missing or invalid bearer token' } });
         }
@@ -76,7 +79,7 @@ async function falscherKern({ rpc = {}, health } = {}) {
   });
   const wss = new WebSocketServer({ server });
   wss.on('connection', (ws, req) => {
-    st.upgrades.push({ url: req.url, authorization: req.headers.authorization });
+    st.upgrades.push({ url: req.url, authorization: req.headers.authorization, organisation: req.headers['x-vibemind-organisation'] });
     if (req.url !== '/events' || req.headers.authorization !== `Bearer ${TOKEN}`) {
       ws.close(4401, 'unauthorized');
       return;
@@ -234,6 +237,71 @@ test('rpc: ungueltiger Kanalname wird nicht gesendet', async (t) => {
     assert.equal(err.art, 'unbekannt');
   }
   assert.equal(kern.st.rpc.length, 0);
+});
+
+// ---------- Organisation (aktive Marke) ----------
+
+test('organisation: jeder rpc traegt x-vibemind-organisation mit der aktiven Marke', async (t) => {
+  const kern = await falscherKern({ rpc: { 'app:ping': (req, res) => antworte(res, 200, { ok: true }) } });
+  t.after(() => kern.close());
+  const v = neu(kern, { organisation: () => 'markeb' });
+  await v.rpc('app:ping', {});
+  await v.rpc('app:ping', {});
+  assert.deepEqual(kern.st.rpc.map((r) => r.organisation), ['markeb', 'markeb']);
+  assert.equal(kern.st.rpc[0].authorization, `Bearer ${TOKEN}`);
+  assert.equal(kern.st.rpc[0].contentType, 'application/json');
+});
+
+test('organisation: der Rueckruf wird bei jedem rpc neu gefragt, ohne Neuaufbau', async (t) => {
+  const kern = await falscherKern({ rpc: { 'app:ping': (req, res) => antworte(res, 200, { ok: true }) } });
+  t.after(() => kern.close());
+  const marken = ['markeb', 'acme'];
+  let fragen = 0;
+  const v = neu(kern, { organisation: () => marken[fragen++] });
+  await v.rpc('app:ping', {});
+  await v.rpc('app:ping', {});
+  assert.equal(fragen, 2);
+  assert.deepEqual(kern.st.rpc.map((r) => r.organisation), ['markeb', 'acme']);
+});
+
+test('organisation: fehlt, leer, wirft oder ungueltig -> kein Kopf, rpc laeuft trotzdem, keine Logzeile', async (t) => {
+  const kern = await falscherKern({ rpc: { 'app:ping': (req, res) => antworte(res, 200, { ok: true }) } });
+  t.after(() => kern.close());
+  const faelle = [
+    ['fehlt', undefined],
+    ['kein Rueckruf', 'markeb'],
+    ['leer', () => ''],
+    ['wirft', () => { throw new Error('kaputt'); }],
+    ['Leerzeichen und Grossbuchstabe', () => 'Marke B'],
+    ['kein Text', () => 42],
+    ['undefined', () => undefined],
+  ];
+  for (const [name, organisation] of faelle) {
+    const logger = sammleLogger();
+    const v = neu(kern, { organisation, logger });
+    assert.deepEqual(await v.rpc('app:ping', {}), { ok: true }, name);
+    const letzte = kern.st.rpc[kern.st.rpc.length - 1];
+    assert.equal(letzte.organisation, undefined, `Kopf bei ${name}`);
+    assert.equal(letzte.authorization, `Bearer ${TOKEN}`, name);
+    assert.deepEqual(logger.aufrufe, [], `Logzeile bei ${name}`);
+  }
+  assert.equal(kern.st.rpc.length, faelle.length);
+});
+
+test('organisation: GET /health und der WebSocket-Aufbau tragen den Kopf nie', async (t) => {
+  const kern = await falscherKern();
+  t.after(() => kern.close());
+  let fragen = 0;
+  const v = neu(kern, { organisation: () => { fragen += 1; return 'markeb'; } });
+  t.after(() => v.stop());
+  await v.gesundheit();
+  assert.equal(kern.st.health[0].organisation, undefined);
+  const verbunden = new Promise((r) => v.once('verbunden', r));
+  v.start();
+  await verbunden;
+  assert.equal(kern.st.upgrades[0].authorization, `Bearer ${TOKEN}`);
+  assert.equal(kern.st.upgrades[0].organisation, undefined);
+  assert.equal(fragen, 0, 'Rueckruf nur fuer rpc');
 });
 
 // ---------- Gesundheit ----------

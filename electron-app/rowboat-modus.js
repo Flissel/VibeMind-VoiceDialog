@@ -11,6 +11,7 @@
  *       direkt: RowboatDirektClient mit Datei-Kanaelen (dialog, shell, Temp, Fenster, PDF), Rueckrufen des Kerns,
  *               Space-Haken, registriereDirektProtokoll auf derselben Partition (mit Netzsperre: nichts aus der
  *               Ansicht verlaesst den Rechner, rowboat-direkt-netzsperre.js), start. Kein Embed-Teil.
+ *               deps.organisation (() => Kurzname der aktiven Marke) geht an den Client und von dort an die Verbindung.
  *   starteDirektPruefungen(...)   Startpruefungen der Stufe 3: laufende Embed-App (nur melden, nichts beenden),
  *                                 Gesundheit beim Start und alle 30 s, Versionsvergleich (nur Warnung).
  *
@@ -227,6 +228,8 @@ function baueRowboatStapel(wahl, deps = {}) {
     haken: hakenFuerSpace(space, { agenten }),
     rendererDist,
     clientVersion: el.app && typeof el.app.getVersion === 'function' ? el.app.getVersion() : undefined,
+    // aktive Marke: Kopf x-vibemind-organisation je rpc an den Rowboat-Kern
+    organisation: deps.organisation,
     logger,
   });
 

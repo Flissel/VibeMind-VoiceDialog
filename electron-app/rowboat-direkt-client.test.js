@@ -92,6 +92,19 @@ test('start: Verbindung mit baseUrl und Token aus der Fern-Datei, verbunden -> c
   ohneToken({ info: client.info, ereignisse, reason: client.reason }, 'info/Ereignis');
 });
 
+test('start: deps.organisation geht unveraendert an die Verbindung; ohne sie keine', (t) => {
+  const organisation = () => 'markeb';
+  const mit = neu(t, { organisation });
+  mit.client.start();
+  assert.equal(mit.erzeugt[0].organisation, organisation);
+  mit.client.stop();
+
+  const ohne = neu(t);
+  ohne.client.start();
+  assert.equal(ohne.erzeugt[0].organisation, undefined);
+  ohne.client.stop();
+});
+
 test('getrennt -> disconnected mit Grund, info weg; zweites verbunden -> wieder connected', (t) => {
   const { client, verbindung } = neu(t);
   const weg = [];

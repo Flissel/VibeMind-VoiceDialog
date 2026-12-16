@@ -3235,6 +3235,8 @@ app.whenReady().then(async () => {
             fokus: () => bringRowboatToFront(),
             istFokussiert: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()
                 && rowboatManager && rowboatManager.getIsVisible()),
+            // nur Direkt-Modus: die aktive Marke geht je Anfrage als Kopf x-vibemind-organisation an den Rowboat-Kern
+            organisation: aktiveMarke,
         });
         if (rowboatStapel.modus === 'embed') rowboatEmbedClient = rowboatStapel.client;
         rowboatManager = new RowboatManager(mainWindow, {

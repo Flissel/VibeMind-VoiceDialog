@@ -16,7 +16,11 @@
  * API:
  *   const v = createRowboatDirektVerbindung({ baseUrl, token, clientName, clientVersion,
  *     fetch?, WebSocket?, timers?, logger?, zufall?, backoffMinMs?, backoffMaxMs?, welcomeTimeoutMs?,
- *     entschaerfe? })   entschaerfe(text): Pfadschutz fuer Fehlertexte der Faehigkeiten (rowboat-direkt-pfadschutz.js)
+ *     entschaerfe?, organisation? })   entschaerfe(text): Pfadschutz fuer Fehlertexte der Faehigkeiten (rowboat-direkt-pfadschutz.js)
+ *                                      organisation(): Kurzname der aktiven Marke; bei jedem rpc neu gefragt und als
+ *                                      Kopf `x-vibemind-organisation` mitgeschickt. Wirft der Rueckruf oder liefert er
+ *                                      keinen Kurznamen (KURZNAME aus marken.js), fehlt der Kopf still (kein Log je
+ *                                      Anfrage). /health und der WebSocket-Aufbau bekommen ihn nie.
  *   v.rpc(kanal, args, { timeoutMs })  -> Promise<Ergebnis>; Fehler: RowboatDirektFehler mit
  *        err.art in netz | zeit | auth | verboten | unbekannt | server, dazu err.status und err.code.
  *        `server` umfasst jede andere Nicht-OK-Antwort (5xx, aber auch 400/415); err.status trennt sie.
@@ -36,6 +40,8 @@
  */
 const { EventEmitter } = require('node:events');
 
+const { KURZNAME } = require('./marken');
+
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 const WELCOME_TIMEOUT_MS = 10_000;
@@ -44,6 +50,7 @@ const HEALTH_TIMEOUT_MS = 3000;
 const WS_OPEN = 1;
 const KANAL_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
 const MELDUNG_MAX = 200;
+const ORGANISATION_KOPF = 'x-vibemind-organisation';
 
 class RowboatDirektFehler extends Error {
   constructor(art, message, { status = 0, code = art } = {}) {
@@ -104,6 +111,8 @@ function createRowboatDirektVerbindung(opts = {}) {
   const welcomeTimeoutMs = opts.welcomeTimeoutMs || WELCOME_TIMEOUT_MS;
   // Pfadschutz fuer Fehlertexte der Faehigkeiten (Antwort an den Kern); Vorgabe: unveraendert
   const entschaerfe = typeof opts.entschaerfe === 'function' ? opts.entschaerfe : (text) => text;
+  // Aktive Marke fuer den Lauf des Agenten; nur rpc, je Anfrage neu gefragt
+  const organisation = typeof opts.organisation === 'function' ? opts.organisation : null;
   const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/events`;
   const anzeige = new URL(baseUrl).origin;
 
@@ -128,6 +137,18 @@ function createRowboatDirektVerbindung(opts = {}) {
   };
   const kurz = (text) => schwaerze(String(text).split('\n')[0]).slice(0, MELDUNG_MAX);
   const fehler = (art, text, extra) => new RowboatDirektFehler(art, kurz(text), extra);
+
+  /** { 'x-vibemind-organisation': kurzname } oder {}; wirft nie und loggt nicht (sonst eine Zeile je Anfrage). */
+  const organisationsKopf = () => {
+    if (!organisation) return {};
+    let kurzname;
+    try {
+      kurzname = organisation();
+    } catch {
+      return {};
+    }
+    return typeof kurzname === 'string' && KURZNAME.test(kurzname) ? { [ORGANISATION_KOPF]: kurzname } : {};
+  };
 
   // ---------- HTTP ----------
 
@@ -174,7 +195,7 @@ function createRowboatDirektVerbindung(opts = {}) {
     }
     const { res, body, istJson } = await anfrage(`/rpc/${kanal}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...organisationsKopf() },
       body: JSON.stringify(args === undefined ? null : args),
     }, timeoutMs);
     if (!res.ok) {

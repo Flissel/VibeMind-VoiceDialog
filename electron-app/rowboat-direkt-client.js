@@ -20,6 +20,8 @@
  *   showApp()            false (es gibt kein eigenes Rowboat-Fenster)
  *   deps.faehigkeiten    (verbindung, { sendePush }) => { stop() }: richtet die Rueckrufe des Kerns ein, vor
  *                        verbindung.start(); P6 uebergibt registriereFaehigkeiten mit den Electron-Teilen.
+ *   deps.organisation    () => Kurzname der aktiven Marke; geht unveraendert an die Verbindung (Kopf
+ *                        x-vibemind-organisation je rpc, rowboat-direkt-verbindung.js).
  *   kanalListe()         Freigabeliste { invoke, push, send } fuer den Preload (P5a)
  *   ansichtAnmelden(wc)  meldet den sendSync-Zuhoerer fuer diese Liste auf wc.ipc an (vor dem Laden!), dazu den
  *                        privaten Kanal PFAD_KANAL: der Preload meldet dort jeden Pfad aus getPathForFile (P6).
@@ -140,10 +142,12 @@ class RowboatDirektClient extends EventEmitter {
   /** Pfadschutz: Fehlertexte ohne absoluten Pfad des Kerns (rowboat-direkt-pfadschutz.js). */
   #schutz = erzeugePfadSchutz();
   #holeWurzel;
+  #organisation;
 
   constructor(deps = {}) {
     super();
     this.#holeWurzel = typeof deps.holeWurzel === 'function' ? deps.holeWurzel : standardWurzel;
+    this.#organisation = deps.organisation;
     this.#ladeKonfig = deps.ladeKonfig || (() => ladeFernKonfig());
     this.#erzeugeVerbindung = deps.erzeugeVerbindung || createRowboatDirektVerbindung;
     this.#router = deps.router || erzeugeRouter(deps.routerOptionen || {});
@@ -206,6 +210,8 @@ class RowboatDirektClient extends EventEmitter {
         logger: this.logger,
         // Fehler der Faehigkeiten (Antwort an den Kern) ohne absolute Pfade
         entschaerfe: (text) => this.#schutz.text(text),
+        // aktive Marke als Kopf je rpc (die Verbindung prueft den Kurznamen selbst)
+        organisation: this.#organisation,
       });
     } catch {
       this.reason = GRUND.FERN_DATEI_UNBRAUCHBAR;
