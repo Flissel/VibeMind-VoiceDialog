@@ -2649,7 +2649,7 @@
                 if (!row || !row.id) return;
                 // an answer for a bubble we have left since is dropped
                 if (window.__currentEvalBubble !== besuch) return;
-                const c = await fetch(`${base}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(row.id)}&select=id,title,updated_at`, { headers: hdrs });
+                const c = await fetch(`${base}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(row.id)}&select=id,title,updated_at,node_type,metadata`, { headers: hdrs });
                 const cards = c.ok ? await c.json() : [];
                 if (window.__currentEvalBubble !== besuch) return;
                 const stand = window.VibeBewertung.standOf({ row, cards });

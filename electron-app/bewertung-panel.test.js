@@ -81,6 +81,24 @@ test('out of date once a card was changed after the run, whatever the score', ()
     assert.equal(panel.farbe(s), 'yellow');
 });
 
+test('a result card (prototyp, konzept, video) changing its state does not make the run out of date', () => {
+    const later = '2026-03-02T10:00:01+00:00';
+    const card = (node_type, metadata) => ({ id: 'k-3', title: 'Stadtfest', updated_at: later, node_type, metadata });
+    const changed = (c) => panel.standOf({ row: row({ bewertung_lauf: lauf() }), cards: [...cards, c] }).geaendert;
+    for (const art of ['prototyp', 'konzept', 'video']) {
+        assert.equal(changed(card('dokument', { art, stand: 'fertig' })), 0, art);
+        assert.equal(changed(card('dokument', JSON.stringify({ art }))), 0, `${art}, metadata as text`);
+        assert.equal(changed(card('note', { art })), 1, `${art} on another kind of card`);
+    }
+    for (const metadata of [{ art: 'white_paper' }, { art: 'zusammenfassung' }, { art: 'folien' }, { art: ['video'] },
+        {}, null, undefined, '{kaputt', 7, ['prototyp']]) {
+        assert.equal(changed(card('dokument', metadata)), 1, JSON.stringify(metadata));
+    }
+    const named = lauf({ todos: [{ nr: 1, sicht: 'ideas', titel: 'Prüfen', karten: ['k-3'], punkte: 1 }] });
+    const s = panel.standOf({ row: row({ bewertung_lauf: named }), cards: [card('dokument', { art: 'prototyp' })] });
+    assert.deepEqual(s.todos[0].karten, [{ id: 'k-3', title: 'Stadtfest', gone: false }], 'a to-do still finds the card');
+});
+
 test('to-dos: open first by points, cards resolved, a gone card named, done ones last', () => {
     const s = panel.standOf({ row: row({ bewertung_lauf: lauf() }), cards });
     assert.deepEqual(s.todos.map((t) => t.nr), [2, 1, 3]);
@@ -212,7 +230,7 @@ test('the window: one source, no threshold of its own, the module loaded before 
     const html = fs.readFileSync(path.join(__dirname, 'renderer', 'index.html'), 'utf8');
     assert.ok(html.indexOf('src="bewertung-panel.js"') > 0 && html.indexOf('src="bewertung-panel.js"') < html.indexOf('src="bubble-bar.js"'));
     assert.ok(!/>= 66|>= 60|NEEDS_WORK|ai_eval|per_agent|missing_items/.test(html), 'no old evaluation read in the window');
-    assert.match(html, /canvas_nodes\?linked_idea_id=eq\.\$\{encodeURIComponent\(row\.id\)\}&select=id,title,updated_at/);
+    assert.match(html, /canvas_nodes\?linked_idea_id=eq\.\$\{encodeURIComponent\(row\.id\)\}&select=id,title,updated_at,node_type,metadata`/);
     assert.match(html, /window\.VibeBewertung\.standOf\(\{ row, cards \}\)/);
     assert.match(html, /window\.startBewertung = function/);
 });
