@@ -243,14 +243,15 @@ test('Markdown wird gelesen, nie ausgefuehrt', () => {
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function canvasWorld() {
+function canvasWorld({ fetch } = {}) {
     const boards = [];
+    const events = [];
     const listeners = [];
     const container = { innerHTML: '', appendChild() {} };
     const store = new Map();
     const window = {
         localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
-        dispatchEvent: () => true,
+        dispatchEvent: (e) => { events.push(e); return true; },
         CardView: {
             board(doc, options) {
                 const b = { element: { parentNode: null }, updates: [], opened: [], closed: 0, options,
@@ -270,6 +271,7 @@ function canvasWorld() {
             addEventListener: (...a) => listeners.push(a) },
         setInterval: () => { polls += 1; return polls; }, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
         CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        fetch,
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer', 'universe_canvas.js'), 'utf8'), context);
     const canvas = Object.create(window.UniverseCanvas.prototype);
@@ -277,7 +279,7 @@ function canvasWorld() {
     canvas.nodes = new Map();
     canvas.edges = [];
     canvas._showBanner = () => {};
-    return { canvas, boards, window, store, polls: () => polls };
+    return { canvas, boards, window, store, events, polls: () => polls };
 }
 
 test('der Canvas zeigt die Karten als Raster und laedt sie weiter alle 5 s', () => {
@@ -313,6 +315,111 @@ test('eine andere Bubble: die offene Karte der letzten schliesst', () => {
     assert.equal(w.boards[0].closed, 1);
     w.canvas.setBubble('0000000b');
     assert.equal(w.boards[0].closed, 1);
+});
+
+// ---- die Einordnung der Idee (ideas.category) an der Leinwand ----
+
+const IDEE_A = '0000000a';
+const IDEE_B = '0000000b';
+
+/** Leinwand, deren Abfragen der Test einzeln beantwortet, in beliebiger Reihenfolge. */
+function einordnungWelt() {
+    const fragen = [];
+    const w = canvasWorld({ fetch: (url) => new Promise((resolve, reject) => {
+        const antwort = async (rows, ok = true) => {
+            resolve({ ok, status: ok ? 200 : 500, json: async () => rows });
+            await new Promise((r) => setImmediate(r));
+        };
+        fragen.push({ url, antwort, bruch: async () => { reject(new Error('weg')); await new Promise((r) => setImmediate(r)); } });
+    }) });
+    const zeile = (id, category) => [{ id, category, metadata: {} }];
+    const namen = (type) => w.events.filter((e) => e.type === type);
+    return { ...w, fragen, zeile, namen };
+}
+
+test('die Einordnung kommt mit der Zeile der Idee; ihr Ereignis traegt die Zeile wie bisher', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    assert.equal(w.canvas.category, null, 'noch nicht geladen');
+    assert.match(w.fragen[0].url, /\/ideas\?id=eq\.0000000a&select=id,category,metadata$/);
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    assert.equal(w.canvas.category, 'marketing');
+    assert.deepEqual(w.namen('vibemind:bubble-row').map((e) => [e.detail.row.id, e.detail.row.category, e.detail.bubbleId]),
+        [[IDEE_A, 'marketing', IDEE_A]]);
+    for (const kaputt of [undefined, null, 7, {}, ['marketing']]) {
+        w.canvas._loadBubbleRow();
+        await w.fragen.at(-1).antwort(w.zeile(IDEE_A, kaputt));
+        assert.equal(w.canvas.category, null, JSON.stringify(kaputt));
+    }
+});
+
+test('die Einordnung folgt der naechsten Abfrage in beide Richtungen und meldet nur den Wechsel', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    for (const category of ['projekt', 'marketing', 'marketing', 'projekt']) {
+        w.canvas._loadBubbleRow();
+        await w.fragen.at(-1).antwort(w.zeile(IDEE_A, category));
+        assert.equal(w.canvas.category, category);
+    }
+    assert.deepEqual(w.namen('vibemind:bubble-category').map((e) => e.detail.category), ['projekt', 'marketing', 'projekt']);
+});
+
+test('eine gescheiterte oder leere Abfrage laesst die bekannte Einordnung stehen', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    w.canvas._loadBubbleRow();
+    await w.fragen[1].antwort([], true);
+    w.canvas._loadBubbleRow();
+    await w.fragen[2].antwort(w.zeile(IDEE_A, null), false);
+    w.canvas._loadBubbleRow();
+    await w.fragen[3].bruch();
+    assert.equal(w.canvas.category, 'marketing');
+});
+
+test('andere Idee: die Einordnung ist sofort weg, eine spaete Antwort der alten aendert nichts', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    w.canvas._loadBubbleRow();              // die Abfrage alle 5 s, noch offen ...
+    w.canvas.setBubble(IDEE_B);             // ... beim Wechsel
+    assert.equal(w.canvas.category, null);
+    assert.equal(w.namen('vibemind:bubble-category').at(-1).detail.category, null, 'die Leiste erfaehrt es sofort');
+    const vorher = w.events.length;
+    await w.fragen[1].antwort(w.zeile(IDEE_A, 'marketing'));
+    assert.equal(w.canvas.category, null);
+    assert.equal(w.events.length, vorher, 'kein Ereignis');
+    await w.fragen[2].antwort(w.zeile(IDEE_B, 'marketing'));
+    w.canvas._loadBubbleRow();
+    w.canvas.leaveBubble();
+    assert.equal(w.canvas.category, null, 'verlassen: ebenso sofort');
+    await w.fragen[3].antwort(w.zeile(IDEE_B, 'marketing'));
+    assert.equal(w.canvas.category, null);
+});
+
+test('A, B, A: die Antwort aus dem ersten Besuch von A gilt nicht mehr, auch nicht nach Verlassen', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    w.canvas.setBubble(IDEE_B);
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    assert.equal(w.canvas.category, null);
+    assert.deepEqual(w.events, []);
+    w.canvas.leaveBubble();
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[2].antwort(w.zeile(IDEE_A, 'marketing'));
+    assert.equal(w.canvas.category, null);
+    await w.fragen[3].antwort(w.zeile(IDEE_A, 'projekt'));
+    assert.equal(w.canvas.category, 'projekt', 'die Antwort dieses Besuchs gilt');
+});
+
+test('ueberholt eine neuere Abfrage die aeltere, bleibt es beim neueren Stand', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    w.canvas._loadBubbleRow();
+    await w.fragen[1].antwort(w.zeile(IDEE_A, 'marketing'));
+    await w.fragen[0].antwort(w.zeile(IDEE_A, null));
+    assert.equal(w.canvas.category, 'marketing');
 });
 
 test('Quellen sind Links: nur http/https, Satzzeichen bleiben Text', () => {

@@ -47,6 +47,7 @@ class UniverseCanvas {
         this.nodes = new Map();      // nodeId -> {element, data}
         this.edges = [];             // [{fromId, toId, element}]
         this.bubbleId = null;
+        this.category = null;        // ideas.category of the open bubble; null: none, or not loaded yet
         this.svgOverlay = null;
         this.nodesContainer = null;
         this.selectedNode = null;
@@ -257,7 +258,7 @@ class UniverseCanvas {
         this.bubbleId = UniverseCanvas.dbIdOf(bubbleId);
         // another bubble: an open card and a search of the last one do not carry over
         if (this._board && before !== this.bubbleId) { this._board.close(); this._board.setQuery(''); this._board.setRoot(null); }
-        if (before !== this.bubbleId) this._wurzel = null;   // the root of the last bubble is not this one's
+        if (before !== this.bubbleId) { this._wurzel = null; this._forgetBubbleRow(); }   // root and category of the last bubble are not this one's
         if (!this.bubbleId) this._stopMermaidPoll();
         else if (before !== this.bubbleId) this._loadBubbleRow();   // its reasons, at once (the poll repeats it)
         // a bubble was named but its database id is not known: say so, never a silent null
@@ -300,6 +301,7 @@ class UniverseCanvas {
     /** Leaving the bubble: nothing may be loaded for it any more. */
     leaveBubble() {
         this.bubbleId = null;
+        this._forgetBubbleRow();
         this._bubbleUnknown(false);
         this._stopMermaidPoll();
         if (this._mermaidRefreshTimer) { clearTimeout(this._mermaidRefreshTimer); this._mermaidRefreshTimer = null; }
@@ -489,8 +491,21 @@ class UniverseCanvas {
         return false;
     }
 
+    /** Another bubble, or none: its category is not known, and no answer asked for before counts any more. */
+    _forgetBubbleRow() {
+        this._rowValidFrom = (this._rowAsked || 0) + 1;
+        this._setCategory(null);
+    }
+
+    /** Announces a change as vibemind:bubble-category, for the bar (bubble-bar.js) and the evaluation (index.html). */
+    _setCategory(category) {
+        const before = this.category || null;
+        this.category = category;
+        if (before !== category) window.dispatchEvent(new CustomEvent('vibemind:bubble-category', { detail: { category, bubbleId: this.bubbleId } }));
+    }
+
     /**
-     * The row of the open bubble (ideas.id, metadata) from the database. The bubbles of the
+     * The row of the open bubble (ideas.id, category, metadata) from the database. The bubbles of the
      * overview carry no metadata, so the reasons of a bubble (metadata.bewertungen) never showed:
      * measured 2026-11-23, two reasons in the database, "0" in the app. Announced as
      * vibemind:bubble-row for the chat (ideas-chat.js).
@@ -498,13 +513,17 @@ class UniverseCanvas {
     async _loadBubbleRow() {
         const asked = this.bubbleId;
         if (!asked || typeof fetch !== 'function') return null;
+        const nr = this._rowAsked = (this._rowAsked || 0) + 1;
         const { base: SUPA, headers: HDR } = _supabaseRestConfig();
         try {
-            const res = await fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=id,metadata`, { headers: HDR });
+            const res = await fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=id,category,metadata`, { headers: HDR });
             if (!res.ok) { console.warn('[UniverseCanvas] bubble row fetch', res.status); return null; }
             const rows = await res.json();
             const row = Array.isArray(rows) ? rows[0] : null;
             if (!row || this.bubbleId !== asked) return null;   // another bubble opened meanwhile
+            if (nr < this._rowValidFrom) return null;   // asked in an earlier visit of this bubble, or overtaken by a newer answer
+            this._rowValidFrom = nr;
+            this._setCategory(typeof row.category === 'string' ? row.category : null);
             // the root set for the bubble (bubble_wurzel writes metadata.wurzel): a small mark on its card
             const wurzel = row.metadata && typeof row.metadata === 'object' ? row.metadata.wurzel : null;
             this._wurzel = typeof wurzel === 'string' && wurzel ? wurzel : null;

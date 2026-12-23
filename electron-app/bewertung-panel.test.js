@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const vm = require('node:vm');
 
 const panel = require('./renderer/bewertung-panel.js');
 
@@ -588,4 +589,261 @@ test('the shell: the run keeps its order and asks its stand, a refusal shows, th
     // the run is set before the sentence goes out, so its trace is caught
     const start = html.slice(html.indexOf('window.startBewertung = function'));
     assert.ok(start.indexOf('_bewertungLauf = { seit') < start.indexOf('_bewertungSatz(window.VibeBewertung'));
+});
+
+// ---- a marketing idea is neither evaluated nor promoted: the window with the real canvas and bar ----
+
+test('evaluating is offered for every category but exactly marketing', () => {
+    assert.equal(panel.angeboten('marketing'), false);
+    for (const other of [undefined, null, '', 'projekt', 'Marketing', 'marketing ', 0, {}, ['marketing']]) {
+        assert.equal(panel.angeboten(other), true, JSON.stringify(other));
+    }
+});
+
+const IDEE_A = '0000000a';
+const IDEE_B = '0000000b';
+const ZEILE = '&select=id,category,metadata';
+
+/** The script of the panel in index.html, with universe_canvas.js, bewertung-panel.js and bubble-bar.js as they are. */
+function fenster() {
+    const read = (file) => fs.readFileSync(path.join(__dirname, 'renderer', file), 'utf8');
+    const doc = fakeDoc();
+    const make = doc.createElement;
+    doc.createElement = (tag) => {
+        const node = make(tag);
+        const names = new Set();
+        const attrs = {};
+        node.classList = { add: (c) => names.add(c), remove: (...cs) => cs.forEach((c) => names.delete(c)), contains: (c) => names.has(c),
+            toggle: (c, on) => { if (on) names.add(c); else names.delete(c); } };
+        node.setAttribute = (k, v) => { attrs[k] = String(v); };
+        node.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+        node.insertBefore = (kid) => { kid.parentNode = node; node.children.push(kid); };
+        return node;
+    };
+    const root = doc.createElement('div');
+    const page = {};
+    for (const id of ['eval-toggle', 'eval-toggle-dot', 'eval-toggle-score', 'eval-panel', 'eval-panel-content', 'eval-panel-data',
+        'space-view', 'space-header']) {
+        page[id] = doc.createElement('div');
+        page[id].id = id;
+        page[id].parentNode = root;
+        root.append(page[id]);
+    }
+    doc.getElementById = (id) => all(root).find((n) => n.id === id) || null;
+    doc.querySelector = () => null;
+    doc.addEventListener = () => {};
+
+    const listeners = {};
+    const timers = new Set();
+    const fragen = [];
+    const sent = [];
+    const ruhe = () => new Promise((resolve) => setImmediate(resolve));
+    const win = vm.createContext({
+        document: doc, console: { log() {}, warn() {}, error() {} },
+        setInterval: (fn, ms) => { const t = { fn, ms }; timers.add(t); return t; }, clearInterval: (t) => timers.delete(t),
+        setTimeout: () => 0, clearTimeout() {},
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+        dispatchEvent: (e) => { for (const fn of listeners[e.type] || []) fn(e); return true; },
+        fetch: (url) => new Promise((resolve) => fragen.push({ url, offen: true, async antwort(rows) {
+            this.offen = false;
+            resolve({ ok: true, status: 200, json: async () => rows });
+            await ruhe();
+        } })),
+        vibemind: { supabase: { url: 'http://db', anonKey: 'k' } },
+        VibeIdeasChat: { submit: (text) => { sent.push(text); }, fold() {}, folded: () => false },
+    });
+    win.window = win;
+    win.self = win;
+    for (const file of ['universe_canvas.js', 'bewertung-panel.js', 'bubble-bar.js']) vm.runInContext(read(file), win);
+    const html = read('index.html');
+    const from = html.indexOf('<script>', html.indexOf('id="eval-panel-data"')) + '<script>'.length;
+    vm.runInContext(html.slice(from, html.indexOf('</script>', from)), win);
+
+    const board = { element: { parentNode: null }, todos: [], opts: {}, close() {}, setQuery() {}, setRoot() {},
+        setTodos(list, opts) { this.todos = list; this.opts = opts; return true; } };
+    const canvas = Object.create(win.UniverseCanvas.prototype);
+    Object.assign(canvas, { container: { parentNode: null }, _board: board, lastNodes: [], bubbleId: null, category: null });
+    win.spaceCanvas = canvas;
+    const bar = win.VibeBubbleBar.create(doc, win);
+    bar.watch(null);
+    bar.mount();
+
+    const zeit = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const metadata = { bewertung_lauf: lauf({ zeit }) };
+    const cards = lauf().todos.flatMap((t) => t.karten).map((id) => ({ id, title: 'Karte ' + id, updated_at: '2026-01-01T00:00:00Z' }));
+    const offen = (teil) => fragen.filter((f) => f.offen && f.url.includes(teil));
+    const w = {
+        win, canvas, board, page, timers, sent, fragen, ruhe, offen,
+        knopf: bar.buttons.evaluate,
+        panelOffen: () => page['eval-panel'].classList.contains('open'),
+        reiter: () => page['eval-toggle'].classList.contains('visible'),
+        /** As enterSpace: first the panel hears of the bubble, after the animation the canvas. */
+        betreten(id) { win.onEvalBubbleEnter(id, { dbId: id }); canvas.setBubble(id); },
+        verlassen() { win.onEvalBubbleExit(); canvas.leaveBubble(); },
+        /** The stored run of the open bubble arrives at the panel. */
+        async bewertung(id) {
+            for (const f of offen('select=id,title,metadata')) await f.antwort([{ id, title: 'Stadtfest', metadata }]);
+            for (const f of offen('canvas_nodes?')) await f.antwort(cards);
+        },
+        /** The next look of the canvas at the row of the bubble. */
+        async einordnung(id, category) {
+            if (!offen(ZEILE).length) canvas._loadBubbleRow();
+            await offen(ZEILE).at(-1).antwort([{ id, category, metadata }]);
+        },
+    };
+    return w;
+}
+
+test('the open panel closes when the idea turns out to be marketing: no polling, no to-dos, no tab', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    w.win.toggleEvalPanel();
+    await w.bewertung(IDEE_A);
+    assert.ok(w.panelOffen() && w.reiter() && w.board.todos.length > 0, 'before it is known: as today');
+    assert.equal(w.timers.size, 1, 'the open panel reads again by itself');
+
+    await w.einordnung(IDEE_A, 'marketing');
+    assert.equal(w.panelOffen(), false);
+    assert.equal(w.reiter(), false);
+    assert.deepEqual([...w.board.todos], []);
+    assert.equal(w.timers.size, 0);
+    assert.equal(w.knopf.disabled, true);
+
+    // what used to make the panel read or draw does nothing now
+    const before = w.fragen.length;
+    w.win.dispatchEvent({ type: 'vibemind:canvas-node-updated' });
+    w.win.dispatchEvent({ type: 'vibemind:sentence-answered', detail: { success: true } });
+    assert.equal(w.fragen.length, before);
+    w.win.showEvalPanel();                 // an old message of the backend reads the database once more
+    await w.bewertung(IDEE_A);
+    assert.equal(w.panelOffen(), false);
+    assert.deepEqual([...w.board.todos], [], 'a run read later draws no to-dos either');
+});
+
+test('no way opens the panel or starts a run of a marketing idea', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    const opts = w.board.opts;
+    await w.einordnung(IDEE_A, 'marketing');
+    w.win.toggleEvalPanel();               // tab, bar
+    opts.onPanel();                        // "Die ganze Bewertung zeigen" on a drawn to-do
+    opts.onTodo(1, { isTrusted: true });   // "erledigt" on it
+    assert.equal(w.win.startBewertung({ isTrusted: true }), false);   // "Neu bewerten"
+    assert.equal(w.panelOffen(), false);
+    assert.deepEqual(w.sent, []);
+    assert.equal(w.timers.size, 0);
+});
+
+test('a run or a to-do that is under way stops being followed when the idea becomes marketing', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    assert.equal(w.win.startBewertung({ isTrusted: true }), true);
+    assert.equal(w.timers.size, 2, 'the run and the open panel');
+    await w.einordnung(IDEE_A, 'marketing');
+    assert.equal(w.timers.size, 0);
+    assert.equal(w.panelOffen(), false);
+
+    const t = fenster();
+    t.betreten(IDEE_A);
+    await t.bewertung(IDEE_A);
+    t.win.VibeIdeasChat.submit = () => t.win.dispatchEvent({ type: 'vibemind:sentence-sent', detail: { trace_id: 't-1' } });
+    t.board.opts.onTodo(1, { isTrusted: true });
+    assert.equal(t.timers.size, 1, 'the lock of the to-do');
+    await t.einordnung(IDEE_A, 'marketing');
+    assert.equal(t.timers.size, 0);
+    await t.einordnung(IDEE_A, null);
+    assert.equal(t.board.opts.gesperrt, '', 'no lock is left when it is offered again');
+});
+
+test('the category changes back while the idea is open: offered again, the panel stays closed', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    w.win.toggleEvalPanel();
+    await w.einordnung(IDEE_A, 'marketing');
+    await w.einordnung(IDEE_A, 'projekt');
+    assert.equal(w.panelOffen(), false);
+    assert.equal(w.reiter(), true);
+    assert.equal(w.knopf.disabled, false);
+    assert.ok(w.board.todos.length > 0);
+    w.win.toggleEvalPanel();
+    assert.equal(w.panelOffen(), true);
+});
+
+test('from a marketing idea to another one: everything back at once, late answers change nothing', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    await w.einordnung(IDEE_A, 'marketing');
+    w.canvas._loadBubbleRow();
+    const spaet = w.offen(ZEILE)[0];
+
+    w.betreten(IDEE_B);
+    assert.equal(w.knopf.disabled, false);
+    assert.equal(w.reiter(), true);
+    assert.equal(w.panelOffen(), false, 'it does not open by itself');
+    w.win.toggleEvalPanel();
+    await spaet.antwort([{ id: IDEE_A, category: 'marketing', metadata: {} }]);
+    assert.equal(w.panelOffen(), true);
+    assert.equal(w.knopf.disabled, false);
+    await w.bewertung(IDEE_B);
+    assert.ok(w.board.todos.length > 0);
+});
+
+test('A, B, A with the first answers of A still open: neither the category nor its run count', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    const reihe = w.offen(ZEILE)[0];
+    const lauf1 = w.offen('select=id,title,metadata')[0];
+    w.betreten(IDEE_B);
+    w.betreten(IDEE_A);
+    w.win.toggleEvalPanel();
+    await reihe.antwort([{ id: IDEE_A, category: 'marketing', metadata: {} }]);
+    assert.equal(w.panelOffen(), true);
+    assert.equal(w.knopf.disabled, false);
+    const before = w.fragen.length;
+    await lauf1.antwort([{ id: IDEE_A, title: 'Stadtfest', metadata: {} }]);
+    assert.equal(w.fragen.length, before, 'the old answer does not even ask for its cards');
+});
+
+test('the run of the last idea is dropped too when its cards arrive after the switch', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.offen('select=id,title,metadata')[0].antwort([{ id: IDEE_A, title: 'Stadtfest', metadata: { bewertung_lauf: lauf() } }]);
+    const karten = w.offen('canvas_nodes?')[0];
+    w.betreten(IDEE_B);
+    await karten.antwort([{ id: 'k1', title: 'Karte 1' }]);
+    assert.equal(w.page['eval-toggle-score'].textContent, '—');
+    assert.deepEqual([...w.board.todos], []);
+});
+
+test('while the next idea opens, an answer for the one still drawn does not reach its panel', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    w.win.toggleEvalPanel();
+    w.win.onEvalBubbleEnter(IDEE_B, { dbId: IDEE_B });   // the animation runs, the canvas still shows A
+    await w.einordnung(IDEE_A, 'marketing');
+    assert.equal(w.panelOffen(), true);
+    assert.equal(w.reiter(), true);
+    w.canvas.setBubble(IDEE_B);
+    assert.equal(w.panelOffen(), true);
+    assert.equal(w.knopf.disabled, false);
+});
+
+test('entering the same marketing idea again and leaving it: the tab stays away, nothing is drawn', async () => {
+    const w = fenster();
+    w.betreten(IDEE_A);
+    await w.bewertung(IDEE_A);
+    await w.einordnung(IDEE_A, 'marketing');
+    w.betreten(IDEE_A);
+    assert.equal(w.reiter(), false);
+    await w.bewertung(IDEE_A);
+    assert.deepEqual([...w.board.todos], []);
+    w.verlassen();
+    assert.equal(w.reiter(), false);
+    assert.deepEqual([...w.board.todos], []);
 });

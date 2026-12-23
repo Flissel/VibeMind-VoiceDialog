@@ -317,3 +317,46 @@ test('a sentence button opens a folded chat: its answer is seen, the press does 
     assert.equal(p.calls.folded, false);
     assert.deepEqual(p.calls.sent, [[SENTENCES.whitepaper, true]]);
 });
+
+// ---- a marketing idea is neither evaluated nor promoted (ideas.category) ----
+
+const NICHT_BEWERTET = 'Marketing-Ideen werden nicht bewertet und nicht befördert';
+
+test('a marketing idea: Bewerten is off with its reason; Zusammenfassung and White Paper stay', () => {
+    const p = page({ cards: threeCards });
+    p.score.textContent = '46';
+    p.win.spaceCanvas.category = 'marketing';
+    const before = p.ids();
+    p.b.render();
+    const button = p.btn('bubble-eval-btn');
+    assert.deepEqual([button.disabled, button.title, button.textContent, button.getAttribute('aria-pressed')],
+        [true, NICHT_BEWERTET, 'Bewerten', 'false']);
+    assert.deepEqual(p.ids(), before, 'switched off, never removed');
+    button.fire('click', { isTrusted: true });
+    assert.equal(p.calls.eval, 0);
+    p.btn('bubble-summary-btn').fire('click', { isTrusted: true });
+    p.btn('bubble-whitepaper-btn').fire('click', { isTrusted: true });
+    assert.equal(p.calls.sent.length, 2);
+});
+
+test('only the exact word marketing counts; every other category is as without one', () => {
+    const env = { view: 'karten', cards: null, toggleEval() {}, score: '46', evalOpen: true };
+    const today = bar.plan(env).evaluate;
+    assert.equal(today.disabled, false);
+    for (const category of [undefined, null, '', 'projekt', 'Marketing', ' marketing', 7, {}, ['marketing']]) {
+        assert.deepEqual(bar.plan({ ...env, category }).evaluate, today, JSON.stringify(category));
+    }
+    assert.equal(bar.plan({ ...env, category: 'marketing' }).evaluate.disabled, true);
+});
+
+test('the bar follows a change of the category at once, in both directions', () => {
+    const p = page({ cards: threeCards });
+    const listeners = {};
+    p.win.addEventListener = (type, fn) => { listeners[type] = fn; };
+    p.b.watch(null);
+    for (const [category, disabled] of [['marketing', true], [null, false]]) {
+        p.win.spaceCanvas.category = category;
+        listeners['vibemind:bubble-category']();
+        assert.equal(p.btn('bubble-eval-btn').disabled, disabled);
+    }
+});

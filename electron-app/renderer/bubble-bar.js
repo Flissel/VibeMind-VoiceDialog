@@ -63,7 +63,10 @@
             summary: send(sentences.summary),
             whitepaper: send(sentences.whitepaper),
             // opens the panel with the last run; a run (1 call of the subscription) starts only in the panel
-            evaluate: typeof env.toggleEval === 'function'
+            // a marketing idea has neither (bewertung-panel.js angeboten); a sentence typed in the chat still works
+            evaluate: env.category === 'marketing'
+                ? { disabled: true, label: 'Bewerten', pressed: false, title: 'Marketing-Ideen werden nicht bewertet und nicht befördert' }
+                : typeof env.toggleEval === 'function'
                 ? { disabled: false, label: env.score ? `Bewerten · ${env.score}` : 'Bewerten', pressed: !!env.evalOpen,
                     title: env.evalOpen ? 'Bewertung schließen'
                         : `Zeigt die letzte Bewertung${env.score ? ` (${env.score})` : ''}; neu bewerten im Panel` }
@@ -208,6 +211,7 @@
                 cards: c && typeof c.cardsState === 'function' ? c.cardsState() : null,
                 cardCount: c && Array.isArray(c.lastNodes) ? c.lastNodes.length : 0,
                 canSwitch: !!(c && typeof c.showView === 'function'),
+                category: c ? c.category : null,
                 sentences: win.vibemind && win.vibemind.bubbleSentences,
                 submit: chat && chat.submit,
                 toggleEval: win.toggleEvalPanel,
@@ -267,6 +271,7 @@
             if (typeof win.addEventListener === 'function') {
                 // announced at the start of loadNodes, before the cards are drawn: show them after it
                 win.addEventListener('vibemind:canvas-loaded', () => { Promise.resolve().then(render); });
+                win.addEventListener('vibemind:bubble-category', () => render());
             }
             sync();
         }

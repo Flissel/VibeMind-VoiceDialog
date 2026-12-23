@@ -308,6 +308,11 @@
         return t !== null && now - t >= 0 && now - t < BESTAETIGEN_MS;
     }
 
+    /** Are evaluating and promoting offered for an idea of this category (ideas.category)? Only marketing says no. */
+    function angeboten(category) {
+        return category !== 'marketing';
+    }
+
     /** Green only when promotable; yellow when out of date or at least half way; red below. */
     function farbe(stand) {
         if (!stand || stand.leer) return '';
@@ -654,5 +659,5 @@
 
     return { SICHTEN, SCORE_MAX, LAUF_KOSTEN, DEFAULT_SCHWELLE, LAUF_SATZ, ARTEN, ZUSTAENDE, QUELLE_HINWEIS, MAX_TODO_NR, KEY_GRACE_MS, SPERRE_MS,
         BESTAETIGEN_MS, FLAECHE_MAX, todoSatz, standOf, farbe, brauchtBestaetigung, guard, createTodoSperre, render,
-        zusammenfassen, flaechenTodos, laufAnzeige, abgelehntOf };
+        zusammenfassen, flaechenTodos, laufAnzeige, abgelehntOf, angeboten };
 }));
