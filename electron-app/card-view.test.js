@@ -412,6 +412,34 @@ test('andere Idee: die Einordnung ist sofort weg, eine spaete Antwort der alten 
     assert.equal(w.canvas.category, null);
 });
 
+test('geladen oder noch nicht: die Leinwand trennt "keine Einordnung" von "noch nicht bekannt"', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    assert.equal(w.canvas.categoryLoaded, false);
+    await w.fragen[0].abgelehnt(500);
+    assert.equal(w.canvas.categoryLoaded, false, 'gescheitert heisst nicht geladen');
+    w.canvas.reloadBubbleRow();
+    await w.fragen[1].antwort(w.zeile(IDEE_A, null));
+    assert.deepEqual([w.canvas.category, w.canvas.categoryLoaded], [null, true]);
+    w.canvas.reloadBubbleRow();
+    await w.fragen[2].bruch();
+    assert.equal(w.canvas.categoryLoaded, true, 'der bekannte Stand bleibt');
+    w.canvas.setBubble(IDEE_B);
+    assert.equal(w.canvas.categoryLoaded, false, 'andere Idee: wieder unbekannt');
+    w.canvas.leaveBubble();
+    w.canvas.reloadBubbleRow();
+    assert.equal(w.fragen.length, 4, 'ohne offene Idee keine Abfrage');
+});
+
+test('das Ereignis der Zeile kommt, wenn der Stand schon als geladen gilt', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    const stand = [];
+    w.window.dispatchEvent = (e) => { stand.push([e.type, w.canvas.categoryLoaded]); return true; };
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    assert.deepEqual(stand, [['vibemind:bubble-category', true], ['vibemind:bubble-row', true]]);
+});
+
 test('A, B, A: die Antwort aus dem ersten Besuch von A gilt nicht mehr, auch nicht nach Verlassen', async () => {
     const w = einordnungWelt();
     w.canvas.setBubble(IDEE_A);

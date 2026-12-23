@@ -42,6 +42,13 @@ const SENTENCE_BUTTONS = Object.freeze({
     // The button Bewerten of the bubble bar only opens the panel and sends nothing.
     'eval-rerun-btn': 'Bewerte diese Bubble',
     'eval-rerun-confirm-btn': 'Bewerte diese Bubble',
+    // The menu Einordnung (ideas.category). The button bubble-cat-btn only opens it and sends nothing.
+    'bubble-cat-marketing': 'Ordne diese Bubble als Marketing ein',
+    'bubble-cat-crowdfunding': 'Ordne diese Bubble als Crowdfunding ein',
+    'bubble-cat-code_project': 'Ordne diese Bubble als Code-Projekt ein',
+    'bubble-cat-research': 'Ordne diese Bubble als Recherche ein',
+    'bubble-cat-general': 'Ordne diese Bubble als Allgemein ein',
+    'bubble-cat-none': 'Nimm die Einordnung dieser Bubble weg',
 });
 
 /**
@@ -137,9 +144,12 @@ contextBridge.exposeInMainWorld('vibemind', {
     // or click it saw on the chat field and the text that stood there (sentByPerson).
     sendChatMessage: (text, context, typed) =>
         ipcRenderer.invoke('renderer:chat-text-input', { text, context, typed: typed === true && sentByPerson(text) }),
-    // The sentences of the buttons Zusammenfassung, White Paper and Bewerten of a bubble (see SENTENCE_BUTTONS).
+    // The sentences of the buttons Zusammenfassung, White Paper, Bewerten and Einordnung of a bubble (see SENTENCE_BUTTONS).
     bubbleSentences: { summary: SENTENCE_BUTTONS['bubble-summary-btn'], whitepaper: SENTENCE_BUTTONS['bubble-whitepaper-btn'],
-        evaluate: SENTENCE_BUTTONS['eval-rerun-btn'] },
+        evaluate: SENTENCE_BUTTONS['eval-rerun-btn'],
+        category: { marketing: SENTENCE_BUTTONS['bubble-cat-marketing'], crowdfunding: SENTENCE_BUTTONS['bubble-cat-crowdfunding'],
+            code_project: SENTENCE_BUTTONS['bubble-cat-code_project'], research: SENTENCE_BUTTONS['bubble-cat-research'],
+            general: SENTENCE_BUTTONS['bubble-cat-general'], none: SENTENCE_BUTTONS['bubble-cat-none'] } },
 
     // Send tool action from UI toolbar (triggers intent orchestrator directly)
     sendToolAction: (eventType, payload = {}) => ipcRenderer.send('to-python', {

@@ -48,6 +48,7 @@ class UniverseCanvas {
         this.edges = [];             // [{fromId, toId, element}]
         this.bubbleId = null;
         this.category = null;        // ideas.category of the open bubble; null: none, or not loaded yet
+        this.categoryLoaded = false; // tells the two apart: true once the row of this bubble came
         this.svgOverlay = null;
         this.nodesContainer = null;
         this.selectedNode = null;
@@ -494,6 +495,7 @@ class UniverseCanvas {
     /** Another bubble, or none: its category is not known, and no answer asked for before counts any more. */
     _forgetBubbleRow() {
         this._rowValidFrom = (this._rowAsked || 0) + 1;
+        this.categoryLoaded = false;
         this._setCategory(null);
     }
 
@@ -503,6 +505,12 @@ class UniverseCanvas {
         this.category = category;
         if (before !== category) window.dispatchEvent(new CustomEvent('vibemind:bubble-category', { detail: { category, bubbleId: this.bubbleId } }));
     }
+
+    /**
+     * Read the row of the open bubble again, at once: after an answer of the chat (bubble-bar.js). The 5-s
+     * poll does it as well, but not in an empty bubble shown as a diagram (loadNodes stops it there).
+     */
+    reloadBubbleRow() { return this._loadBubbleRow(); }
 
     /**
      * The row of the open bubble (ideas.id, category, metadata) from the database. The bubbles of the
@@ -532,6 +540,7 @@ class UniverseCanvas {
             if (!row || this.bubbleId !== asked) return null;   // another bubble opened meanwhile
             if (nr < this._rowValidFrom) return null;   // asked in an earlier visit of this bubble, or overtaken by a newer answer
             this._rowValidFrom = nr;
+            this.categoryLoaded = true;
             this._setCategory(typeof row.category === 'string' ? row.category : null);
             // the root set for the bubble (bubble_wurzel writes metadata.wurzel): a small mark on its card
             const wurzel = row.metadata && typeof row.metadata === 'object' ? row.metadata.wurzel : null;

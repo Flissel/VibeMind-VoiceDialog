@@ -732,8 +732,10 @@ test('the open panel closes when the idea turns out to be marketing: no polling,
     // what used to make the panel read or draw does nothing now
     const before = w.fragen.length;
     w.win.dispatchEvent({ type: 'vibemind:canvas-node-updated' });
-    w.win.dispatchEvent({ type: 'vibemind:sentence-answered', detail: { success: true } });
     assert.equal(w.fragen.length, before);
+    w.win.dispatchEvent({ type: 'vibemind:sentence-answered', detail: { success: true } });
+    // the panel asks nothing; only the bar has the row read again, the answer may have changed the category
+    assert.deepEqual(w.fragen.slice(before).map((f) => f.url.endsWith(ZEILE)), [true]);
     w.win.showEvalPanel();                 // an old message of the backend reads the database once more
     await w.bewertung(IDEE_A);
     assert.equal(w.panelOffen(), false);
