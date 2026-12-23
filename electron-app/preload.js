@@ -524,6 +524,9 @@ contextBridge.exposeInMainWorld('vibemind', {
     // A link from a card in the system's browser (only http/https, checked in main.js)
     openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
 
+    // „Öffnen“ on the card of a result: only the service and the identifier; main.js checks both and forms the target
+    ergebnisOeffnen: (dienst, kennung) => ipcRenderer.invoke('app:ergebnis-oeffnen', dienst, kennung),
+
     // File System Operations
     fs: {
         openFolder: (path) => ipcRenderer.invoke('fs:open-folder', path),

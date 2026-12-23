@@ -22,9 +22,12 @@ const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-sta
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { MAX_ZEICHEN, notizPfadPruefen } = require('./konzept-ansicht');
+const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
+/** So lange wartet wissenOeffnen auf die fertig geladene Oberflaeche. */
+const WISSEN_FRIST_MS = 15000;
 /** Link der Statuskarte fuer „Erneut verbinden“ (.invalid loest nie auf); faengt will-navigate im Direkt-Modus ab. */
 const NEU_VERBINDEN_URL = 'https://vibemind-rowboat.invalid/erneut-verbinden';
 const _RB_C = '\x1b[94m', _RST = '\x1b[0m'; // Blue (Rowboat)
@@ -46,6 +49,8 @@ class RowboatManager {
     this._pendingUrl = null; // { url, at }
     this._now = dependencies.now || Date.now;
     this._pageLoaded = false;
+    this._wissenAufruf = 0;      // Nummer des letzten wissenOeffnen; nur der letzte Aufruf oeffnet
+    this._wissenWartet = null;   // (err?) => void, solange einer auf die Oberflaeche wartet
     this._overlayDeps = dependencies.overlayDeps || {};
     this.mainWindow = mainWindow;
     this.rowboatView = null;
@@ -149,6 +154,7 @@ class RowboatManager {
         this.mainWindow.webContents.send('python-message', { type: 'rowboat_view_status', ...loadStatus(this.overlayResult) });
       }
       _rbLog('Renderer loaded');
+      if (this._wissenWartet && this._oberflaecheBereit()) this._wissenWartet();
     });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -401,20 +407,71 @@ class RowboatManager {
    */
   async _notizOeffnen(notiz) {
     const pfad = notizPfadPruefen(notiz);
+    if (pfad === null || !this.rowboatView) return;
+    const ergebnis = await this._dateiOeffnen(pfad);
+    if (ergebnis === 'fehlt') _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
+    else if (ergebnis === 'ueberholt') _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
+  }
+
+  /** Rowboats Oberflaeche (nicht die Statuskarte) ist fertig geladen und verbunden. */
+  _oberflaecheBereit() {
+    return Boolean(this.rowboatView && this._pageLoaded && this._detachIpc && this.client.connected);
+  }
+
+  /**
+   * Gemeinsam fuer _notizOeffnen und wissenOeffnen (Pfad schon geprueft): genau eine Datei, keine Verknuepfung, dann
+   * Rowboats Ereignis „Notiz oeffnen“ – nur in dieselbe, fertig geladene Oberflaeche und nur, solange gilt() es
+   * erlaubt. Gibt 'offen', 'fehlt' oder 'ueberholt' zurueck; Fehler der Verbindung gehen an den Aufrufer.
+   */
+  async _dateiOeffnen(pfad, gilt = () => true) {
     const view = this.rowboatView;
-    if (pfad === null || !view) return;
     const stat = await this.client.invoke('workspace:stat', { path: pfad });
-    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) {
-      _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
-      return;
-    }
-    // Nur in dieselbe, fertig geladene Rowboat-Oberflaeche (nicht in eine neu gebaute oder die Statuskarte).
-    if (this.rowboatView !== view || !this._pageLoaded || !this._detachIpc || !this.client.connected) {
-      _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
-      return;
-    }
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) return 'fehlt';
+    if (this.rowboatView !== view || !this._oberflaecheBereit() || !gilt()) return 'ueberholt';
     const skript = `window.dispatchEvent(new CustomEvent('rowboat:open-note', { detail: { path: ${JSON.stringify(pfad)} } }))`;
     await view.webContents.executeJavaScript(skript);
+    return 'offen';
+  }
+
+  /**
+   * HTML-Datei aus dem Wissen oeffnen (Karte im Ideen-Bereich, ergebnis-oeffnen.js). Der Reiter kommt erst nach dem
+   * Flug und laedt vielleicht noch: hoechstens WISSEN_FRIST_MS warten. Ein neuer Aufruf loest den vorigen ab.
+   * true = offen, false = diese Datei gibt es dort nicht. Alles andere (Rowboat nicht da, Ansicht neu gebaut,
+   * abgeloest) wirft, damit niemand liest, die Datei fehle. Das Log nennt keinen Pfad.
+   */
+  async wissenOeffnen(pfad) {
+    if (wissenPfadPruefen(pfad) === null) return false;
+    this._wissenAufruf += 1;
+    const aufruf = this._wissenAufruf;
+    if (this._wissenWartet) this._wissenWartet(new Error('Von einem neuen Aufruf abgeloest'));
+    if (!this._oberflaecheBereit()) await this._aufOberflaecheWarten();
+    let ergebnis;
+    try {
+      ergebnis = await this._dateiOeffnen(pfad, () => aufruf === this._wissenAufruf);
+    } catch (err) {
+      // Eine fehlende Datei kommt als Fehler von workspace:stat, ENOENT steht im Code oder nur im Text.
+      if (!err || (err.code !== 'ENOENT' && !/\bENOENT\b/.test(String(err.message)))) throw err;
+      ergebnis = 'fehlt';
+    }
+    if (ergebnis === 'ueberholt') throw new Error('Rowboat-Ansicht inzwischen neu oder Aufruf abgeloest');
+    _rbLog(ergebnis === 'offen' ? 'Ergebnis geoeffnet' : 'Ergebnis fehlt – nicht geoeffnet');
+    return ergebnis === 'offen';
+  }
+
+  _aufOberflaecheWarten() {
+    return new Promise((resolve, reject) => {
+      const fertig = (err) => {
+        clearTimeout(uhr);
+        this._wissenWartet = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      const uhr = setTimeout(() => {
+        _rbLog('Ergebnis nicht geoeffnet – Rowboat-Oberflaeche nicht geladen');
+        fertig(new Error('Rowboat-Oberflaeche nicht geladen'));
+      }, WISSEN_FRIST_MS);
+      this._wissenWartet = fertig;
+    });
   }
 
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */
@@ -479,6 +536,7 @@ class RowboatManager {
 
   destroy() {
     this._pendingUrl = null;
+    if (this._wissenWartet) this._wissenWartet(new Error('Rowboat-Reiter geschlossen'));
     this._disposeView();
     if (this.konzept) this.konzept.destroy().catch(() => {});
     this.isVisible = false;
