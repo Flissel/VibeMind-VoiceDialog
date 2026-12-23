@@ -516,7 +516,16 @@ class UniverseCanvas {
         const nr = this._rowAsked = (this._rowAsked || 0) + 1;
         const { base: SUPA, headers: HDR } = _supabaseRestConfig();
         try {
-            const res = await fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=id,category,metadata`, { headers: HDR });
+            const ask = (columns) => fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=${columns}`, { headers: HDR });
+            const withCategory = !UniverseCanvas._noCategory;
+            let res = await ask(withCategory ? 'id,category,metadata' : 'id,metadata');
+            // A database without the marketing migrations has no ideas.category and answers 400: ask without it,
+            // the category is empty then. Remembered (until the page reloads) only when that was the reason.
+            if (res.status === 400 && withCategory) {
+                if (this.bubbleId !== asked || nr < this._rowValidFrom) return null;   // no longer wanted
+                res = await ask('id,metadata');
+                if (res.ok) UniverseCanvas._noCategory = true;
+            }
             if (!res.ok) { console.warn('[UniverseCanvas] bubble row fetch', res.status); return null; }
             const rows = await res.json();
             const row = Array.isArray(rows) ? rows[0] : null;

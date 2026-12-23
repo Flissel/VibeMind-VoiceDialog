@@ -317,6 +317,20 @@ test('eine andere Bubble: die offene Karte der letzten schliesst', () => {
     assert.equal(w.boards[0].closed, 1);
 });
 
+test('beim ersten Laden aus Python zeigt eine Ergebnis-Karte sofort Art, Stand und Knopf', () => {
+    // die Form baut python/ipc/canvas_manager.py enter_bubble (python/tests/test_enter_bubble_karten.py)
+    const ausPython = { id: 'v1', db_id: 'v1', type: 'dokument', position: { x: 360, y: -300 },
+        content: { title: PROTOTYP.title, text: PROTOTYP.content }, connections: [], metadata: PROTOTYP.metadata };
+    const w = canvasWorld();
+    const b = verweisBrett({});
+    w.canvas._board = b.board;
+    w.canvas.container.append = () => {};
+    w.canvas.loadNodes([ausPython], []);
+    assert.equal(b.teil(b.karte('v1'), 'kv-top').children[0].textContent, 'Prototyp');
+    assert.equal(b.teil(b.karte('v1'), 'kv-stand').textContent, 'fertig');
+    assert.equal(b.knopf('v1').disabled, false);
+});
+
 // ---- die Einordnung der Idee (ideas.category) an der Leinwand ----
 
 const IDEE_A = '0000000a';
@@ -330,7 +344,8 @@ function einordnungWelt() {
             resolve({ ok, status: ok ? 200 : 500, json: async () => rows });
             await new Promise((r) => setImmediate(r));
         };
-        fragen.push({ url, antwort, bruch: async () => { reject(new Error('weg')); await new Promise((r) => setImmediate(r)); } });
+        const abgelehnt = async (status) => { resolve({ ok: false, status, json: async () => ({}) }); await new Promise((r) => setImmediate(r)); };
+        fragen.push({ url, antwort, abgelehnt, bruch: async () => { reject(new Error('weg')); await new Promise((r) => setImmediate(r)); } });
     }) });
     const zeile = (id, category) => [{ id, category, metadata: {} }];
     const namen = (type) => w.events.filter((e) => e.type === type);
@@ -419,6 +434,75 @@ test('ueberholt eine neuere Abfrage die aeltere, bleibt es beim neueren Stand', 
     w.canvas._loadBubbleRow();
     await w.fragen[1].antwort(w.zeile(IDEE_A, 'marketing'));
     await w.fragen[0].antwort(w.zeile(IDEE_A, null));
+    assert.equal(w.canvas.category, 'marketing');
+});
+
+test('ohne die Spalte category: einmal ohne sie gefragt und gemerkt, Wurzel und Gruende kommen an', async () => {
+    const w = einordnungWelt();
+    w.canvas.loadNodes([PRO_CONTRA], []);
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].abgelehnt(400);
+    assert.equal(w.fragen.length, 2);
+    assert.match(w.fragen[1].url, /\/ideas\?id=eq\.0000000a&select=id,metadata$/);
+    await w.fragen[1].antwort([{ id: IDEE_A, metadata: { wurzel: 'a1b2c3d4', bewertungen: [{ grund: 'x' }] } }]);
+    assert.equal(w.canvas.category, null);
+    assert.equal(w.boards[0].roots.at(-1), 'a1b2c3d4');
+    assert.equal(w.namen('vibemind:bubble-row').at(-1).detail.row.metadata.bewertungen.length, 1);
+    w.canvas._loadBubbleRow();
+    w.canvas.setBubble(IDEE_B);
+    assert.deepEqual(w.fragen.slice(2).map((f) => f.url.split('&')[1]), ['select=id,metadata', 'select=id,metadata'], 'gemerkt, auch fuer die naechste Idee');
+});
+
+test('die zweite Anfrage ohne category: spaet gilt sie so wenig wie die erste', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].abgelehnt(400);
+    w.canvas.setBubble(IDEE_B);
+    w.canvas.setBubble(IDEE_A);                                   // A, B, A, die zweite Anfrage des ersten Besuchs offen
+    await w.fragen[1].antwort([{ id: IDEE_A, metadata: { wurzel: 'alt' } }]);
+    assert.deepEqual(w.namen('vibemind:bubble-row'), []);
+
+    const v = einordnungWelt();
+    v.canvas.setBubble(IDEE_A);
+    v.canvas._loadBubbleRow();
+    await v.fragen[0].abgelehnt(400);
+    await v.fragen[1].abgelehnt(400);
+    await v.fragen[3].antwort([{ id: IDEE_A, metadata: { wurzel: 'neu' } }]);
+    await v.fragen[2].antwort([{ id: IDEE_A, metadata: { wurzel: 'alt' } }]);
+    assert.deepEqual(v.namen('vibemind:bubble-row').map((e) => e.detail.row.metadata.wurzel), ['neu'], 'die neuere Frage behaelt recht');
+
+    const x = einordnungWelt();
+    x.canvas.setBubble(IDEE_A);
+    x.canvas.setBubble(IDEE_B);                                   // beide noch mit category gefragt
+    x.canvas._loadBubbleRow();
+    await x.fragen[1].abgelehnt(400);
+    await x.fragen[3].antwort([{ id: IDEE_B, metadata: {} }]);    // jetzt gemerkt
+    await x.fragen[2].abgelehnt(400);
+    await x.fragen[4].antwort([{ id: IDEE_B, metadata: { wurzel: 'neu' } }]);
+    assert.equal(x.namen('vibemind:bubble-row').at(-1).detail.row.metadata.wurzel, 'neu', 'auch eine Frage von vor dem Merken bekommt ihre zweite');
+
+    const u = einordnungWelt();
+    u.canvas.setBubble(IDEE_A);
+    u.canvas.leaveBubble();
+    await u.fragen[0].abgelehnt(400);
+    assert.equal(u.fragen.length, 1, 'verlassen: keine zweite Anfrage mehr');
+});
+
+test('andere Fehler wie bisher: keine zweite Anfrage; scheitert auch die zweite, wird nichts gemerkt', async () => {
+    const w = einordnungWelt();
+    w.canvas.setBubble(IDEE_A);
+    await w.fragen[0].antwort(w.zeile(IDEE_A, 'marketing'));
+    for (const status of [401, 404, 500, 503]) {
+        w.canvas._loadBubbleRow();
+        const vorher = w.fragen.length;
+        await w.fragen.at(-1).abgelehnt(status);
+        assert.equal(w.fragen.length, vorher, String(status));
+    }
+    w.canvas._loadBubbleRow();
+    await w.fragen.at(-1).abgelehnt(400);
+    await w.fragen.at(-1).abgelehnt(400);
+    w.canvas._loadBubbleRow();
+    assert.match(w.fragen.at(-1).url, /select=id,category,metadata$/, 'die 400 kam nicht von der Spalte');
     assert.equal(w.canvas.category, 'marketing');
 });
 
@@ -1085,6 +1169,28 @@ test('Prototyp: „Öffnen“ erst mit einer Fassung, sonst aus mit dem Grund', 
     assert.equal(b.knopf('v2').disabled || b.knopf('v3').disabled, false, 'nur der Prototyp braucht eine Fassung');
 });
 
+test('gescheiterter Prototyp: der Satz des Dienstes ist der Grund am Knopf und steht in der Leseansicht', () => {
+    const b = verweisBrett({});
+    const zeige = (metadata) => {
+        b.board.update([verweisKarte({ art: 'prototyp', auftrag: 'a', fassung: 0, ...metadata })], []);
+        b.board.open('v1');
+        const grund = b.teil(b.kopf(), 'kv-grund');
+        return [b.knopf('v1').disabled, b.knopf('v1').title, b.teil(b.kopf(), 'kv-oeffnen').title, grund && grund.textContent];
+    };
+    const satz = 'Der Lauf wurde nach 20 Minuten beendet';
+    for (const stand of ['fehler', 'abgebrochen']) assert.deepEqual(zeige({ stand, fehler: satz }), [true, satz, satz, satz], stand);
+    assert.deepEqual(zeige({ stand: 'fehler', fehler: ' Erste Zeile\n\tzweite   Zeile ' })[1], 'Erste Zeile zweite Zeile');
+    assert.equal(zeige({ stand: 'fehler', fehler: '<img src=x onerror=alert(1)>' })[3], '<img src=x onerror=alert(1)>', 'als Text');
+    const lang = zeige({ stand: 'fehler', fehler: '😀'.repeat(300) })[1];
+    assert.equal(lang, '😀'.repeat(199) + '…');
+    for (const ohne of [undefined, null, '', ' \n ', 7, { text: 'x' }, ['x']]) {
+        assert.deepEqual(zeige({ stand: 'fehler', fehler: ohne }), [true, 'Noch keine Fassung', 'Noch keine Fassung', null], JSON.stringify(ohne));
+    }
+    for (const stand of ['wartet', 'baut']) assert.deepEqual(zeige({ stand, fehler: satz }), [true, 'Noch keine Fassung', 'Noch keine Fassung', null], stand);
+    assert.deepEqual(zeige({ stand: 'fehler', fassung: 2, fehler: satz }), [false, '', '', satz], 'die vorige Fassung laesst sich oeffnen');
+    assert.equal(cv.verweisOf({ ...VIDEO, metadata: { ...VIDEO.metadata, stand: 'fehler', fehler: satz } }).grund, undefined, 'nur der Prototyp hat das Feld');
+});
+
 test('„Öffnen“ oeffnet das Ergebnis und nicht die Leseansicht, auch mit Enter und Leertaste', async () => {
     const h = vonHand();
     const b = verweisBrett(h);
@@ -1234,4 +1340,5 @@ test('Verweis: jeder Stand hat seine Farbe, gesperrt und Satz haben ihren Stil',
     for (const stand of ['laeuft', 'wartet', 'fertig', 'abgebrochen', 'fehler', 'unbekannt']) assert.match(css, new RegExp(`\\.kv-stand-${stand}\\b`));
     assert.match(css, /\.kv-oeffnen\[aria-disabled="true"\]/);
     assert.match(css, /\.kv-oeffnen-satz \{/);
+    assert.match(css, /\.kv-grund \{/);
 });

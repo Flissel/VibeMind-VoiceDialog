@@ -30,6 +30,7 @@
     const REFERENCE_KINDS = new Map([['prototyp', 'entwurf'], ['konzept', 'rowboat'], ['video', 'werkbank']]);
     const STATE_TEXTS = new Map([['laeuft', 'läuft'], ['wartet', 'wartet'], ['fertig', 'fertig'],
         ['abgebrochen', 'abgebrochen'], ['fehler', 'Fehler'], ['unbekannt', 'unbekannt']]);
+    const GRUND_CHARS = 200;
     const STATE_ALIASES = new Map([['baut', 'laeuft']]);   // das Wort des Entwurfsdienstes, so gespeichert
     const FORMAT_ALIASES = { pros_cons_table: 'pros_cons' };
     // Vorlagentext der alten Formatier-Agenten: sieht aus wie Inhalt, sagt aber nichts.
@@ -135,8 +136,16 @@
         return `${two(at.getDate())}.${two(at.getMonth() + 1)}. ${two(at.getHours())}:${two(at.getMinutes())}`;
     }
 
+    /** Warum ein Prototyp scheiterte (metadata.fehler), eine Zeile, hoechstens GRUND_CHARS Zeichen; sonst ''. */
+    function failureOf(stand, value) {
+        if ((stand !== 'fehler' && stand !== 'abgebrochen') || !isText(value)) return '';
+        const text = words(value);
+        return chars(text).length > GRUND_CHARS ? chars(text).slice(0, GRUND_CHARS - 1).join('').trimEnd() + '…' : text;
+    }
+
     /**
      * Was eine Verweis-Karte ueber ihr Ergebnis sagt: { dienst, kennung, stand, standText, fassung, am }, sonst null.
+     * Ein gescheiterter Prototyp nennt dazu den Satz des Dienstes: { grund }.
      * Die Kartendaten koennen jede Form haben; was nicht passt, ist null, ein fremder Stand 'unbekannt'.
      * Ob die Kennung wirklich taugt, prueft der Hauptprozess (ergebnis-oeffnen.js).
      */
@@ -148,6 +157,7 @@
         const kennung = art === 'prototyp' ? data.auftrag : (data.dienst === dienst ? data.kennung : null);
         const word = STATE_ALIASES.get(data.stand) || data.stand;
         const stand = STATE_TEXTS.has(word) ? word : 'unbekannt';
+        const grund = art === 'prototyp' ? failureOf(stand, data.fehler) : '';
         return {
             dienst,
             kennung: isText(kennung) && kennung.trim() ? kennung : null,
@@ -155,6 +165,7 @@
             standText: STATE_TEXTS.get(stand),
             fassung: Number.isInteger(data.fassung) && data.fassung >= 1 ? data.fassung : null,
             am: localTime(data.stand_am),
+            ...(grund ? { grund } : {}),
         };
     }
 
@@ -861,7 +872,7 @@
             knopf.type = 'button';
             if (verweis.dienst === 'entwurf' && !verweis.fassung && verweis.stand !== 'fertig') {
                 knopf.disabled = true;
-                knopf.title = 'Noch keine Fassung';
+                knopf.title = verweis.grund || 'Noch keine Fassung';
             }
             // die Karte darunter oeffnet mit Klick, Enter und Leertaste die Leseansicht
             knopf.addEventListener('click', (e) => { e.stopPropagation(); if (!knopf.disabled) oeffneErgebnis(key, verweis); });
@@ -1140,6 +1151,7 @@
             if (view.verweis) {
                 const zeile = verweisLine(view.verweis);
                 if (zeile) titleBox.append(el('div', 'kv-verweis', zeile));
+                if (view.verweis.grund) titleBox.append(el('div', 'kv-grund', view.verweis.grund));
             }
             if (view.nummer) head.append(numberMark(view.nummer));
             if (rootId && row.id === rootId) head.append(rootMark());
