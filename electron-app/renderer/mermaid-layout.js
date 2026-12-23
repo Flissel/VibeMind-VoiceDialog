@@ -21,7 +21,7 @@
         }
         window.mermaid.initialize({
             startOnLoad: false,
-            securityLevel: 'loose',
+            securityLevel: 'strict',   // titles come from the database; no HTML label or click in our graphs needs 'loose'
             theme: 'dark',
             themeVariables: {
                 background: '#0a0a0a',
@@ -49,6 +49,11 @@
 
     function _sanitizeId(s) {
         return 'n_' + String(s).replace(/[^a-zA-Z0-9_]/g, '_');
+    }
+
+    /** Mermaid reads labels as HTML: angle brackets as characters, only line breaks stay. As in format-renderer.js. */
+    function _labelText(s) {
+        return s.split(/<br\s*\/?>/i).map((part) => part.replace(/</g, '#lt;').replace(/>/g, '#gt;')).join('<br/>');
     }
 
     function _truncate(s, n) {
@@ -232,7 +237,7 @@
             const rawTitle = (n.content && (n.content.title || n.content.text)) || n.title || String(n.id);
             const title = _truncate(rawTitle, 32).replace(/["\\]/g, ' ');
             const badge = _formatBadge(n);
-            const labelText = (title + badge).replace(/"/g, "'");
+            const labelText = _labelText((title + badge).replace(/"/g, "'"));
             lines.push(`    ${sid}["${labelText}"]`);
             const cj = n.content_json;
             const isFormatted = !!(cj && cj.type && cj.type !== 'note');

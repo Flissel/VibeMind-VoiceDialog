@@ -809,7 +809,7 @@ class UniverseCanvas {
             // innerHTML. Siehe lib/research-markdown.js.
             this.renderResearchNode(content, data, document);
         } else {
-            content.innerHTML = this.getNodeContent(data);
+            this.fillNodeContent(content, data, document);
         }
         el.appendChild(content);
 
@@ -919,32 +919,72 @@ class UniverseCanvas {
         }
     }
 
-    getNodeContent(data) {
+    /**
+     * Inhalt einer Karte nach ihrer Art. Text und Adressen stammen aus der
+     * Datenbank: DOM bauen, nie innerHTML.
+     */
+    fillNodeContent(contentEl, data, doc) {
+        const text = data.content?.text || '';
+        const add = (tag, className) => {
+            const el = doc.createElement(tag);
+            if (className) el.className = className;
+            contentEl.appendChild(el);
+            return el;
+        };
         switch (data.type) {
-            case 'note':
-                return `<textarea placeholder="Enter your note...">${data.content?.text || ''}</textarea>`;
-            case 'link':
+            case 'note': {
+                const textarea = add('textarea');
+                textarea.placeholder = 'Enter your note...';
+                // textContent, nicht value: Nach dem Setzen von value zeigt ein
+                // Textfeld spaeteres textContent (onNodeStructuredUpdate) nicht mehr.
+                textarea.textContent = text;
+                break;
+            }
+            case 'link': {
                 const url = data.content?.url || 'https://';
-                return `
-                    <input type="url" class="link-input" value="${url}" placeholder="https://...">
-                    <a href="${url}" target="_blank" class="link-preview">${url}</a>
-                `;
-            case 'image':
-                const imgUrl = data.content?.url || '';
-                return imgUrl
-                    ? `<img src="${imgUrl}" alt="${data.content?.caption || 'Image'}">`
-                    : `<div class="image-placeholder">Drop image or paste URL</div>`;
+                const input = add('input', 'link-input');
+                input.type = 'url';
+                input.placeholder = 'https://...';
+                input.value = url;
+                const preview = add('a', 'link-preview');
+                const href = this.safeAddress(url, /^https?:\/\/./i);
+                if (href) preview.href = href;
+                preview.target = '_blank';
+                preview.textContent = url;
+                break;
+            }
+            case 'image': {
+                const src = this.safeAddress(data.content?.url, /^(https?:\/\/.|data:image\/(?!svg))/i);
+                if (src) {
+                    const img = add('img');
+                    img.src = src;
+                    img.alt = data.content?.caption || 'Image';
+                } else {
+                    add('div', 'image-placeholder').textContent = 'Drop image or paste URL';
+                }
+                break;
+            }
             case 'whitepaper':
             case 'feature_doc':
             case 'feature_index':
-                const wpText = data.content?.text || '';
-                const preview = wpText.length > 1000000 ? wpText.slice(0, 1000000) + '...' : wpText;
-                return `<div class="whitepaper-preview">${this.escapeHtml(preview)}</div>`;
+                add('div', 'whitepaper-preview').textContent =
+                    text.length > 1000000 ? text.slice(0, 1000000) + '...' : text;
+                break;
             case 'feature':
-                return `<div class="feature-content">${this.escapeHtml(data.content?.text || '')}</div>`;
+                add('div', 'feature-content').textContent = text;
+                break;
             default:
-                return `<div class="node-text">${data.content?.text || ''}</div>`;
+                add('div', 'node-text').textContent = text;
         }
+    }
+
+    /**
+     * Die Adresse, wenn sie zu `allowed` passt, sonst null. Zeilenumbrueche und
+     * Tabulatoren fallen weg, weil der Browser sie in Adressen ebenso uebergeht.
+     */
+    safeAddress(address, allowed) {
+        const clean = String(address ?? '').replace(/[\t\n\r]/g, '').trim();
+        return allowed.test(clean) ? clean : null;
     }
 
     renderResearchNode(contentEl, data, doc) {
@@ -995,12 +1035,6 @@ class UniverseCanvas {
             toggle.textContent = zu ? 'Aufklappen' : 'Zuklappen';
         });
         contentEl.appendChild(toggle);
-    }
-
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
     }
 
     // ========================================================================
@@ -2072,7 +2106,10 @@ class UniverseCanvas {
                 if (titleEl) {
                     const originalTitle = nodeInfo.data.content?.title || this.getNodeTitle(nodeInfo.data);
                     // Add index badge before the title
-                    titleEl.innerHTML = `<span class="voice-index">${voiceIndex}</span> ${originalTitle}`;
+                    const badge = document.createElement('span');
+                    badge.className = 'voice-index';
+                    badge.textContent = voiceIndex;
+                    titleEl.replaceChildren(badge, ` ${originalTitle}`);
                     // Store the index in data for later reference
                     nodeInfo.data.voice_index = voiceIndex;
                 }

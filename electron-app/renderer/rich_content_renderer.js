@@ -315,6 +315,24 @@ class RichContentRenderer {
     }
 
     /**
+     * Bold label, then the stored text as text (never innerHTML)
+     */
+    appendLabeled(element, label, text) {
+        const strong = document.createElement('strong');
+        strong.textContent = label;
+        element.append(strong, ` ${text}`);
+    }
+
+    /**
+     * The address if it matches `allowed`, else null. Tabs and line breaks are
+     * dropped, as the browser ignores them in addresses. Same rule as universe_canvas.js.
+     */
+    safeAddress(address, allowed) {
+        const clean = String(address ?? '').replace(/[\t\n\r]/g, '').trim();
+        return allowed.test(clean) ? clean : null;
+    }
+
+    /**
      * Render image content
      */
     renderImage(content) {
@@ -323,7 +341,8 @@ class RichContentRenderer {
         element.style.marginBottom = '8px';
 
         const img = document.createElement('img');
-        img.src = content.src || '';
+        const src = this.safeAddress(content.src, /^(https?:\/\/.|data:image\/(?!svg))/i);
+        if (src) img.src = src;
         img.alt = content.alt || '';
         img.style.maxWidth = '100%';
         img.style.borderRadius = '4px';
@@ -358,7 +377,8 @@ class RichContentRenderer {
         element.style.marginBottom = '8px';
 
         const link = document.createElement('a');
-        link.href = content.url || '#';
+        const href = this.safeAddress(content.url, /^https?:\/\/./i);
+        if (href) link.href = href;
         link.textContent = content.text || content.url || '';
         link.style.color = '#007bff';
         link.style.textDecoration = 'none';
@@ -669,7 +689,7 @@ class RichContentRenderer {
             summary.style.backgroundColor = '#e9ecef';
             summary.style.borderRadius = '4px';
             summary.style.fontSize = '13px';
-            summary.innerHTML = `<strong>Empfehlung:</strong> ${content.summary.recommendation}`;
+            this.appendLabeled(summary, 'Empfehlung:', content.summary.recommendation);
             element.appendChild(summary);
         }
 
@@ -840,7 +860,7 @@ class RichContentRenderer {
             notes.style.backgroundColor = '#fff3cd';
             notes.style.borderRadius = '4px';
             notes.style.fontSize = '13px';
-            notes.innerHTML = `<strong>Hinweise:</strong> ${content.implementation_notes}`;
+            this.appendLabeled(notes, 'Hinweise:', content.implementation_notes);
             element.appendChild(notes);
         }
 
@@ -1205,14 +1225,14 @@ class RichContentRenderer {
 
             if (content.summary.strategic_position) {
                 const pos = document.createElement('div');
-                pos.innerHTML = `<strong>Position:</strong> ${content.summary.strategic_position}`;
+                this.appendLabeled(pos, 'Position:', content.summary.strategic_position);
                 pos.style.marginBottom = '4px';
                 summary.appendChild(pos);
             }
 
             if (content.summary.key_actions && content.summary.key_actions.length > 0) {
                 const actions = document.createElement('div');
-                actions.innerHTML = `<strong>Actions:</strong> ${content.summary.key_actions.join(', ')}`;
+                this.appendLabeled(actions, 'Actions:', content.summary.key_actions.join(', '));
                 summary.appendChild(actions);
             }
 

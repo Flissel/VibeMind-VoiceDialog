@@ -16,7 +16,20 @@
 
     function _escapeMermaid(s) {
         if (s == null) return '';
-        return String(s).replace(/"/g, "'").replace(/\n/g, ' ').slice(0, 80);
+        return _labelText(String(s).replace(/"/g, "'").replace(/\n/g, ' ').slice(0, 80));
+    }
+
+    /** Mermaid reads labels as HTML: angle brackets as characters, only line breaks stay. As in mermaid-layout.js. */
+    function _labelText(s) {
+        return s.split(/<br\s*\/?>/i).map((part) => part.replace(/</g, '#lt;').replace(/>/g, '#gt;')).join('<br/>');
+    }
+
+    /** An element with a style and a text; the text is never read as HTML. */
+    function _textEl(tag, css, text) {
+        const el = document.createElement(tag);
+        el.style.cssText = css;
+        el.textContent = text;
+        return el;
     }
 
     // ===== Per-format builders =====
@@ -397,18 +410,20 @@
     }
 
     async function _renderInto(body, mermaidText, fmtName) {
-        body.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:10px">Rendering…</div>';
+        body.replaceChildren(_textEl('div', 'color:#9ca3af;font-size:13px;padding:10px', 'Rendering…'));
         if (typeof window.mermaid === 'undefined') {
-            body.innerHTML = '<div style="color:#ef4444">Mermaid not loaded</div>';
+            body.replaceChildren(_textEl('div', 'color:#ef4444', 'Mermaid not loaded'));
             return;
         }
         const id = `_fmtCard_${++_renderId}`;
         try {
             const result = await window.mermaid.render(id, mermaidText);
-            body.innerHTML = `
-                <div style="color:#10b981;font-size:12px;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.08em;flex:0 0 auto">${fmtName}</div>
-                <div class="format-card-svg-host" style="flex:1;background:#111827;border-radius:8px;padding:14px;display:flex;align-items:center;justify-content:center;overflow:auto;min-height:0">${result.svg}</div>
-            `;
+            const name = _textEl('div', 'color:#10b981;font-size:12px;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.08em;flex:0 0 auto', fmtName);
+            const host = document.createElement('div');
+            host.className = 'format-card-svg-host';
+            host.style.cssText = 'flex:1;background:#111827;border-radius:8px;padding:14px;display:flex;align-items:center;justify-content:center;overflow:auto;min-height:0';
+            host.innerHTML = result.svg;   // drawn and cleaned by Mermaid (securityLevel strict)
+            body.replaceChildren(name, host);
             // Phase 11.U.N rev3 — make the SVG fill its host so labels become readable.
             const svgEl = body.querySelector('.format-card-svg-host svg');
             if (svgEl) {
@@ -422,7 +437,7 @@
             }
         } catch (err) {
             console.error('[format-card] mermaid error:', err);
-            body.innerHTML = `<div style="color:#ef4444;padding:10px">Mermaid render error: ${err.message}</div>`;
+            body.replaceChildren(_textEl('div', 'color:#ef4444;padding:10px', `Mermaid render error: ${err.message}`));
         }
     }
 
@@ -446,11 +461,14 @@
         if (opts.zoom !== false) _zoomToNode(node);
 
         if (!cj || !fmt) {
-            body.innerHTML = '<div style="color:#9ca3af;padding:10px">No structured content for this idea.</div>';
+            body.replaceChildren(_textEl('div', 'color:#9ca3af;padding:10px', 'No structured content for this idea.'));
         } else {
             const builder = _BUILDERS[fmt];
             if (!builder) {
-                body.innerHTML = `<div style="color:#f97316;padding:10px">No renderer for format "${fmt}". Raw JSON:</div><pre style="color:#9ca3af;font-size:11px;white-space:pre-wrap;background:#1f2937;padding:10px;border-radius:6px;margin-top:10px">${JSON.stringify(cj, null, 2)}</pre>`;
+                body.replaceChildren(
+                    _textEl('div', 'color:#f97316;padding:10px', `No renderer for format "${fmt}". Raw JSON:`),
+                    _textEl('pre', 'color:#9ca3af;font-size:11px;white-space:pre-wrap;background:#1f2937;padding:10px;border-radius:6px;margin-top:10px', JSON.stringify(cj, null, 2)),
+                );
             } else {
                 _renderInto(body, builder(cj), fmt);
             }
