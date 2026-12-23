@@ -243,6 +243,7 @@ test('voice, evaluation and chat: the bar shows their state and works them', () 
 function canvasWorld(rowsById) {
     const events = [];
     const asked = [];
+    const warned = [];
     const window = {
         vibemind: { supabase: { url: 'http://db', anonKey: 'k' } },
         multiverseApp: { getBubbleById: () => null },
@@ -251,7 +252,7 @@ function canvasWorld(rowsById) {
     const context = {
         window,
         document: { getElementById: () => null, querySelector: () => null, createElement: () => ({ setAttribute() {} }) },
-        console: { log() {}, warn() {}, error() {} },
+        console: { log() {}, warn(...a) { warned.push(a.join(' ')); }, error() {} },
         setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
         fetch: async (url) => {
             const id = /\/ideas\?id=eq\.([^&]+)/.exec(url);
@@ -263,7 +264,7 @@ function canvasWorld(rowsById) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer', 'universe_canvas.js'), 'utf8'), context);
     const canvas = Object.create(window.UniverseCanvas.prototype);
     canvas.container = { parentNode: null };
-    return { canvas, events, asked, window };
+    return { canvas, events, asked, window, warned };
 }
 
 test('opening a bubble loads its row from the database, so its reasons show', async () => {
@@ -557,13 +558,29 @@ test('Escape on the button with the menu closed reaches the scene; the held key 
     assert.equal(p.fire('keydown', { key: 'Escape', repeat: true }).stopped, false);
 });
 
-test('the row switches off the focused choice: the focus moves to a free one, and only then', () => {
+test('the row switches off the focused choice: the focus goes to the button, Enter then sends nothing', () => {
     const p = categoryPage({ loaded: false });
-    p.open();
-    assert.equal(p.doc.activeElement, p.items[0]);
-    Object.assign(p.win.spaceCanvas, { category: 'marketing', categoryLoaded: true });
-    p.fire('vibemind:bubble-category');
-    assert.equal(p.doc.activeElement, p.items[1]);
+    const key = (name) => p.doc.activeElement.fire('keydown', { key: name, preventDefault() {} });
+    const jump = () => {
+        Object.assign(p.win.spaceCanvas, { category: null, categoryLoaded: false });
+        p.b.render();
+        p.open();
+        assert.equal(p.doc.activeElement.id, 'bubble-cat-marketing');
+        Object.assign(p.win.spaceCanvas, { category: 'marketing', categoryLoaded: true });
+        p.fire('vibemind:bubble-category');
+        assert.equal(p.doc.activeElement.id, 'bubble-cat-btn');
+        assert.equal(p.shown(), true, 'the menu stays open');
+    };
+    jump();
+    p.doc.activeElement.fire('click', { isTrusted: true });   // what the browser makes of Enter
+    assert.deepEqual([p.calls.sent, p.shown()], [[], false]);
+    jump();
+    key('ArrowUp');
+    assert.equal(p.doc.activeElement.id, 'bubble-cat-none', 'the last free choice');
+    p.fire('keydown', { key: 'Escape' });
+    jump();
+    key('ArrowDown');
+    assert.equal(p.doc.activeElement.id, 'bubble-cat-crowdfunding', 'the first free choice');
     p.win.spaceCanvas.category = 'general';
     p.fire('vibemind:bubble-category');
     assert.equal(p.doc.activeElement, p.items[1], 'a choice still free keeps the focus');
@@ -589,6 +606,19 @@ test('from one bubble without a category straight to another: the menu closes at
         assert.equal(p.shown(), false);
         assert.equal(w.events.length, 0, 'no category changed: nothing to announce');
     }
+});
+
+test('a bar that fails to draw keeps no bubble from opening or closing: the row is loaded all the same', async () => {
+    const w = canvasWorld({ [BUBBLE]: { id: BUBBLE, category: 'marketing', metadata: {} } });
+    let draws = 0;
+    w.window.__bubbleBar = { render() { draws += 1; throw new Error('kaputt'); } };
+    w.canvas.setBubble(BUBBLE);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([w.asked, w.canvas.category, draws], [[BUBBLE], 'marketing', 1]);
+    w.canvas._mermaidPollTimer = 1;
+    w.canvas.leaveBubble();
+    assert.deepEqual([w.canvas.bubbleId, w.canvas.category, w.canvas._mermaidPollTimer], [null, null, null], 'left to the end');
+    assert.equal(w.warned.filter((line) => /non-fatal/.test(line)).length, 2);
 });
 
 test('a press outside closes the menu, one inside does not', () => {

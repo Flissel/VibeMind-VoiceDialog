@@ -498,7 +498,11 @@ class UniverseCanvas {
         this.categoryLoaded = false;
         this._setCategory(null);
         // without a category before there is no event: the menu Einordnung (bubble-bar.js) must not stay open
-        if (window.__bubbleBar) window.__bubbleBar.render();
+        try {
+            if (window.__bubbleBar) window.__bubbleBar.render();
+        } catch (err) {
+            console.warn('[UniverseCanvas] bubble bar render failed (non-fatal):', err);
+        }
     }
 
     /** Announces a change as vibemind:bubble-category, for the bar (bubble-bar.js) and the evaluation (index.html). */

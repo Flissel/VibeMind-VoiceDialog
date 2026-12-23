@@ -372,8 +372,9 @@
                 choices[choice.key].setAttribute('aria-checked', choice.current ? 'true' : 'false');
             }
             if (p.category.disabled || menuBubble !== openBubble()) closeMenu();
-            // a choice switched off loses the focus, and the next key would go to the scene
-            if (menuOpen() && focused && focused.disabled) moveFocus('Home');
+            // A choice switched off loses the focus, and the next key would go to the scene. To the button, not
+            // to another choice: Enter at this moment must not choose one nobody meant.
+            if (menuOpen() && focused && focused.disabled) els.category.focus();
             apply(els.voice, p.voice);
             els.voiceDot.dataset.state = p.voice.state;
             return p;
