@@ -166,9 +166,17 @@
             free[next].focus();
         }
 
-        /** Keys on the button and in the menu; none may reach the scene (arrows change the space there, Enter opens a bubble). */
+        /**
+         * Keys on the button and in the menu; none may reach the scene (arrows change the space there, Enter
+         * opens a bubble) but Escape: it leaves the bubble when the menu is closed; open, watch() takes it.
+         */
         function menuKeys(e) {
+            if (e.key === 'Escape') return;
             e.stopPropagation();
+            // A held key repeats on whatever has the focus by then: Enter opened the menu and chose at once
+            // (compare guard in bewertung-panel.js, Lauf 34). Prevented, its click does not come, nor that of
+            // letting go of Space.
+            if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return; }
             if (e.key === 'Tab') { closeMenu(); return; }
             if (!menuOpen() && e.key === 'ArrowDown') { e.preventDefault(); openMenu(); return; }
             if (!menuOpen() || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
@@ -358,11 +366,14 @@
             if (state && doc.activeElement !== els.search && els.search.value !== state.query) els.search.value = state.query;
             els.count.textContent = p.count;
             for (const key of ['smaller', 'bigger', 'view', 'summary', 'whitepaper', 'evaluate', 'category', 'chat']) apply(els[key], p[key]);
+            const focused = CATEGORIES.map((c) => choices[c.key]).find((b) => b === doc.activeElement);
             for (const choice of p.category.choices) {
                 apply(choices[choice.key], choice);
                 choices[choice.key].setAttribute('aria-checked', choice.current ? 'true' : 'false');
             }
             if (p.category.disabled || menuBubble !== openBubble()) closeMenu();
+            // a choice switched off loses the focus, and the next key would go to the scene
+            if (menuOpen() && focused && focused.disabled) moveFocus('Home');
             apply(els.voice, p.voice);
             els.voiceDot.dataset.state = p.voice.state;
             return p;
@@ -399,8 +410,12 @@
                 });
                 // Esc closes the menu and only the menu; the scene would leave the bubble on the same key.
                 // On the window in the capture phase: before the evaluation panel and an open card.
+                // Held down it stays the press that closed the menu, until the next one.
+                let closedByEsc = false;
                 win.addEventListener('keydown', (e) => {
-                    if (e.key !== 'Escape' || !menuOpen()) return;
+                    if (e.key !== 'Escape') return;
+                    closedByEsc = menuOpen() || (closedByEsc && !!e.repeat);
+                    if (!closedByEsc) return;
                     e.preventDefault();
                     e.stopImmediatePropagation();
                     closeMenu(true);

@@ -263,7 +263,7 @@ function canvasWorld(rowsById) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer', 'universe_canvas.js'), 'utf8'), context);
     const canvas = Object.create(window.UniverseCanvas.prototype);
     canvas.container = { parentNode: null };
-    return { canvas, events, asked };
+    return { canvas, events, asked, window };
 }
 
 test('opening a bubble loads its row from the database, so its reasons show', async () => {
@@ -527,6 +527,68 @@ test('the keys of the menu: arrows, Home and End skip the current one, Tab close
     key(p.menu, 'Tab');
     assert.equal(p.shown(), false);
     assert.equal(key(p.cat, 'Enter').stopped, true, 'Enter on the button must not enter a bubble of the scene');
+});
+
+test('a held key chooses nothing: the repeat of Enter and Space does nothing on the button and in the menu', () => {
+    const p = categoryPage();
+    const press = (el, name, repeat) => {
+        const seen = { stopped: false, prevented: false };
+        el.fire('keydown', { key: name, repeat, stopPropagation() { seen.stopped = true; }, preventDefault() { seen.prevented = true; } });
+        return seen;
+    };
+    // the browser makes the click of a keydown (Enter) or of a keyup after it (Space): prevented, there is none
+    for (const name of ['Enter', ' ']) {
+        assert.deepEqual(press(p.cat, name, true), { stopped: true, prevented: true }, 'button ' + name);
+        assert.deepEqual(press(p.menu, name, true), { stopped: true, prevented: true }, 'menu ' + name);
+        assert.deepEqual(press(p.cat, name, false), { stopped: true, prevented: false }, 'a fresh press works');
+        assert.deepEqual(press(p.menu, name, false), { stopped: true, prevented: false }, 'a fresh press works');
+    }
+});
+
+test('Escape on the button with the menu closed reaches the scene; the held key that closed the menu does not', () => {
+    const p = categoryPage();
+    const onButton = () => { let stopped = false; p.cat.fire('keydown', { key: 'Escape', stopPropagation() { stopped = true; }, preventDefault() {} }); return stopped; };
+    assert.equal(p.fire('keydown', { key: 'Escape' }).stopped, false);
+    assert.equal(onButton(), false, 'the person can leave the bubble');
+    p.open();
+    assert.equal(p.fire('keydown', { key: 'Escape' }).stopped, true);
+    assert.equal(p.fire('keydown', { key: 'Escape', repeat: true }).stopped, true, 'still the press that closed the menu');
+    assert.equal(p.fire('keydown', { key: 'Escape', repeat: false }).stopped, false, 'the next press leaves the bubble');
+    assert.equal(p.fire('keydown', { key: 'Escape', repeat: true }).stopped, false);
+});
+
+test('the row switches off the focused choice: the focus moves to a free one, and only then', () => {
+    const p = categoryPage({ loaded: false });
+    p.open();
+    assert.equal(p.doc.activeElement, p.items[0]);
+    Object.assign(p.win.spaceCanvas, { category: 'marketing', categoryLoaded: true });
+    p.fire('vibemind:bubble-category');
+    assert.equal(p.doc.activeElement, p.items[1]);
+    p.win.spaceCanvas.category = 'general';
+    p.fire('vibemind:bubble-category');
+    assert.equal(p.doc.activeElement, p.items[1], 'a choice still free keeps the focus');
+    p.fire('keydown', { key: 'Escape' });
+    p.doc.activeElement = p.btn('bubble-search');
+    p.win.spaceCanvas.category = 'crowdfunding';
+    p.fire('vibemind:bubble-category');
+    assert.equal(p.doc.activeElement, p.btn('bubble-search'), 'a closed menu takes no focus');
+});
+
+test('from one bubble without a category straight to another: the menu closes at once, before any new data', () => {
+    const other = '00000000-0000-4000-8000-00000000000c';
+    for (const go of [(c) => c.setBubble(other), (c) => c.leaveBubble()]) {
+        const w = canvasWorld({});              // the real canvas; the bar follows its bubble
+        const p = categoryPage({ loaded: false });
+        w.canvas.setBubble(BUBBLE);
+        Object.defineProperty(p.win.spaceCanvas, 'bubbleId', { get: () => w.canvas.bubbleId });
+        w.window.__bubbleBar = p.b;
+        p.b.render();
+        p.open();
+        assert.equal(p.shown(), true);
+        go(w.canvas);
+        assert.equal(p.shown(), false);
+        assert.equal(w.events.length, 0, 'no category changed: nothing to announce');
+    }
 });
 
 test('a press outside closes the menu, one inside does not', () => {

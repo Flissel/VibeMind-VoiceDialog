@@ -497,6 +497,8 @@ class UniverseCanvas {
         this._rowValidFrom = (this._rowAsked || 0) + 1;
         this.categoryLoaded = false;
         this._setCategory(null);
+        // without a category before there is no event: the menu Einordnung (bubble-bar.js) must not stay open
+        if (window.__bubbleBar) window.__bubbleBar.render();
     }
 
     /** Announces a change as vibemind:bubble-category, for the bar (bubble-bar.js) and the evaluation (index.html). */
