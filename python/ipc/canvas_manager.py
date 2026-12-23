@@ -5,9 +5,10 @@ Manages all canvas/bubble operations: collision detection, position finding,
 bubble CRUD, canvas node CRUD, shuttle queries, and bubble enter/exit.
 """
 
+import json
 import logging
 import threading
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import electron_backend
 from electron_backend import debug_log
@@ -35,6 +36,16 @@ def is_connection_error(err: Exception) -> bool:
         return True
     text = str(err)
     return any(m in text for m in _UNREACHABLE_MARKERS)
+
+
+def _json_object(value: Any) -> Optional[dict]:
+    """A stored object, also when it was stored as JSON text; None for anything else."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 class CanvasManager:
@@ -612,6 +623,11 @@ class CanvasManager:
                                     node["format_type"] = cj.get("type", db_node.node_type)
                             except Exception:
                                 pass
+
+                        # Kind, state and order of a result card stand only here (card-view.js verweisOf)
+                        metadata = _json_object(db_node.metadata)
+                        if metadata is not None:
+                            node["metadata"] = metadata
 
                         bubble_nodes.append(node)
 
