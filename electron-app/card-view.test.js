@@ -812,3 +812,319 @@ test('gezeichnete To-dos: aus als Vorgabe, Schalter, nach ihrer letzten Karte, M
     assert.match(css, /\.kv-todo \{[^}]*border: 1\.5px dashed/);
     assert.match(css, /\.kv-todo-linien \{[^}]*pointer-events: none;/);
 });
+// Verweis-Karten (idea_prototyp, idea_verweis): das Ergebnis liegt in einem anderen Dienst; die Karte zeigt
+// Stand, Fassung, Zeit und „Öffnen“. Beispiele erfunden (Stadtfest).
+// 23.12. 16:05 in der Ortszeit des Rechners, auf dem der Test laeuft; gespeichert wird UTC.
+const STAND_AM = new Date(2026, 11, 23, 16, 5).toISOString();
+const verweisKarte = (metadata, mehr = {}) => ({ id: 'v1', title: 'Buchungsseite Stadtfest', node_type: 'dokument',
+    content: 'Klickbarer Entwurf dieser Idee.', metadata, ...mehr });
+const PROTOTYP = verweisKarte({ art: 'prototyp', auftrag: 'stadtfest0000001', stand: 'fertig', fassung: 2, stand_am: STAND_AM });
+const KONZEPT = verweisKarte({ art: 'konzept', dienst: 'rowboat', kennung: 'knowledge/Konzepte/Stadtfest.html', stand: 'laeuft', stand_am: STAND_AM },
+    { id: 'v2', title: 'Konzept Stadtfest', content: 'HTML-Konzept in Rowboat zu dieser Idee.' });
+const VIDEO = verweisKarte({ art: 'video', dienst: 'werkbank', kennung: '0a1b2c3d', stand: 'wartet', stand_am: null },
+    { id: 'v3', title: 'Video Stadtfest', content: 'Video-Auftrag der Werkbank zu dieser Idee.' });
+const NICHT_ZU_OEFFNEN = 'Dieses Ergebnis lässt sich nicht öffnen.';
+
+test('Verweis: Dienst, Kennung, Stand, Fassung und Ortszeit aus den Kartendaten', () => {
+    assert.deepEqual(cv.verweisOf(PROTOTYP), { dienst: 'entwurf', kennung: 'stadtfest0000001', stand: 'fertig', standText: 'fertig', fassung: 2, am: '23.12. 16:05' });
+    assert.deepEqual(cv.verweisOf(KONZEPT), { dienst: 'rowboat', kennung: 'knowledge/Konzepte/Stadtfest.html', stand: 'laeuft', standText: 'läuft', fassung: null, am: '23.12. 16:05' });
+    assert.deepEqual(cv.verweisOf(VIDEO), { dienst: 'werkbank', kennung: '0a1b2c3d', stand: 'wartet', standText: 'wartet', fassung: null, am: null });
+    for (const karte of [PROTOTYP, KONZEPT, VIDEO]) {
+        assert.deepEqual(cv.cardShort(karte).verweis, cv.verweisOf(karte));
+        assert.deepEqual(cv.cardRead(karte, [], new Map()).verweis, cv.verweisOf(karte));
+    }
+    for (const andere of [NOTIZ, { ...PROTOTYP, node_type: 'note' }, verweisKarte({ art: 'white_paper' }), verweisKarte({}), null, 'x']) {
+        assert.equal(cv.verweisOf(andere), null);
+    }
+    assert.equal('verweis' in cv.cardShort(NOTIZ), false);
+    assert.equal('verweis' in cv.cardRead(NOTIZ, [], new Map()), false);
+});
+
+test('Verweis: jedes Wort fuer den Stand, ein fremdes heisst unbekannt', () => {
+    const lies = (stand) => { const v = cv.verweisOf(verweisKarte({ art: 'prototyp', auftrag: 'a', stand })); return [v.stand, v.standText]; };
+    for (const [wort, stand, text] of [['laeuft', 'laeuft', 'läuft'], ['baut', 'laeuft', 'läuft'], ['wartet', 'wartet', 'wartet'],
+        ['fertig', 'fertig', 'fertig'], ['abgebrochen', 'abgebrochen', 'abgebrochen'], ['fehler', 'fehler', 'Fehler'], ['unbekannt', 'unbekannt', 'unbekannt']]) {
+        assert.deepEqual(lies(wort), [stand, text], wort);
+    }
+    for (const wort of [undefined, null, 7, '', 'constructor', '__proto__', 'x kv-wert', {}, ['fertig']]) assert.deepEqual(lies(wort), ['unbekannt', 'unbekannt'], String(wort));
+});
+
+test('Dokument-Karten: Namen der Arten; unbekannt heisst „Dokument“, ohne Art „White Paper“', () => {
+    const art = (metadata, mehr) => cv.cardShort(verweisKarte(metadata, mehr)).art;
+    assert.equal(art({ art: 'prototyp' }), 'Prototyp');
+    assert.equal(art({ art: 'konzept' }), 'Konzept');
+    assert.equal(art({ art: 'video' }), 'Video');
+    for (const fremd of ['folien', 'kanban', 'constructor', 7, '']) assert.equal(art({ art: fremd }), 'Dokument', String(fremd));
+    for (const ohne of [{}, null, { art: null }]) assert.equal(art(ohne), 'White Paper');
+    assert.equal(art({ art: 'prototyp' }, { content_json: { type: 'kanban', title: 'x' } }), 'Prototyp', 'ein Format macht aus dem Ergebnis nichts anderes');
+    assert.equal(cv.cardRead(verweisKarte({ art: 'folien' }), [], new Map()).art, 'Dokument');
+    assert.equal(cv.cardShort({ ...NOTIZ, metadata: { art: 'folien' } }).art, 'Notiz', 'nur Dokument-Karten');
+});
+
+test('Verweis: kaputte Kartendaten ergeben eine Karte ohne Kennung, Fassung oder Zeit', () => {
+    const v = cv.verweisOf(verweisKarte({ art: 'konzept', dienst: 'rowboat', kennung: { pfad: 'x' }, stand: 7, stand_am: 'gestern', fassung: '2' }));
+    assert.deepEqual(v, { dienst: 'rowboat', kennung: null, stand: 'unbekannt', standText: 'unbekannt', fassung: null, am: null });
+    for (const am of [7, '7', '', {}, true, '2026-12-23', '2026-13-45T99:99:00Z']) assert.equal(cv.verweisOf(verweisKarte({ art: 'video', stand_am: am })).am, null, String(am));
+    for (const fassung of [0, -1, 1.5, NaN, Infinity, true, [2]]) assert.equal(cv.verweisOf(verweisKarte({ art: 'prototyp', fassung })).fassung, null, String(fassung));
+    for (const kennung of [undefined, null, '', '  ', 7]) assert.equal(cv.verweisOf(verweisKarte({ art: 'video', dienst: 'werkbank', kennung })).kennung, null, String(kennung));
+    for (const dienst of ['werkbank', 'entwurf', undefined, 7]) {
+        assert.equal(cv.verweisOf(verweisKarte({ art: 'konzept', dienst, kennung: 'knowledge/a.html' })).kennung, null, `konzept gehoert nicht zu ${dienst}`);
+    }
+});
+
+test('Verweis: nie „Noch ohne Inhalt“, auch wenn der Text nur den Titel wiederholt', () => {
+    const karte = verweisKarte({ art: 'video' }, { content: 'Buchungsseite Stadtfest' });
+    assert.equal(cv.cardShort(karte).leer, false);
+    assert.equal(cv.cardRead(karte, [], new Map()).leer, false);
+});
+
+/** Ein Raster mit Attrappen: Ereignisse steigen auf wie im Browser, bis eines sie anhaelt. */
+function verweisBrett(options) {
+    const make = (tag) => {
+        const node = { tag, children: [], parent: null, className: '', textContent: '', value: '', title: '', hidden: false, disabled: false,
+            dataset: {}, style: { setProperty() {} }, classList: { add() {} }, attrs: {}, listeners: {},
+            append(...c) { for (const x of c) { x.parent = node; node.children.push(x); } },
+            replaceChildren(...c) { node.children = []; node.append(...c); },
+            setAttribute(k, v) { node.attrs[k] = v; },
+            addEventListener(type, fn) { (node.listeners[type] = node.listeners[type] || []).push(fn); },
+            fire(type, init = {}) {
+                let halt = false;
+                const event = { type, target: node, prevented: false, stopPropagation() { halt = true; }, preventDefault() { event.prevented = true; }, ...init };
+                for (let at = node; at && !halt; at = at.parent) for (const fn of at.listeners[type] || []) fn(event);
+                return event;
+            },
+            remove() {}, focus() {}, querySelector: () => null, querySelectorAll: () => [] };
+        return node;
+    };
+    const board = cv.board({ createElement: make, addEventListener() {}, removeEventListener() {}, defaultView: options.fenster || null }, options);
+    const flat = (n) => [n, ...n.children.flatMap(flat)];
+    const teil = (wurzel, cls) => flat(wurzel).find((n) => n.className.split(' ').includes(cls)) || null;
+    const karte = (id) => flat(board.element).find((n) => n.tag === 'article' && n.dataset.cardId === id);
+    const kopf = () => teil(board.element, 'kv-read-head');
+    return { board, teil, karte, kopf, knopf: (id) => teil(karte(id), 'kv-oeffnen'), satz: (id) => teil(karte(id), 'kv-oeffnen-satz') };
+}
+/** Antworten von Hand: jeder Aufruf wartet, bis der Test ihn beantwortet. */
+function vonHand() {
+    const rufe = [];
+    const onOeffnen = (dienst, kennung) => new Promise((antworte, wirf) => rufe.push({ dienst, kennung, antworte, wirf }));
+    return { rufe, onOeffnen };
+}
+const ruhe = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+const gesperrt = (knopf) => knopf.attrs['aria-disabled'] === 'true';
+
+test('Verweis auf der Karte: Stand oben rechts, Fassung und Zeit, Knopf', () => {
+    const b = verweisBrett({});
+    const zeile = (metadata) => {
+        b.board.update([verweisKarte({ art: 'prototyp', auftrag: 'a', ...metadata })], []);
+        const z = b.teil(b.karte('v1'), 'kv-verweis');
+        return z && z.textContent;
+    };
+    b.board.update([PROTOTYP], []);
+    const oben = b.teil(b.karte('v1'), 'kv-top').children;
+    assert.deepEqual([oben[0].textContent, oben.at(-1).className, oben.at(-1).textContent], ['Prototyp', 'kv-stand kv-stand-fertig', 'fertig']);
+    assert.equal(b.teil(b.karte('v1'), 'kv-verweis').textContent, 'Fassung 2 · 23.12. 16:05');
+    assert.equal(b.knopf('v1').textContent, 'Öffnen');
+    assert.equal(b.knopf('v1').disabled, false);
+    assert.equal(b.satz('v1').attrs.role, 'status');
+    assert.equal(b.satz('v1').textContent, '');
+
+    assert.equal(zeile({ stand: 'fertig', fassung: 2 }), 'Fassung 2');
+    assert.equal(zeile({ stand: 'baut', fassung: 0, stand_am: STAND_AM }), '23.12. 16:05');
+    assert.equal(zeile({ stand: 'unbekannt', stand_am: STAND_AM }), 'zuletzt 23.12. 16:05');
+    assert.equal(zeile({ stand: 'unbekannt', fassung: 2, stand_am: STAND_AM }), 'Fassung 2 · zuletzt 23.12. 16:05');
+    assert.equal(zeile({ stand: 'wartet' }), null, 'nichts bekannt: keine Zeile');
+});
+
+test('Verweis in der Leseansicht: dasselbe im Kopf', () => {
+    const b = verweisBrett({});
+    b.board.update([PROTOTYP], []);
+    b.board.open('v1');
+    assert.equal(b.teil(b.kopf(), 'kv-stand').textContent, 'fertig');
+    assert.equal(b.teil(b.kopf(), 'kv-verweis').textContent, 'Fassung 2 · 23.12. 16:05');
+    assert.equal(b.teil(b.kopf(), 'kv-oeffnen').textContent, 'Öffnen');
+    assert.equal(b.teil(b.kopf(), 'kv-oeffnen-satz').attrs.role, 'status');
+});
+
+test('Verweis: kaputte Daten brechen das Raster nicht, kein Knopf ohne brauchbare Kennung', () => {
+    const b = verweisBrett({});
+    const kaputt = { art: 'konzept', dienst: 'rowboat', kennung: {}, stand: 7, stand_am: 'gestern', fassung: '2' };
+    b.board.update([{ ...PROTOTYP, metadata: null }, verweisKarte(kaputt, { id: 'v4' }), NOTIZ], []);
+    assert.equal(b.knopf('v1'), null);
+    assert.equal(b.teil(b.karte('v1'), 'kv-stand'), null);
+    assert.equal(b.knopf('v4'), null);
+    assert.equal(b.teil(b.karte('v4'), 'kv-verweis'), null);
+    assert.equal(b.teil(b.karte('v4'), 'kv-stand').className, 'kv-stand kv-stand-unbekannt');
+    assert.equal(b.karte('v4').className.includes('kv-leer'), false);
+    assert.equal(b.knopf(NOTIZ.id), null);
+    b.board.open('v4');
+    assert.equal(b.teil(b.kopf(), 'kv-oeffnen'), null);
+});
+
+test('Prototyp: „Öffnen“ erst mit einer Fassung, sonst aus mit dem Grund', () => {
+    const h = vonHand();
+    const b = verweisBrett(h);
+    const knopf = (metadata) => { b.board.update([verweisKarte({ art: 'prototyp', auftrag: 'a', ...metadata })], []); return b.knopf('v1'); };
+    for (const aus of [{ stand: 'baut', fassung: 0 }, { stand: 'wartet' }, { stand: 'fehler', fassung: '2' }]) {
+        const k = knopf(aus);
+        assert.deepEqual([k.disabled, k.title], [true, 'Noch keine Fassung']);
+        k.fire('click');
+    }
+    assert.equal(h.rufe.length, 0);
+    for (const an of [{ stand: 'fertig' }, { stand: 'baut', fassung: 1 }, { stand: 'fehler', fassung: 3 }]) {
+        const k = knopf(an);
+        assert.deepEqual([k.disabled, k.title], [false, '']);
+    }
+    b.board.update([VIDEO, KONZEPT], []);
+    assert.equal(b.knopf('v2').disabled || b.knopf('v3').disabled, false, 'nur der Prototyp braucht eine Fassung');
+});
+
+test('„Öffnen“ oeffnet das Ergebnis und nicht die Leseansicht, auch mit Enter und Leertaste', async () => {
+    const h = vonHand();
+    const b = verweisBrett(h);
+    b.board.update([PROTOTYP, KONZEPT, VIDEO], []);
+    for (const id of ['v1', 'v2', 'v3']) b.knopf(id).fire('click');
+    assert.deepEqual(h.rufe.map((r) => [r.dienst, r.kennung]),
+        [['entwurf', 'stadtfest0000001'], ['rowboat', 'knowledge/Konzepte/Stadtfest.html'], ['werkbank', '0a1b2c3d']]);
+    for (const key of ['Enter', ' ']) {
+        const e = b.knopf('v1').fire('keydown', { key });
+        assert.equal(e.prevented, false, 'der Browser macht daraus den Klick');
+    }
+    assert.equal(b.knopf('v1').fire('keydown', { key: 'Enter', repeat: true }).prevented, true, 'gehaltenes Enter oeffnet nicht wieder und wieder');
+    assert.equal(b.board.openId, null);
+    for (const r of h.rufe) r.antworte({ success: true });
+    await ruhe();
+    assert.equal(b.satz('v1').textContent, '');
+    assert.equal(gesperrt(b.knopf('v1')), false);
+    b.karte('v1').fire('click');
+    assert.equal(b.board.openId, 'v1', 'die Karte selbst oeffnet weiter die Leseansicht');
+    b.teil(b.kopf(), 'kv-oeffnen').fire('click');
+    assert.equal(h.rufe.length, 4);
+    h.rufe[3].antworte({ success: true });
+    await ruhe();
+});
+
+test('der Knopf ist bis zur Antwort gesperrt, auch ueber ein neues Zeichnen und in der Leseansicht', async () => {
+    const h = vonHand();
+    const b = verweisBrett(h);
+    b.board.update([KONZEPT], []);
+    b.knopf('v2').fire('click');
+    b.knopf('v2').fire('click');
+    assert.equal(gesperrt(b.knopf('v2')), true);
+    b.board.update([{ ...KONZEPT, metadata: { ...KONZEPT.metadata, stand: 'fertig' } }, NOTIZ], []);
+    assert.equal(gesperrt(b.knopf('v2')), true, 'die Abfrage alle 5 s hebt die Sperre nicht auf');
+    b.knopf('v2').fire('click');
+    b.board.open('v2');
+    assert.equal(gesperrt(b.teil(b.kopf(), 'kv-oeffnen')), true);
+    b.teil(b.kopf(), 'kv-oeffnen').fire('click');
+    assert.equal(h.rufe.length, 1);
+    h.rufe[0].antworte({ success: true });
+    await ruhe();
+    assert.equal(gesperrt(b.knopf('v2')), false);
+    assert.equal(gesperrt(b.teil(b.kopf(), 'kv-oeffnen')), false);
+    b.knopf('v2').fire('click');
+    assert.equal(h.rufe.length, 2);
+    h.rufe[1].antworte({ success: true });
+    await ruhe();
+});
+
+test('geht es nicht, steht der Satz auf der Karte: ueber das Auffrischen hinweg, bis zum naechsten Versuch oder 30 s', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = vonHand();
+    const b = verweisBrett(h);
+    const scheitern = async () => {
+        b.knopf('v2').fire('click');
+        h.rufe.at(-1).antworte({ success: false, error: 'Die Datei gibt es in Rowboat nicht mehr.' });
+        await ruhe();
+    };
+    b.board.update([KONZEPT], []);
+    b.board.open('v2');
+    await scheitern();
+    assert.equal(b.satz('v2').textContent, 'Die Datei gibt es in Rowboat nicht mehr.');
+    assert.equal(b.teil(b.kopf(), 'kv-oeffnen-satz').textContent, 'Die Datei gibt es in Rowboat nicht mehr.');
+    assert.equal(gesperrt(b.knopf('v2')), false);
+    b.board.update([KONZEPT, NOTIZ], []);
+    assert.equal(b.satz('v2').textContent, 'Die Datei gibt es in Rowboat nicht mehr.', 'neu gezeichnet, der Satz bleibt');
+    b.knopf('v2').fire('click');
+    assert.equal(b.satz('v2').textContent, '', 'ein neuer Versuch raeumt ihn weg');
+    t.mock.timers.tick(15000);
+    h.rufe.at(-1).antworte({ success: true });
+    await ruhe();
+    await scheitern();
+    t.mock.timers.tick(29999);
+    assert.notEqual(b.satz('v2').textContent, '');
+    t.mock.timers.tick(1);
+    assert.equal(b.satz('v2').textContent, '');
+    assert.equal(b.teil(b.kopf(), 'kv-oeffnen-satz').textContent, '');
+});
+
+test('Ablehnung, fehlende Bruecke und seltsame Antworten heissen: laesst sich nicht oeffnen', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const wege = [async () => { throw new Error('ipc: intern'); }, () => { throw new Error('intern'); }, () => undefined, async () => null,
+        async () => true, async () => ({ success: 'ja' }), async () => ({ success: false }), async () => ({ success: false, error: 7 }), async () => ({ success: false, error: ' ' })];
+    const optionen = [...wege.map((onOeffnen) => ({ onOeffnen })), {}, { fenster: {} }, { fenster: { vibemind: {} } }];
+    for (const [i, o] of optionen.entries()) {
+        const b = verweisBrett(o);
+        b.board.update([VIDEO], []);
+        b.knopf('v3').fire('click');
+        await ruhe();
+        assert.equal(b.satz('v3').textContent, NICHT_ZU_OEFFNEN, `Fall ${i}`);
+        assert.equal(gesperrt(b.knopf('v3')), false, `Fall ${i}`);
+    }
+});
+
+test('ohne onOeffnen geht der Knopf ueber window.vibemind.ergebnisOeffnen', async () => {
+    const rufe = [];
+    const vibemind = { ergebnisOeffnen: async (...a) => { rufe.push(a); return { success: true }; } };
+    const b = verweisBrett({ fenster: { vibemind } });
+    b.board.update([VIDEO], []);
+    b.knopf('v3').fire('click');
+    await ruhe();
+    assert.deepEqual(rufe, [['werkbank', '0a1b2c3d']]);
+    assert.equal(b.satz('v3').textContent, '');
+});
+
+test('kommt nie eine Antwort, endet die Sperre nach 20 s; die spaete Antwort aendert nichts mehr', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = vonHand();
+    const b = verweisBrett(h);
+    b.board.update([KONZEPT], []);
+    b.knopf('v2').fire('click');
+    t.mock.timers.tick(19999);
+    assert.equal(gesperrt(b.knopf('v2')), true, 'Rowboat darf 15 s brauchen');
+    t.mock.timers.tick(1);
+    assert.equal(gesperrt(b.knopf('v2')), false);
+    assert.equal(b.satz('v2').textContent, NICHT_ZU_OEFFNEN);
+    b.knopf('v2').fire('click');
+    h.rufe[0].antworte({ success: false, error: 'alt' });
+    await ruhe();
+    assert.equal(gesperrt(b.knopf('v2')), true, 'die Sperre gehoert dem zweiten Versuch');
+    assert.equal(b.satz('v2').textContent, '');
+    h.rufe[1].antworte({ success: true });
+    await ruhe();
+});
+
+test('eine zweite Karte aus Rowboat loest die erste ab: die erste meldet dann keinen Fehler', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = vonHand();
+    const b = verweisBrett(h);
+    const zweite = { ...KONZEPT, id: 'v5', title: 'Konzept Zeltlager', metadata: { ...KONZEPT.metadata, kennung: 'knowledge/Konzepte/Zeltlager.html' } };
+    b.board.update([KONZEPT, zweite, VIDEO], []);
+    b.knopf('v2').fire('click');
+    b.knopf('v5').fire('click');
+    b.knopf('v3').fire('click');
+    h.rufe[0].antworte({ success: false, error: NICHT_ZU_OEFFNEN });
+    h.rufe[1].antworte({ success: false, error: 'Die Datei gibt es in Rowboat nicht mehr.' });
+    h.rufe[2].antworte({ success: false, error: 'Der Reiter ist nicht eingerichtet.' });
+    await ruhe();
+    assert.equal(b.satz('v2').textContent, '');
+    assert.equal(gesperrt(b.knopf('v2')), false);
+    assert.equal(b.satz('v5').textContent, 'Die Datei gibt es in Rowboat nicht mehr.');
+    assert.equal(b.satz('v3').textContent, 'Der Reiter ist nicht eingerichtet.');
+});
+
+test('Verweis: jeder Stand hat seine Farbe, gesperrt und Satz haben ihren Stil', () => {
+    const css = fs.readFileSync(path.join(__dirname, 'renderer', 'styles', 'card-view.css'), 'utf8');
+    for (const stand of ['laeuft', 'wartet', 'fertig', 'abgebrochen', 'fehler', 'unbekannt']) assert.match(css, new RegExp(`\\.kv-stand-${stand}\\b`));
+    assert.match(css, /\.kv-oeffnen\[aria-disabled="true"\]/);
+    assert.match(css, /\.kv-oeffnen-satz \{/);
+});
