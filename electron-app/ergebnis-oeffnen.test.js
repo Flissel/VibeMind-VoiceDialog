@@ -120,6 +120,8 @@ test('ergebnisOeffnen: ein deutscher Satz je Grund, ohne Pfad und Adresse', asyn
 
 // ---- Rowboat-Reiter: wissenOeffnen ----
 
+const ABHOLEN = 'app:consumePendingDeepLink';
+
 function rowboat({ verbunden = true } = {}) {
   const views = [];
   class FakeBrowserView {
@@ -127,17 +129,24 @@ function rowboat({ verbunden = true } = {}) {
       const view = this;
       this.scripts = [];
       this.handlers = new Map();
+      this.kanaele = new Map();
       this.webContents = {
         on: (ch, fn) => view.handlers.set(ch, [...(view.handlers.get(ch) || []), fn]),
         setWindowOpenHandler() {}, insertCSS() {}, isDestroyed: () => false, send() {}, close() {},
         loadURL: async () => {}, loadFile: async () => {},
         executeJavaScript: async (s) => { view.scripts.push(s); },
-        mainFrame: {}, ipc: { handle() {}, removeHandler() {} },
+        mainFrame: {}, ipc: { handle: (ch, fn) => view.kanaele.set(ch, fn), removeHandler: (ch) => view.kanaele.delete(ch) },
       };
       views.push(this);
     }
     setBounds() {}
-    geladen() { for (const fn of this.handlers.get('did-finish-load')) fn(); }
+    ereignis(name, ...args) { for (const fn of this.handlers.get(name) || []) fn({}, ...args); }
+    /** Neues Dokument im Hauptrahmen. */
+    navigiert() { this.ereignis('did-navigate', 'app://-/index.html'); }
+    geladen() { this.ereignis('did-finish-load'); }
+    /** App holt beim Einhaengen den gemerkten Link; ab da hoert sie auf rowboat:open-note. */
+    eingehaengt() { return this.kanaele.get(ABHOLEN)({}, null); }
+    fertig() { this.navigiert(); this.geladen(); this.eingehaengt(); }
   }
   const mainWindow = {
     on() {}, setBrowserView() {}, isDestroyed: () => false, webContents: { send() {} },
@@ -145,9 +154,10 @@ function rowboat({ verbunden = true } = {}) {
   };
   const client = new EventEmitter();
   Object.assign(client, {
-    connected: verbunden, info: { preloadPath: 'C:/erfunden/preload.js' }, invokeChannels: ['workspace:stat'], calls: [],
+    connected: verbunden, info: { preloadPath: 'C:/erfunden/preload.js' }, invokeChannels: ['workspace:stat', ABHOLEN], calls: [],
     stat: { kind: 'file', size: 300, isSymlink: false },
     invoke: async (ch, args) => {
+      if (ch === ABHOLEN) return { url: null };
       client.calls.push([ch, args]);
       if (client.stat instanceof Error) throw client.stat;
       return client.stat;
@@ -161,37 +171,109 @@ function rowboat({ verbunden = true } = {}) {
 const warte = async () => { for (let i = 0; i < 3; i += 1) await new Promise((res) => setImmediate(res)); };
 const oeffnet = (pfad) => `window.dispatchEvent(new CustomEvent('rowboat:open-note', { detail: { path: ${JSON.stringify(pfad)} } }))`;
 
-test('wissenOeffnen: geladene Ansicht – fragt nach der Datei und oeffnet sie', async () => {
+test('wissenOeffnen: warme Ansicht – fragt sofort nach der Datei und oeffnet sie', async () => {
   const h = rowboat();
   h.r.show();
-  h.views[0].geladen();
-  assert.equal(await h.r.wissenOeffnen(SEITE), true);
+  h.views[0].fertig();
+  const lauf = h.r.wissenOeffnen(SEITE);
+  assert.equal(h.client.calls.length, 1, 'ohne Warten');
+  assert.equal(await lauf, true);
   assert.deepEqual(h.client.calls, [['workspace:stat', { path: SEITE }]]);
   assert.deepEqual(h.views[0].scripts, [oeffnet(SEITE)]);
 });
 
-test('wissenOeffnen: wartet, bis der Reiter aufgeht, die Verbindung steht und die Oberflaeche geladen ist', async (t) => {
+test('wissenOeffnen: wartet, bis der Reiter aufgeht, die Verbindung steht und die Oberflaeche zuhoert', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = rowboat({ verbunden: false });
   const lauf = h.r.wissenOeffnen(SEITE); // noch keine Ansicht: der Reiter kommt erst nach dem Flug
   await warte();
   h.r.show();
-  h.views[0].geladen(); // die Statuskarte ist nicht die Oberflaeche
+  h.views[0].navigiert(); // die Statuskarte ist nicht die Oberflaeche
+  h.views[0].geladen();
   await warte();
   assert.deepEqual(h.client.calls, []);
   h.client.connected = true;
   h.client.emit('connected');
   t.mock.timers.tick(FRIST_MS - 1);
+  h.views.at(-1).navigiert();
   h.views.at(-1).geladen();
+  await warte();
+  assert.deepEqual(h.client.calls, [], 'geladen heisst noch nicht, dass jemand auf das Ereignis hoert');
+  assert.deepEqual(await h.views.at(-1).eingehaengt(), { url: null }, 'die Antwort an Rowboat bleibt, wie sie war');
   assert.equal(await lauf, true);
   t.mock.timers.tick(FRIST_MS);
   assert.deepEqual(h.views.at(-1).scripts, [oeffnet(SEITE)]);
 });
 
-test('wissenOeffnen: nie geladen – nach 15 s ein Fehler, und spaeter oeffnet sich nichts mehr', async (t) => {
+test('wissenOeffnen: haengt sich die Oberflaeche ein, bevor die Seite fertig geladen ist, zaehlt das auch', async () => {
+  const h = rowboat();
+  h.r.show();
+  const lauf = h.r.wissenOeffnen(SEITE);
+  h.views[0].navigiert();
+  h.views[0].eingehaengt();
+  await warte();
+  assert.deepEqual(h.client.calls, [], 'vorher fuehrt Electron kein Skript in der Seite aus');
+  h.views[0].geladen();
+  assert.equal(await lauf, true);
+});
+
+test('wissenOeffnen: die Meldung einer alten Seite gilt nicht fuer die neue', async () => {
+  const lagen = {
+    'voice laedt neu': (h) => { h.r.reload(); h.views[0].navigiert(); },
+    'neu verbunden': (h) => { h.client.emit('connected'); h.views[0].navigiert(); },
+    'die alte Seite meldet sich noch waehrend des Ladens': (h) => { h.r.reload(); h.views[0].eingehaengt(); h.views[0].navigiert(); },
+    'die Seite laedt sich selbst neu': (h) => { h.views[0].navigiert(); },
+    'Ansicht neu gebaut': (h) => {
+      const alt = h.views[0].kanaele.get(ABHOLEN);
+      h.r._rebuildView();
+      h.views[1].navigiert();
+      alt({}, null);
+      h.views[0].navigiert();
+    },
+  };
+  for (const [lage, neu] of Object.entries(lagen)) {
+    const h = rowboat();
+    h.r.show();
+    h.views[0].fertig();
+    neu(h);
+    const lauf = h.r.wissenOeffnen(SEITE);
+    h.views.at(-1).geladen();
+    await warte();
+    assert.deepEqual(h.client.calls, [], lage);
+    h.views.at(-1).eingehaengt();
+    assert.equal(await lauf, true, lage);
+    assert.deepEqual(h.views.at(-1).scripts, [oeffnet(SEITE)], lage);
+  }
+});
+
+test('wissenOeffnen: eine Fehlerseite statt der Oberflaeche hoert nicht zu', async () => {
+  const h = rowboat();
+  h.r.show();
+  h.views[0].fertig();
+  h.views[0].ereignis('did-fail-load', -102, 'ERR_CONNECTION_REFUSED', 'app://-/index.html', true);
+  const lauf = h.r.wissenOeffnen(SEITE);
+  await warte();
+  assert.deepEqual(h.client.calls, []);
+  h.views[0].fertig();
+  assert.equal(await lauf, true);
+});
+
+test('wissenOeffnen: eine Navigation, die nicht stattfindet, macht die warme Ansicht nicht kalt', async () => {
+  const h = rowboat();
+  h.r.show();
+  h.views[0].fertig();
+  h.views[0].ereignis('did-start-navigation', 'https://example.test/', false, true); // Link in den Browser, verhindert
+  h.views[0].ereignis('did-fail-load', -3, 'ERR_ABORTED', 'https://example.test/', true);
+  h.views[0].ereignis('did-fail-load', -102, 'ERR_CONNECTION_REFUSED', 'https://example.test/', false); // ein Unterrahmen
+  assert.equal(await h.r.wissenOeffnen(SEITE), true);
+});
+
+test('wissenOeffnen: die Oberflaeche meldet sich nie – nach 15 s ein Fehler, und spaeter oeffnet sich nichts mehr', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = rowboat();
   h.r.show();
+  h.views[0].navigiert();
+  h.views[0].geladen();
   let ende = null;
   h.r.wissenOeffnen(SEITE).then((w) => { ende = w; }, (err) => { ende = err; });
   await warte();
@@ -201,10 +283,36 @@ test('wissenOeffnen: nie geladen – nach 15 s ein Fehler, und spaeter oeffnet s
   t.mock.timers.tick(1);
   await warte();
   assert.ok(ende instanceof Error, 'nicht false: die Datei fehlt nicht, Rowboat war nicht da');
-  h.views[0].geladen();
+  h.views[0].eingehaengt();
   await warte();
   assert.deepEqual(h.client.calls, []);
   assert.deepEqual(h.views[0].scripts, []);
+});
+
+test('wissenOeffnen: eine Frist fuer Warten und Fragen; eine spaete Antwort oeffnet nichts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = rowboat();
+  h.r.show();
+  const antworten = statHaelt(h);
+  let ende = null;
+  h.r.wissenOeffnen(SEITE).then((w) => { ende = w; }, (err) => { ende = err; });
+  t.mock.timers.tick(10000);
+  h.views[0].fertig();
+  await warte();
+  assert.equal(antworten.length, 1);
+  t.mock.timers.tick(FRIST_MS - 10000 - 1);
+  await warte();
+  assert.equal(ende, null);
+  t.mock.timers.tick(1);
+  await warte();
+  assert.ok(ende instanceof Error, '15 s insgesamt, nicht 15 s je Schritt');
+  antworten[0]();
+  await warte();
+  assert.deepEqual(h.views[0].scripts, []);
+  // danach geht es wieder
+  const lauf = h.r.wissenOeffnen(SEITE);
+  antworten[1]();
+  assert.equal(await lauf, true);
 });
 
 test('wissenOeffnen: Datei fehlt, Ordner, Verknuepfung, falscher Pfad – false, nichts geoeffnet', async () => {
@@ -217,7 +325,7 @@ test('wissenOeffnen: Datei fehlt, Ordner, Verknuepfung, falscher Pfad – false,
   ]) {
     const h = rowboat();
     h.r.show();
-    h.views[0].geladen();
+    h.views[0].fertig();
     h.client.stat = stat;
     assert.equal(await h.r.wissenOeffnen(pfad), false, String(stat && (stat.message || stat.kind)));
     assert.deepEqual(h.views[0].scripts, []);
@@ -227,7 +335,7 @@ test('wissenOeffnen: Datei fehlt, Ordner, Verknuepfung, falscher Pfad – false,
 test('wissenOeffnen: ein anderer Fehler der Verbindung ist kein „Datei fehlt“', async () => {
   const h = rowboat();
   h.r.show();
-  h.views[0].geladen();
+  h.views[0].fertig();
   h.client.stat = new Error('Verbindung zu Rowboat getrennt');
   await assert.rejects(h.r.wissenOeffnen(SEITE));
   assert.deepEqual(h.views[0].scripts, []);
@@ -236,7 +344,9 @@ test('wissenOeffnen: ein anderer Fehler der Verbindung ist kein „Datei fehlt�
 /** stat antwortet erst auf Zuruf: antworten[i]() beantwortet die i-te Frage. */
 function statHaelt(h) {
   const antworten = [];
+  const sonst = h.client.invoke;
   h.client.invoke = (ch, args) => {
+    if (ch !== 'workspace:stat') return sonst(ch, args);
     h.client.calls.push([ch, args]);
     return new Promise((res) => { antworten.push(() => res(h.client.stat)); });
   };
@@ -246,12 +356,12 @@ function statHaelt(h) {
 test('wissenOeffnen: Ansicht waehrend der Frage neu gebaut – nichts geht in die alte oder die neue', async () => {
   const h = rowboat();
   h.r.show();
-  h.views[0].geladen();
+  h.views[0].fertig();
   const antworten = statHaelt(h);
   const lauf = h.r.wissenOeffnen(SEITE);
   await warte();
   h.r._rebuildView();
-  h.views[1].geladen();
+  h.views[1].fertig();
   antworten[0]();
   await assert.rejects(lauf);
   assert.deepEqual(h.views.map((v) => v.scripts), [[], []]);
@@ -266,13 +376,13 @@ test('wissenOeffnen: der zweite Aufruf gewinnt, beim Warten wie bei der Frage na
   const zweiter = h.r.wissenOeffnen(ZWEITE);
   await erster;
   t.mock.timers.tick(FRIST_MS - 1);
-  h.views[0].geladen();
+  h.views[0].fertig();
   assert.equal(await zweiter, true);
   assert.deepEqual(h.views[0].scripts, [oeffnet(ZWEITE)]);
 
   const g = rowboat();
   g.r.show();
-  g.views[0].geladen();
+  g.views[0].fertig();
   const antworten = statHaelt(g);
   const alt = assert.rejects(g.r.wissenOeffnen(SEITE));
   await warte();
