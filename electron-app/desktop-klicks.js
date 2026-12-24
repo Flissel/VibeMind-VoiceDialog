@@ -165,4 +165,4 @@ function registerDesktopKlicks(ipcMain, isOwnSender, deps = {}) {
   return { ...api, watch };
 }
 
-module.exports = { createDesktopKlicks, createClickWitness, registerDesktopKlicks, zeichen, brainPort, KEY_NAME, HEADER, WITNESS_MS };
+module.exports = { createDesktopKlicks, createClickWitness, registerDesktopKlicks, zeichen, brainPort, brainRequest, KEY_NAME, HEADER, WITNESS_MS };

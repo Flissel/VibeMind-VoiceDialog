@@ -113,6 +113,8 @@ const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
 const { installReloadKeys } = require('./space-reload');
 const { registerDesktopKlicks } = require('./desktop-klicks');
+const { createPrototypStand } = require('./prototyp-stand');
+const prototypStand = createPrototypStand();   // state of a prototype card when its idea is opened
 
 // Flowzen Diary (Blue Rose Journal) Integration
 const FlowzenManager = require('./flowzen-manager');
@@ -588,6 +590,7 @@ function startPythonBackend() {
                 } else {
                     console.warn('[Main] Cannot forward - mainWindow not ready');
                 }
+                void prototypStand.onMessage(message);
             } catch (e) {
                 // Non-JSON output (debug logs from Python)
                 console.log('[Python stdout]:', line);
