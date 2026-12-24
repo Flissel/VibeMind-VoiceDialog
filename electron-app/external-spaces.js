@@ -674,6 +674,12 @@ class ExternalSpaceManager {
   /** True when the space exists and the signed-in person may use it. Every way in asks this. */
   has(id) { return this.spaces.has(id) && this._allowed(id); }
 
+  /** has(), and the space has a page to show: an address or a page of the app. Without one its tab shows a card only. */
+  eingerichtet(id) {
+    const space = this.has(id) ? this.spaces.get(id) : null;
+    return Boolean(space && (space.url || space.file));
+  }
+
   _allowed(id) {
     // the same rule as for the page: with the sign-in off everything but the role spaces, and a custom space
     // only on its own brand (zugang-bereiche.js)

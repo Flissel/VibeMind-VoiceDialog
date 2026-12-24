@@ -161,6 +161,32 @@ test('the sentence buttons of a bubble: a trusted click counts for exactly their
     assert.equal(p.send(summary, true), false, 'too late');
 });
 
+test('the six choices of Einordnung: a trusted click counts for exactly its sentence, the preload alone has the words', () => {
+    const p = preload();
+    const expected = {
+        marketing: 'Ordne diese Bubble als Marketing ein',
+        crowdfunding: 'Ordne diese Bubble als Crowdfunding ein',
+        code_project: 'Ordne diese Bubble als Code-Projekt ein',
+        research: 'Ordne diese Bubble als Recherche ein',
+        general: 'Ordne diese Bubble als Allgemein ein',
+        none: 'Nimm die Einordnung dieser Bubble weg',
+    };
+    assert.deepEqual({ ...p.sentences.category }, expected);
+    for (const [key, sentence] of Object.entries(expected)) {
+        const id = `bubble-cat-${key}`;
+        p.clickButton(id);
+        assert.equal(p.send(sentence, true), true, id);
+        p.clickButton(id, { trusted: false });
+        assert.equal(p.send(sentence, true), false, 'a click raised by a script');
+        p.clickButton(id, { disabled: true });
+        assert.equal(p.send(sentence, true), false, 'the current one is switched off');
+    }
+    p.clickButton('bubble-cat-marketing');
+    assert.equal(p.send(expected.none, true), false, 'the sentence of another choice');
+    p.clickButton('bubble-cat-btn');
+    assert.equal(p.send(expected.marketing, true), false, 'opening the menu vouches for nothing');
+});
+
 test('Bewerten and the to-do buttons of the evaluation panel: the sentence is built in the preload from the number', () => {
     const p = preload();
     assert.equal(p.sentences.evaluate, 'Bewerte diese Bubble');

@@ -22,9 +22,12 @@ const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-sta
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { MAX_ZEICHEN, notizPfadPruefen } = require('./konzept-ansicht');
+const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
+/** So lange darf wissenOeffnen insgesamt brauchen: auf die Oberflaeche warten und nach der Datei fragen. */
+const WISSEN_FRIST_MS = 15000;
 /** Link der Statuskarte fuer „Erneut verbinden“ (.invalid loest nie auf); faengt will-navigate im Direkt-Modus ab. */
 const NEU_VERBINDEN_URL = 'https://vibemind-rowboat.invalid/erneut-verbinden';
 const _RB_C = '\x1b[94m', _RST = '\x1b[0m'; // Blue (Rowboat)
@@ -46,6 +49,9 @@ class RowboatManager {
     this._pendingUrl = null; // { url, at }
     this._now = dependencies.now || Date.now;
     this._pageLoaded = false;
+    // Hoert Rowboats App schon auf Ereignisse? null = neue Seite unterwegs, 'seite' = da, 'hoert' = App eingehaengt.
+    this._oberflaeche = null;
+    this._wissenLauf = null;     // laufendes wissenOeffnen: { weiter(), abbrechen(grund), vorbei }
     this._overlayDeps = dependencies.overlayDeps || {};
     this.mainWindow = mainWindow;
     this.rowboatView = null;
@@ -143,14 +149,20 @@ class RowboatManager {
     view.webContents.on('dom-ready', () => {
       view.webContents.insertCSS('.titlebar-drag-region { -webkit-app-region: no-drag !important; }');
     });
+    // Neues Dokument im Hauptrahmen, auch wenn die Seite sich selbst neu laedt. Nicht did-start-navigation: das kommt
+    // auch bei einem Link, den will-navigate verhindert, und dann bleibt die alte Seite stehen.
+    view.webContents.on('did-navigate', () => { if (this.rowboatView === view) this._oberflaeche = 'seite'; });
     view.webContents.on('did-finish-load', () => {
       this._pageLoaded = true;
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         this.mainWindow.webContents.send('python-message', { type: 'rowboat_view_status', ...loadStatus(this.overlayResult) });
       }
       _rbLog('Renderer loaded');
+      this._wissenWeiter();
     });
-    view.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
+    view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+      // Eine Fehlerseite ersetzt die Oberflaeche (ohne did-navigate); -3 = abgebrochen, die alte Seite bleibt.
+      if (isMainFrame && errorCode !== -3 && this.rowboatView === view) this._oberflaeche = null;
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         this.mainWindow.webContents.send('python-message', {
           type: 'rowboat_view_status', status: 'error', message: `Load failed: ${errorDescription} (${errorCode})`,
@@ -167,6 +179,7 @@ class RowboatManager {
   _load() {
     const view = this.rowboatView;
     this._pageLoaded = false;
+    this._oberflaeche = null;
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
     this._ansichtAbmelden();
     if (this.client.connected && this._viewPreload) {
@@ -174,7 +187,8 @@ class RowboatManager {
       if (typeof this.client.ansichtAnmelden === 'function') this._abmelden = this.client.ansichtAnmelden(view.webContents);
       this._detachIpc = attachEmbedIpc(view.webContents, this.client, this.client.invokeChannels, {
         onBrowserPane: () => this._browserPaneNote(),
-        consumePendingUrl: () => this.consumePendingUrl(),
+        // Rowboats App holt den gemerkten Link beim Einhaengen; im selben Zug meldet sie ihre Hoerer an.
+        consumePendingUrl: () => { this._appEingehaengt(view); return this.consumePendingUrl(); },
         onKonzeptZeigen: (pfad) => this.konzeptZeigen(pfad),
       });
       this.overlayResult = { ok: true, target: APP_URL };
@@ -327,6 +341,7 @@ class RowboatManager {
 
   _disposeView() {
     this._konzeptSchliessen();
+    this._oberflaeche = null;
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
     this._ansichtAbmelden();
     if (!this.rowboatView) return;
@@ -401,20 +416,93 @@ class RowboatManager {
    */
   async _notizOeffnen(notiz) {
     const pfad = notizPfadPruefen(notiz);
+    if (pfad === null || !this.rowboatView) return;
+    const ergebnis = await this._dateiOeffnen(pfad, () => this._ansichtGeladen());
+    if (ergebnis === 'fehlt') _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
+    else if (ergebnis === 'ueberholt') _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
+  }
+
+  /** Rowboats Seite (nicht die Statuskarte) ist fertig geladen und verbunden. */
+  _ansichtGeladen() {
+    return Boolean(this.rowboatView && this._pageLoaded && this._detachIpc && this.client.connected);
+  }
+
+  /**
+   * Geladen, und Rowboats App hoert auf Ereignisse. did-finish-load reicht dafuer nicht: Die Seite wartet erst auf
+   * eine Antwort des Hauptprozesses und haengt die App danach ein; ein Ereignis davor geht ohne Fehler verloren.
+   */
+  _oberflaecheBereit() {
+    return this._oberflaeche === 'hoert' && this._ansichtGeladen();
+  }
+
+  /** app:consumePendingDeepLink aus dieser Ansicht. Solange eine neue Seite unterwegs ist, war es noch die alte. */
+  _appEingehaengt(view) {
+    if (this.rowboatView !== view || this._oberflaeche === null) return;
+    this._oberflaeche = 'hoert';
+    this._wissenWeiter();
+  }
+
+  _wissenWeiter() {
+    if (this._wissenLauf && this._oberflaecheBereit()) this._wissenLauf.weiter();
+  }
+
+  /**
+   * Gemeinsam fuer _notizOeffnen und wissenOeffnen (Pfad schon geprueft): genau eine Datei, keine Verknuepfung, dann
+   * Rowboats Ereignis „Notiz oeffnen“ – nur in dieselbe Ansicht und nur, wenn darf() es nach der Antwort noch erlaubt.
+   * Gibt 'offen', 'fehlt' oder 'ueberholt' zurueck; Fehler der Verbindung gehen an den Aufrufer.
+   */
+  async _dateiOeffnen(pfad, darf) {
     const view = this.rowboatView;
-    if (pfad === null || !view) return;
     const stat = await this.client.invoke('workspace:stat', { path: pfad });
-    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) {
-      _rbLog('Notiz zum Video fehlt – nicht geoeffnet');
-      return;
-    }
-    // Nur in dieselbe, fertig geladene Rowboat-Oberflaeche (nicht in eine neu gebaute oder die Statuskarte).
-    if (this.rowboatView !== view || !this._pageLoaded || !this._detachIpc || !this.client.connected) {
-      _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
-      return;
-    }
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) return 'fehlt';
+    if (this.rowboatView !== view || !darf()) return 'ueberholt';
     const skript = `window.dispatchEvent(new CustomEvent('rowboat:open-note', { detail: { path: ${JSON.stringify(pfad)} } }))`;
     await view.webContents.executeJavaScript(skript);
+    return 'offen';
+  }
+
+  /**
+   * HTML-Datei aus dem Wissen oeffnen (Karte im Ideen-Bereich, ergebnis-oeffnen.js). Der Reiter kommt erst nach dem
+   * Flug und laedt vielleicht noch. Nach WISSEN_FRIST_MS steht die Antwort fest, auch wenn Rowboat auf die Frage nach
+   * der Datei nie antwortet; danach oeffnet sich nichts mehr. Ein neuer Aufruf loest den vorigen ab.
+   * true = offen, false = diese Datei gibt es dort nicht. Alles andere (Rowboat nicht da, Frist, Ansicht neu gebaut,
+   * abgeloest) wirft, damit niemand liest, die Datei fehle. Das Log nennt keinen Pfad.
+   */
+  async wissenOeffnen(pfad) {
+    if (wissenPfadPruefen(pfad) === null) return false;
+    if (this._wissenLauf) this._wissenLauf.abbrechen('Von einem neuen Aufruf abgeloest');
+    const lauf = { vorbei: false };
+    const bereit = new Promise((resolve) => { lauf.weiter = resolve; });
+    const abbruch = new Promise((_resolve, reject) => {
+      lauf.abbrechen = (grund) => { lauf.vorbei = true; reject(new Error(grund)); };
+    });
+    const uhr = setTimeout(() => lauf.abbrechen('Rowboat hat nicht rechtzeitig geantwortet'), WISSEN_FRIST_MS);
+    this._wissenLauf = lauf;
+    try {
+      const offen = await Promise.race([abbruch, this._wissenFragen(pfad, lauf, bereit)]);
+      _rbLog(offen ? 'Ergebnis geoeffnet' : 'Ergebnis fehlt – nicht geoeffnet');
+      return offen;
+    } catch (err) {
+      if (lauf.vorbei) _rbLog(`Ergebnis nicht geoeffnet – ${err.message}`);
+      throw err;
+    } finally {
+      clearTimeout(uhr);
+      if (this._wissenLauf === lauf) this._wissenLauf = null;
+    }
+  }
+
+  async _wissenFragen(pfad, lauf, bereit) {
+    if (!this._oberflaecheBereit()) await bereit;
+    let ergebnis;
+    try {
+      ergebnis = await this._dateiOeffnen(pfad, () => !lauf.vorbei && this._oberflaecheBereit());
+    } catch (err) {
+      // Eine fehlende Datei kommt als Fehler von workspace:stat, ENOENT steht im Code oder nur im Text.
+      if (err && (err.code === 'ENOENT' || /\bENOENT\b/.test(String(err.message)))) return false;
+      throw err;
+    }
+    if (ergebnis === 'ueberholt') throw new Error('Rowboat-Ansicht inzwischen neu');
+    return ergebnis === 'offen';
   }
 
   /** Holt Rowboats eigenes (verstecktes) Fenster nach vorn. */
@@ -479,6 +567,7 @@ class RowboatManager {
 
   destroy() {
     this._pendingUrl = null;
+    if (this._wissenLauf) this._wissenLauf.abbrechen('Rowboat-Reiter geschlossen');
     this._disposeView();
     if (this.konzept) this.konzept.destroy().catch(() => {});
     this.isVisible = false;

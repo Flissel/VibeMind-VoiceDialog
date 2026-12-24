@@ -2324,6 +2324,35 @@
             }
         }
 
+        /**
+         * Is evaluating offered for the bubble of the panel? Its category is at the canvas, which during
+         * the entry animation still shows the last bubble: that one's category does not count here.
+         */
+        function _bewertungAngeboten() {
+            const canvas = window.spaceCanvas;
+            if (!canvas || !window.VibeBewertung) return true;
+            const id = window.UniverseCanvas.dbIdOf((window.__currentEvalBubble || {}).dbId);
+            if (id && canvas.bubbleId !== id) return true;
+            return window.VibeBewertung.angeboten(canvas.category);
+        }
+
+        /** Tab, panel and drawn to-dos follow the category. It never opens the panel. */
+        function _einordnungFolgen() {
+            const angeboten = _bewertungAngeboten();
+            const toggle = document.getElementById('eval-toggle');
+            if (toggle) toggle.classList.toggle('visible', angeboten);
+            if (!angeboten) {
+                _stopLauf();
+                if (_sperreTimer) { clearInterval(_sperreTimer); _sperreTimer = null; }
+                if (_todoSperre) _todoSperre.clear();
+                window.closeEvalPanel();
+            }
+            _flaecheTodos(_bewertungStand);
+        }
+        window.addEventListener('vibemind:bubble-category', () => {
+            if ((window.__currentEvalBubble || {}).dbId) _einordnungFolgen();   // none: the bubble was left
+        });
+
         // Stufe 2 (29.11.2026): the open to-dos as drawn cards next to the cards they name (card-view.js
         // setTodos). Only drawn, never stored: a stored card would change the kartenstand. "erledigt" on
         // such a card sends the same sentence as the panel and obeys the same lock.
@@ -2331,7 +2360,7 @@
             const canvas = window.spaceCanvas;
             if (!canvas || typeof canvas.setTodos !== 'function') return;
             const sp = _todoSperre ? _todoSperre.current() : null;
-            const list = stand && window.VibeBewertung ? window.VibeBewertung.flaechenTodos(stand) : [];
+            const list = stand && window.VibeBewertung && _bewertungAngeboten() ? window.VibeBewertung.flaechenTodos(stand) : [];
             canvas.setTodos(list, {
                 gesperrt: _bewertungLauf ? 'Während die Bewertung läuft' : (sp ? sp.text : ''),
                 onTodo: (nr, event) => _bewertungTodo(nr, 'hand', event),
@@ -2370,6 +2399,7 @@
         }
 
         function _bewertungTodo(nr, wie, event) {
+            if (!_bewertungAngeboten()) return;   // the closed panel keeps its buttons, Tab still reaches them
             const sp = _sperre();
             if (!sp || sp.current() || _bewertungLauf) return;
             sp.start(nr, wie);
@@ -2468,7 +2498,7 @@
 
         function _openPanel() {
             const panel = document.getElementById('eval-panel');
-            if (!panel) return;
+            if (!panel || !_bewertungAngeboten()) return;
             _renderBewertung();
             panel.classList.add('open');
             panel.setAttribute('aria-hidden', 'false');
@@ -2504,6 +2534,7 @@
                 return;
             }
             _openPanel();
+            if (!_panelOpen()) return;
             const cur = window.__currentEvalBubble || {};
             window._fetchEvalFromDB(cur.dbId, cur.title);
         };
@@ -2517,7 +2548,7 @@
 
         /** "Bewerten" / "Neu bewerten": send the sentence, open the panel, show the run until a new one is stored. */
         window.startBewertung = function(event) {
-            if (_bewertungLauf) return false;
+            if (_bewertungLauf || !_bewertungAngeboten()) return false;
             if (_todoSperre && _todoSperre.current()) return false;   // a to-do of the panel is still open
             const cur = window.__currentEvalBubble || {};
             // set before sending: the chat names the sentence (vibemind:sentence-sent) as it sends
@@ -2566,7 +2597,6 @@
             opts = opts || {};
             const toggle = document.getElementById('eval-toggle');
             if (!toggle) return;
-            toggle.classList.add('visible');
 
             // Resolve title from multiverseApp using whichever id we have
             let title = null;
@@ -2589,7 +2619,7 @@
             _runConfirm = false;
             _bewertungStand = null;
             _bewertungAbgelehnt = null;
-            _flaecheTodos(null);
+            _einordnungFolgen();
             _updateToggleBadge(null);
             window._fetchEvalFromDB(opts.dbId || primaryId, title);
         };
@@ -2597,6 +2627,7 @@
         // Reads the bubble row and its cards from Supabase REST and feeds the panel.
         window._fetchEvalFromDB = async function(bubbleDbId, title) {
             if (!bubbleDbId && !title) return;
+            const besuch = window.__currentEvalBubble;   // a new one on every entry (onEvalBubbleEnter)
             try {
                 // the same config the canvas uses (preload bridge): one place decides
                 const { base, headers: hdrs } = _supabaseRestConfig();
@@ -2617,10 +2648,10 @@
                 const row = Array.isArray(rows) ? rows[0] : rows;
                 if (!row || !row.id) return;
                 // an answer for a bubble we have left since is dropped
-                const cur = window.__currentEvalBubble || {};
-                if (cur.dbId !== (bubbleDbId || cur.dbId)) return;
-                const c = await fetch(`${base}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(row.id)}&select=id,title,updated_at`, { headers: hdrs });
+                if (window.__currentEvalBubble !== besuch) return;
+                const c = await fetch(`${base}/canvas_nodes?linked_idea_id=eq.${encodeURIComponent(row.id)}&select=id,title,updated_at,node_type,metadata`, { headers: hdrs });
                 const cards = c.ok ? await c.json() : [];
+                if (window.__currentEvalBubble !== besuch) return;
                 const stand = window.VibeBewertung.standOf({ row, cards });
                 _bewertungStand = stand;
                 if (_todoSperre) _todoSperre.stand(stand);   // a to-do marked done ends its lock

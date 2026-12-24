@@ -584,3 +584,74 @@
     color: #ffd089;
 }
 .kv-todo-schalter[aria-pressed="true"] { border-color: rgba(255, 200, 100, 0.7); color: #ffd089; }
+
+/* a card that points to a result in another service (prototyp, konzept, video): state, version and time, "Öffnen" */
+.kv-stand {
+    --kv-stand-farbe: 170, 180, 200;
+    margin-left: auto;
+    padding: 0 7px;
+    border-radius: 8px;
+    border: 1px solid rgba(var(--kv-stand-farbe), 0.6);
+    background: rgba(var(--kv-stand-farbe), 0.12);
+    font-size: 11px;
+    color: rgb(var(--kv-stand-farbe));
+    white-space: nowrap;
+}
+.kv-stand-laeuft { --kv-stand-farbe: 107, 176, 255; }
+.kv-stand-wartet { --kv-stand-farbe: 255, 204, 51; }
+.kv-stand-fertig { --kv-stand-farbe: 68, 214, 126; }
+.kv-stand-fehler { --kv-stand-farbe: 255, 120, 135; }
+.kv-stand-abgebrochen,
+.kv-stand-unbekannt { --kv-stand-farbe: 170, 180, 200; }
+
+.kv-read-head .kv-stand {
+    margin-left: 0;
+    align-self: center;
+}
+
+.kv-verweis {
+    font-size: 12px;
+    color: rgba(200, 215, 240, 0.8);
+    font-variant-numeric: tabular-nums;
+}
+
+.kv-read-head .kv-verweis { margin-top: 4px; }
+
+.kv-grund {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #ffb3bd;
+    overflow-wrap: anywhere;
+}
+
+.kv-oeffnen-reihe {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: auto;
+}
+.kv-foot + .kv-oeffnen-reihe { margin-top: 0; }
+
+.kv-oeffnen {
+    flex: none;
+    font-size: 12px;
+}
+
+/* locked until the answer is there; aria-disabled keeps the keyboard focus on the button */
+.kv-oeffnen[aria-disabled="true"]:not(:disabled),
+.kv-oeffnen[aria-disabled="true"]:hover:not(:disabled) {
+    opacity: 0.45;
+    cursor: progress;
+    background: rgba(var(--space-accent-rgb, 167, 139, 250), 0.12);
+}
+
+.kv-oeffnen-satz {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #ffb3bd;
+    overflow-wrap: anywhere;
+}

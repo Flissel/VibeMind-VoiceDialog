@@ -47,6 +47,8 @@ class UniverseCanvas {
         this.nodes = new Map();      // nodeId -> {element, data}
         this.edges = [];             // [{fromId, toId, element}]
         this.bubbleId = null;
+        this.category = null;        // ideas.category of the open bubble; null: none, or not loaded yet
+        this.categoryLoaded = false; // tells the two apart: true once the row of this bubble came
         this.svgOverlay = null;
         this.nodesContainer = null;
         this.selectedNode = null;
@@ -257,7 +259,7 @@ class UniverseCanvas {
         this.bubbleId = UniverseCanvas.dbIdOf(bubbleId);
         // another bubble: an open card and a search of the last one do not carry over
         if (this._board && before !== this.bubbleId) { this._board.close(); this._board.setQuery(''); this._board.setRoot(null); }
-        if (before !== this.bubbleId) this._wurzel = null;   // the root of the last bubble is not this one's
+        if (before !== this.bubbleId) { this._wurzel = null; this._forgetBubbleRow(); }   // root and category of the last bubble are not this one's
         if (!this.bubbleId) this._stopMermaidPoll();
         else if (before !== this.bubbleId) this._loadBubbleRow();   // its reasons, at once (the poll repeats it)
         // a bubble was named but its database id is not known: say so, never a silent null
@@ -300,6 +302,7 @@ class UniverseCanvas {
     /** Leaving the bubble: nothing may be loaded for it any more. */
     leaveBubble() {
         this.bubbleId = null;
+        this._forgetBubbleRow();
         this._bubbleUnknown(false);
         this._stopMermaidPoll();
         if (this._mermaidRefreshTimer) { clearTimeout(this._mermaidRefreshTimer); this._mermaidRefreshTimer = null; }
@@ -489,8 +492,34 @@ class UniverseCanvas {
         return false;
     }
 
+    /** Another bubble, or none: its category is not known, and no answer asked for before counts any more. */
+    _forgetBubbleRow() {
+        this._rowValidFrom = (this._rowAsked || 0) + 1;
+        this.categoryLoaded = false;
+        this._setCategory(null);
+        // without a category before there is no event: the menu Einordnung (bubble-bar.js) must not stay open
+        try {
+            if (window.__bubbleBar) window.__bubbleBar.render();
+        } catch (err) {
+            console.warn('[UniverseCanvas] bubble bar render failed (non-fatal):', err);
+        }
+    }
+
+    /** Announces a change as vibemind:bubble-category, for the bar (bubble-bar.js) and the evaluation (index.html). */
+    _setCategory(category) {
+        const before = this.category || null;
+        this.category = category;
+        if (before !== category) window.dispatchEvent(new CustomEvent('vibemind:bubble-category', { detail: { category, bubbleId: this.bubbleId } }));
+    }
+
     /**
-     * The row of the open bubble (ideas.id, metadata) from the database. The bubbles of the
+     * Read the row of the open bubble again, at once: after an answer of the chat (bubble-bar.js). The 5-s
+     * poll does it as well, but not in an empty bubble shown as a diagram (loadNodes stops it there).
+     */
+    reloadBubbleRow() { return this._loadBubbleRow(); }
+
+    /**
+     * The row of the open bubble (ideas.id, category, metadata) from the database. The bubbles of the
      * overview carry no metadata, so the reasons of a bubble (metadata.bewertungen) never showed:
      * measured 2026-11-23, two reasons in the database, "0" in the app. Announced as
      * vibemind:bubble-row for the chat (ideas-chat.js).
@@ -498,13 +527,27 @@ class UniverseCanvas {
     async _loadBubbleRow() {
         const asked = this.bubbleId;
         if (!asked || typeof fetch !== 'function') return null;
+        const nr = this._rowAsked = (this._rowAsked || 0) + 1;
         const { base: SUPA, headers: HDR } = _supabaseRestConfig();
         try {
-            const res = await fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=id,metadata`, { headers: HDR });
+            const ask = (columns) => fetch(`${SUPA}/ideas?id=eq.${encodeURIComponent(asked)}&select=${columns}`, { headers: HDR });
+            const withCategory = !UniverseCanvas._noCategory;
+            let res = await ask(withCategory ? 'id,category,metadata' : 'id,metadata');
+            // A database without the marketing migrations has no ideas.category and answers 400: ask without it,
+            // the category is empty then. Remembered (until the page reloads) only when that was the reason.
+            if (res.status === 400 && withCategory) {
+                if (this.bubbleId !== asked || nr < this._rowValidFrom) return null;   // no longer wanted
+                res = await ask('id,metadata');
+                if (res.ok) UniverseCanvas._noCategory = true;
+            }
             if (!res.ok) { console.warn('[UniverseCanvas] bubble row fetch', res.status); return null; }
             const rows = await res.json();
             const row = Array.isArray(rows) ? rows[0] : null;
             if (!row || this.bubbleId !== asked) return null;   // another bubble opened meanwhile
+            if (nr < this._rowValidFrom) return null;   // asked in an earlier visit of this bubble, or overtaken by a newer answer
+            this._rowValidFrom = nr;
+            this.categoryLoaded = true;
+            this._setCategory(typeof row.category === 'string' ? row.category : null);
             // the root set for the bubble (bubble_wurzel writes metadata.wurzel): a small mark on its card
             const wurzel = row.metadata && typeof row.metadata === 'object' ? row.metadata.wurzel : null;
             this._wurzel = typeof wurzel === 'string' && wurzel ? wurzel : null;
@@ -809,7 +852,7 @@ class UniverseCanvas {
             // innerHTML. Siehe lib/research-markdown.js.
             this.renderResearchNode(content, data, document);
         } else {
-            content.innerHTML = this.getNodeContent(data);
+            this.fillNodeContent(content, data, document);
         }
         el.appendChild(content);
 
@@ -919,32 +962,72 @@ class UniverseCanvas {
         }
     }
 
-    getNodeContent(data) {
+    /**
+     * Inhalt einer Karte nach ihrer Art. Text und Adressen stammen aus der
+     * Datenbank: DOM bauen, nie innerHTML.
+     */
+    fillNodeContent(contentEl, data, doc) {
+        const text = data.content?.text || '';
+        const add = (tag, className) => {
+            const el = doc.createElement(tag);
+            if (className) el.className = className;
+            contentEl.appendChild(el);
+            return el;
+        };
         switch (data.type) {
-            case 'note':
-                return `<textarea placeholder="Enter your note...">${data.content?.text || ''}</textarea>`;
-            case 'link':
+            case 'note': {
+                const textarea = add('textarea');
+                textarea.placeholder = 'Enter your note...';
+                // textContent, nicht value: Nach dem Setzen von value zeigt ein
+                // Textfeld spaeteres textContent (onNodeStructuredUpdate) nicht mehr.
+                textarea.textContent = text;
+                break;
+            }
+            case 'link': {
                 const url = data.content?.url || 'https://';
-                return `
-                    <input type="url" class="link-input" value="${url}" placeholder="https://...">
-                    <a href="${url}" target="_blank" class="link-preview">${url}</a>
-                `;
-            case 'image':
-                const imgUrl = data.content?.url || '';
-                return imgUrl
-                    ? `<img src="${imgUrl}" alt="${data.content?.caption || 'Image'}">`
-                    : `<div class="image-placeholder">Drop image or paste URL</div>`;
+                const input = add('input', 'link-input');
+                input.type = 'url';
+                input.placeholder = 'https://...';
+                input.value = url;
+                const preview = add('a', 'link-preview');
+                const href = this.safeAddress(url, /^https?:\/\/./i);
+                if (href) preview.href = href;
+                preview.target = '_blank';
+                preview.textContent = url;
+                break;
+            }
+            case 'image': {
+                const src = this.safeAddress(data.content?.url, /^(https?:\/\/.|data:image\/(?!svg))/i);
+                if (src) {
+                    const img = add('img');
+                    img.src = src;
+                    img.alt = data.content?.caption || 'Image';
+                } else {
+                    add('div', 'image-placeholder').textContent = 'Drop image or paste URL';
+                }
+                break;
+            }
             case 'whitepaper':
             case 'feature_doc':
             case 'feature_index':
-                const wpText = data.content?.text || '';
-                const preview = wpText.length > 1000000 ? wpText.slice(0, 1000000) + '...' : wpText;
-                return `<div class="whitepaper-preview">${this.escapeHtml(preview)}</div>`;
+                add('div', 'whitepaper-preview').textContent =
+                    text.length > 1000000 ? text.slice(0, 1000000) + '...' : text;
+                break;
             case 'feature':
-                return `<div class="feature-content">${this.escapeHtml(data.content?.text || '')}</div>`;
+                add('div', 'feature-content').textContent = text;
+                break;
             default:
-                return `<div class="node-text">${data.content?.text || ''}</div>`;
+                add('div', 'node-text').textContent = text;
         }
+    }
+
+    /**
+     * Die Adresse, wenn sie zu `allowed` passt, sonst null. Zeilenumbrueche und
+     * Tabulatoren fallen weg, weil der Browser sie in Adressen ebenso uebergeht.
+     */
+    safeAddress(address, allowed) {
+        const clean = String(address ?? '').replace(/[\t\n\r]/g, '').trim();
+        return allowed.test(clean) ? clean : null;
     }
 
     renderResearchNode(contentEl, data, doc) {
@@ -995,12 +1078,6 @@ class UniverseCanvas {
             toggle.textContent = zu ? 'Aufklappen' : 'Zuklappen';
         });
         contentEl.appendChild(toggle);
-    }
-
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
     }
 
     // ========================================================================
@@ -2072,7 +2149,10 @@ class UniverseCanvas {
                 if (titleEl) {
                     const originalTitle = nodeInfo.data.content?.title || this.getNodeTitle(nodeInfo.data);
                     // Add index badge before the title
-                    titleEl.innerHTML = `<span class="voice-index">${voiceIndex}</span> ${originalTitle}`;
+                    const badge = document.createElement('span');
+                    badge.className = 'voice-index';
+                    badge.textContent = voiceIndex;
+                    titleEl.replaceChildren(badge, ` ${originalTitle}`);
                     // Store the index in data for later reference
                     nodeInfo.data.voice_index = voiceIndex;
                 }

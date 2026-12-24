@@ -22,9 +22,16 @@
         swot: 'SWOT-Analyse', user_story: 'Nutzergeschichten', flowchart: 'Ablauf',
         comparison_table: 'Vergleich', research: 'Recherche',
         zusammenfassung: 'Zusammenfassung', white_paper: 'White Paper',
+        prototyp: 'Prototyp', konzept: 'Konzept', video: 'Video', dokument: 'Dokument',
     };
     // Dokument-Karten (idea_document): node_type "dokument", die Art steht in metadata.art.
     const DOCUMENT_KINDS = new Set(['zusammenfassung', 'white_paper']);
+    // Verweis-Karten (idea_prototyp, idea_verweis): Art -> der Dienst, in dem das Ergebnis liegt.
+    const REFERENCE_KINDS = new Map([['prototyp', 'entwurf'], ['konzept', 'rowboat'], ['video', 'werkbank']]);
+    const STATE_TEXTS = new Map([['laeuft', 'läuft'], ['wartet', 'wartet'], ['fertig', 'fertig'],
+        ['abgebrochen', 'abgebrochen'], ['fehler', 'Fehler'], ['unbekannt', 'unbekannt']]);
+    const GRUND_CHARS = 200;
+    const STATE_ALIASES = new Map([['baut', 'laeuft']]);   // das Wort des Entwurfsdienstes, so gespeichert
     const FORMAT_ALIASES = { pros_cons_table: 'pros_cons' };
     // Vorlagentext der alten Formatier-Agenten: sieht aus wie Inhalt, sagt aber nichts.
     const TEMPLATE_TEXTS = new Set([
@@ -114,8 +121,66 @@
         return groups;
     }
 
+    /** 'prototyp', 'konzept' oder 'video' einer Verweis-Karte, sonst null. */
+    function referenceKind(row) {
+        const art = isMap(row) && row.node_type === 'dokument' && isMap(row.metadata) ? row.metadata.art : null;
+        return REFERENCE_KINDS.has(art) ? art : null;
+    }
+
+    /** "23.12. 16:05" in Ortszeit aus einem ISO-Zeitpunkt mit Uhrzeit; alles andere ergibt null. */
+    function localTime(value) {
+        if (!isText(value) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null;
+        const at = new Date(value);
+        if (Number.isNaN(at.getTime())) return null;
+        const two = (n) => String(n).padStart(2, '0');
+        return `${two(at.getDate())}.${two(at.getMonth() + 1)}. ${two(at.getHours())}:${two(at.getMinutes())}`;
+    }
+
+    /** Warum ein Prototyp scheiterte (metadata.fehler), eine Zeile, hoechstens GRUND_CHARS Zeichen; sonst ''. */
+    function failureOf(stand, value) {
+        if ((stand !== 'fehler' && stand !== 'abgebrochen') || !isText(value)) return '';
+        const text = words(value);
+        return chars(text).length > GRUND_CHARS ? chars(text).slice(0, GRUND_CHARS - 1).join('').trimEnd() + '…' : text;
+    }
+
+    /**
+     * Was eine Verweis-Karte ueber ihr Ergebnis sagt: { dienst, kennung, stand, standText, fassung, am }, sonst null.
+     * Ein gescheiterter Prototyp nennt dazu den Satz des Dienstes: { grund }.
+     * Die Kartendaten koennen jede Form haben; was nicht passt, ist null, ein fremder Stand 'unbekannt'.
+     * Ob die Kennung wirklich taugt, prueft der Hauptprozess (ergebnis-oeffnen.js).
+     */
+    function verweisOf(row) {
+        const art = referenceKind(row);
+        if (!art) return null;
+        const data = row.metadata;
+        const dienst = REFERENCE_KINDS.get(art);
+        const kennung = art === 'prototyp' ? data.auftrag : (data.dienst === dienst ? data.kennung : null);
+        const word = STATE_ALIASES.get(data.stand) || data.stand;
+        const stand = STATE_TEXTS.has(word) ? word : 'unbekannt';
+        const grund = art === 'prototyp' ? failureOf(stand, data.fehler) : '';
+        return {
+            dienst,
+            kennung: isText(kennung) && kennung.trim() ? kennung : null,
+            stand,
+            standText: STATE_TEXTS.get(stand),
+            fassung: Number.isInteger(data.fassung) && data.fassung >= 1 ? data.fassung : null,
+            am: localTime(data.stand_am),
+            ...(grund ? { grund } : {}),
+        };
+    }
+
+    /** "Fassung 2 · 23.12. 16:05", nur was bekannt ist; bei unbekanntem Stand "zuletzt …". */
+    function verweisLine(verweis) {
+        const parts = [];
+        if (verweis.fassung) parts.push(`Fassung ${verweis.fassung}`);
+        if (verweis.am) parts.push(verweis.stand === 'unbekannt' ? `zuletzt ${verweis.am}` : verweis.am);
+        return parts.join(' · ');
+    }
+
     /** Das Format der Karte, wie gespeichert: content_json.type, sonst die Konstante des Schemas. */
     function cardFormat(row) {
+        const reference = referenceKind(row);
+        if (reference) return reference;   // ein Ergebnis bleibt eines, auch wenn die Karte formatiert wurde
         const structured = row.content_json;
         let fmt = isMap(structured) ? structured.type : null;
         if (!isText(fmt) || !fmt) {
@@ -129,7 +194,10 @@
         }
         if ((!isText(fmt) || !fmt) && row.node_type === 'research') fmt = 'research';
         const art = isMap(row.metadata) ? row.metadata.art : null;
-        if ((!isText(fmt) || !fmt) && row.node_type === 'dokument' && DOCUMENT_KINDS.has(art)) fmt = art;
+        if ((!isText(fmt) || !fmt) && row.node_type === 'dokument') {
+            if (DOCUMENT_KINDS.has(art)) fmt = art;
+            else fmt = art == null ? 'white_paper' : 'dokument';
+        }
         fmt = isText(fmt) ? (FORMAT_ALIASES[fmt] || fmt) : null;
         return fmt || 'note';
     }
@@ -403,14 +471,16 @@
         }
         // a numbered white paper: the kind stands on the card, the number as a mark, the title is its root
         const number = paperNumber(row, fmt);
+        const verweis = verweisOf(row);
         return {
             titel: number ? number.titel : cardTitle(row),
             art: FORMAT_NAMES[fmt] || 'Notiz',
             ...(number ? { nummer: number.marke } : {}),
+            ...(verweis ? { verweis } : {}),
             zeilen: shown,
             umfang: said,
             quelle: cardSource(row),
-            leer: !shown.length,
+            leer: !verweis && !shown.length,   // der Inhalt eines Verweises liegt beim Dienst
         };
     }
 
@@ -488,11 +558,13 @@
             text = isText(raw) && raw.trim() && raw.trim() !== title.trim() ? raw : null;
         }
         const number = paperNumber(row, fmt);
+        const verweis = verweisOf(row);
         return {
             id: row.id,
             titel: number ? number.titel : cardTitle(row),
             art: FORMAT_NAMES[fmt] || 'Notiz',
             ...(number ? { nummer: number.marke } : {}),
+            ...(verweis ? { verweis } : {}),
             umfang: said,
             quelle: cardSource(row),
             bewertung: ratingOf(row),
@@ -500,7 +572,7 @@
             text,
             verbindungen: cardLinks(row.id, edges, titles),
             quellen: cardSources(row, titles),
-            leer: !sections.some(([, found]) => found.length),
+            leer: !verweis && !sections.some(([, found]) => found.length),
         };
     }
 
@@ -637,6 +709,9 @@
     const SIZES = [200, 240, 290, 350, 430];   // Breite einer Karte je Zoomstufe
     const DEFAULT_SIZE = 2;
     const LONG_TEXT = 1500;                    // ab hier bekommt der Leser eine Inhaltsuebersicht
+    const OEFFNEN_SPERRE_MS = 20000;           // laenger als die 15 s, die Rowboat brauchen darf (rowboat-manager.js)
+    const OEFFNEN_SATZ_MS = 30000;             // so lang steht auf der Karte, warum es nicht ging
+    const NICHT_ZU_OEFFNEN = 'Dieses Ergebnis lässt sich nicht öffnen.';
 
     function remember(doc, key, value) {
         try {
@@ -741,6 +816,79 @@
             return mark;
         }
 
+        // „Öffnen“ auf den Verweis-Karten. Sperre und Satz stehen hier, nicht im Element: Raster und Leser werden
+        // beim Auffrischen neu gebaut. Beide enden von selbst (Antwort oder Frist).
+        const oeffnungen = new Map();              // Schluessel -> { laeuft, satz, uhr }
+        let letzteInRowboat = null;                // die juengste Oeffnung dort, von welcher Karte auch immer
+        const knoepfe = { raster: [], leser: [] };   // was gerade gezeichnet ist: { key, knopf, satz }
+        const onOeffnen = typeof options.onOeffnen === 'function' ? options.onOeffnen : (dienst, kennung) => {
+            const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+            const api = win && win.vibemind;
+            return api && typeof api.ergebnisOeffnen === 'function' ? api.ergebnisOeffnen(dienst, kennung) : null;
+        };
+
+        function zeigeOeffnung(teil) {
+            const lage = oeffnungen.get(teil.key);
+            // aria-disabled statt disabled: der Knopf behaelt den Fokus der Tastatur, bis die Antwort da ist
+            teil.knopf.setAttribute('aria-disabled', teil.knopf.disabled || (lage && lage.laeuft) ? 'true' : 'false');
+            teil.satz.textContent = (lage && lage.satz) || '';
+        }
+
+        function setzeOeffnung(key, lage) {
+            const alt = oeffnungen.get(key);
+            if (alt) clearTimeout(alt.uhr);
+            if (lage) oeffnungen.set(key, lage);
+            else oeffnungen.delete(key);
+            for (const teil of [...knoepfe.raster, ...knoepfe.leser]) if (teil.key === key) zeigeOeffnung(teil);
+        }
+
+        function oeffneErgebnis(key, { dienst, kennung }) {
+            const vorher = oeffnungen.get(key);
+            if (vorher && vorher.laeuft) return;   // ein zweiter Aufruf liesse den ersten scheitern
+            const lage = { laeuft: true, satz: '', uhr: null };
+            const fertig = (antwort) => {
+                if (oeffnungen.get(key) !== lage) return;   // zu spaet: Frist vorbei oder neuer Versuch
+                // Rowboat oeffnet nur das Letzte: was eine andere Karte abgeloest hat, ist kein Fehler
+                const abgeloest = dienst === 'rowboat' && letzteInRowboat !== lage;
+                if (abgeloest || (isMap(antwort) && antwort.success === true)) { setzeOeffnung(key, null); return; }
+                const satz = isMap(antwort) && isText(antwort.error) && antwort.error.trim() ? antwort.error : NICHT_ZU_OEFFNEN;
+                setzeOeffnung(key, { laeuft: false, satz, uhr: setTimeout(() => setzeOeffnung(key, null), OEFFNEN_SATZ_MS) });
+            };
+            lage.uhr = setTimeout(() => fertig(null), OEFFNEN_SPERRE_MS);
+            if (dienst === 'rowboat') letzteInRowboat = lage;
+            setzeOeffnung(key, lage);
+            new Promise((resolve) => resolve(onOeffnen(dienst, kennung))).then(fertig, () => fertig(null));
+        }
+
+        function standMark(verweis) {
+            return el('span', `kv-stand kv-stand-${verweis.stand}`, verweis.standText);
+        }
+
+        /** { knopf, satz } zu einer Verweis-Karte, angemeldet in gezeichnet; null ohne brauchbare Kennung. */
+        function oeffnenTeile(row, verweis, gezeichnet) {
+            if (!verweis.kennung) return null;
+            const key = JSON.stringify([row.id, verweis.dienst, verweis.kennung]);
+            const knopf = el('button', 'kv-btn kv-oeffnen', 'Öffnen');
+            knopf.type = 'button';
+            if (verweis.dienst === 'entwurf' && !verweis.fassung && verweis.stand !== 'fertig') {
+                knopf.disabled = true;
+                knopf.title = verweis.grund || 'Noch keine Fassung';
+            }
+            // die Karte darunter oeffnet mit Klick, Enter und Leertaste die Leseansicht
+            knopf.addEventListener('click', (e) => { e.stopPropagation(); if (!knopf.disabled) oeffneErgebnis(key, verweis); });
+            knopf.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.stopPropagation();
+                if (e.key === 'Enter' && e.repeat) e.preventDefault();   // gehaltenes Enter: ein Klick, nicht viele
+            });
+            const satz = el('span', 'kv-oeffnen-satz');
+            satz.setAttribute('role', 'status');
+            const teil = { key, knopf, satz };
+            gezeichnet.push(teil);
+            zeigeOeffnung(teil);
+            return teil;
+        }
+
         function cardEl(row) {
             const short = cardShort(row);
             const card = el('article', 'kv-card' + (short.leer ? ' kv-leer' : ''));
@@ -765,8 +913,13 @@
                 top.append(chip);
             }
             card.append(top, el('h3', 'kv-title', short.titel));
+            if (short.verweis) {
+                top.append(standMark(short.verweis));
+                const zeile = verweisLine(short.verweis);
+                if (zeile) card.append(el('div', 'kv-verweis', zeile));
+            }
             if (short.leer) card.append(el('p', 'kv-empty', 'Noch ohne Inhalt'));
-            else {
+            else if (short.zeilen.length) {
                 const ul = el('ul', 'kv-lines');
                 for (const line of short.zeilen) ul.append(el('li', null, line));
                 card.append(ul);
@@ -777,6 +930,12 @@
             if (links) foot.push(links === 1 ? '1 Verbindung' : `${links} Verbindungen`);
             if (short.quelle) foot.push(short.quelle);
             if (foot.length) card.append(el('div', 'kv-foot', foot.join(' · ')));
+            const oeffnen = short.verweis ? oeffnenTeile(row, short.verweis, knoepfe.raster) : null;
+            if (oeffnen) {
+                const reihe = el('div', 'kv-oeffnen-reihe');
+                reihe.append(oeffnen.satz, oeffnen.knopf);
+                card.append(reihe);
+            }
             card.addEventListener('click', () => open(row.id));
             card.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); open(row.id); }
@@ -913,6 +1072,7 @@
             if (todosAn) {
                 for (const t of todos) for (const k of t.karten) todoMarken.set(k.id, [...(todoMarken.get(k.id) || []), t.nr]);
             }
+            knoepfe.raster = [];
             const parts = [];
             // grouped by theme and no search: the headings stand over their cards
             const groups = query.trim() ? [{ head: null, cards: shown }] : grouped(rows);
@@ -976,6 +1136,7 @@
             const row = rows.find((r) => r.id === openId);
             if (!row) { close(); return; }
             const view = cardRead(row, edges, titles);
+            knoepfe.leser = [];
             const scroll = reader.querySelector('.kv-read-body');
             const keep = scroll ? scroll.scrollTop : 0;
             const sameCard = reader.dataset.cardId === openId;
@@ -987,12 +1148,25 @@
             const titleBox = el('div', 'kv-read-titles');
             titleBox.append(el('div', 'kv-read-meta', meta), el('h2', 'kv-read-title', view.titel));
             head.append(titleBox);
+            if (view.verweis) {
+                const zeile = verweisLine(view.verweis);
+                if (zeile) titleBox.append(el('div', 'kv-verweis', zeile));
+                if (view.verweis.grund) titleBox.append(el('div', 'kv-grund', view.verweis.grund));
+            }
             if (view.nummer) head.append(numberMark(view.nummer));
             if (rootId && row.id === rootId) head.append(rootMark());
             if (view.bewertung != null) {
                 const chip = el('span', 'kv-wert kv-wert-gross', String(view.bewertung));
                 chip.title = 'Bewertung';
                 head.append(chip);
+            }
+            if (view.verweis) {
+                head.append(standMark(view.verweis));
+                const oeffnen = oeffnenTeile(row, view.verweis, knoepfe.leser);
+                if (oeffnen) {
+                    titleBox.append(oeffnen.satz);
+                    head.append(oeffnen.knopf);
+                }
             }
             const shut = el('button', 'kv-btn kv-close', 'Schließen');
             shut.type = 'button';
@@ -1089,6 +1263,7 @@
         function close() {
             const was = openId;
             openId = null;
+            knoepfe.leser = [];
             reader.hidden = true;
             reader.replaceChildren();
             reader.dataset.cardId = '';
@@ -1220,6 +1395,7 @@
             zoom,
             setQuery(text) { search.value = text; renderGrid(); },
             destroy() {
+                for (const key of [...oeffnungen.keys()]) setzeOeffnung(key, null);
                 doc.removeEventListener('keydown', onKey, true);
                 if (doc.defaultView && typeof doc.defaultView.removeEventListener === 'function') doc.defaultView.removeEventListener('resize', onResize);
                 rootEl.remove();
@@ -1229,7 +1405,7 @@
 
     return {
         FORMAT_NAMES, CARD_LINES, CARD_LINE_CHARS, SIZES,
-        rowOf, cardFormat, plain, cardTitle, cardSource, cardShort, cardRead, cardLinks, cardSources, linkMentions,
+        rowOf, cardFormat, plain, cardTitle, cardSource, cardShort, cardRead, verweisOf, cardLinks, cardSources, linkMentions,
         renderMarkdown, escapeHtml, safeUrl, headingOf, searchKey, matches, board, isGroupHead, grouped,
     };
 });

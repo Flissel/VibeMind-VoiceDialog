@@ -14,7 +14,8 @@
  * threshold VIBEMIND_BEFOERDERN_SCHWELLE, default 95, an up-to-date run and its sense check); there is
  * no way to read the threshold, so the panel names the default. "Up to date" in the Brain is a hash
  * over the content of cards and edges (kartenstand); the panel only sees change times, so a card
- * changed after the run is a hint to evaluate again, not a verdict. All text goes in with
+ * changed after the run is a hint to evaluate again, not a verdict. Cards of results (prototyp, konzept,
+ * video) do not count: their time also changes with the state of the result, which is no content. All text goes in with
  * textContent, never as HTML.
  */
 (function (root, factory) {
@@ -59,6 +60,8 @@
         white_paper: 'Von Hand: „Erstelle ein White Paper aus dieser Bubble“',
         entscheidung: 'Von Hand: diese Entscheidung selbst treffen',
     });
+    // metadata.art of the cards that point to a result in another service (idea_prototyp, idea_verweis)
+    const ERGEBNIS_ARTEN = new Set(['prototyp', 'konzept', 'video']);
     const MAX_TODO_NR = 25;   // the Brain numbers the to-dos 1 to 25
 
     function objectOf(value) {
@@ -79,6 +82,10 @@
         return Number.isFinite(t) ? t : null;
     }
 
+    function istErgebnis(card) {
+        return card.node_type === 'dokument' && ERGEBNIS_ARTEN.has(objectOf(card.metadata).art);
+    }
+
     /** The sentence of a to-do button: the agent does it, or the person marks it done; '' for a bad number. */
     function todoSatz(nr, wie) {
         const n = Number(nr);
@@ -95,7 +102,7 @@
 
     /**
      * What the panel shows for one bubble.
-     * row: the ideas row ({ id, title, metadata }); cards: its cards ({ id, title, updated_at });
+     * row: the ideas row ({ id, title, metadata }); cards: its cards ({ id, title, updated_at, node_type, metadata });
      * schwelle: the threshold the backend names (absent: the default 95).
      */
     function standOf({ row, cards, schwelle } = {}) {
@@ -140,7 +147,7 @@
         const zeit = timeOf(lauf.zeit);
         const geaendert = zeit === null ? [] : list.filter((c) => {
             const t = timeOf(c.updated_at);
-            return t !== null && t > zeit;
+            return t !== null && t > zeit && !istErgebnis(c);
         });
         const veraltet = geaendert.length > 0;
 
@@ -306,6 +313,11 @@
         if (!stand || stand.leer || stand.veraltet) return false;
         const t = timeOf(stand.zeit);
         return t !== null && now - t >= 0 && now - t < BESTAETIGEN_MS;
+    }
+
+    /** Are evaluating and promoting offered for an idea of this category (ideas.category)? Only marketing says no. */
+    function angeboten(category) {
+        return category !== 'marketing';
     }
 
     /** Green only when promotable; yellow when out of date or at least half way; red below. */
@@ -654,5 +666,5 @@
 
     return { SICHTEN, SCORE_MAX, LAUF_KOSTEN, DEFAULT_SCHWELLE, LAUF_SATZ, ARTEN, ZUSTAENDE, QUELLE_HINWEIS, MAX_TODO_NR, KEY_GRACE_MS, SPERRE_MS,
         BESTAETIGEN_MS, FLAECHE_MAX, todoSatz, standOf, farbe, brauchtBestaetigung, guard, createTodoSperre, render,
-        zusammenfassen, flaechenTodos, laufAnzeige, abgelehntOf };
+        zusammenfassen, flaechenTodos, laufAnzeige, abgelehntOf, angeboten };
 }));

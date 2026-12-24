@@ -73,6 +73,7 @@ const DashboardManager = require('./dashboard-manager');
 const RowboatManager = require('./rowboat-manager');
 // Gezeichnete Konzepte ueber dem Rowboat-Reiter: abgeschottete Ansicht (kein Preload, eigene Sitzung, toter Proxy)
 const { KonzeptAnsicht } = require('./konzept-ansicht');
+const { ergebnisOeffnen } = require('./ergebnis-oeffnen');
 
 // SWE Design (Factory Space) Integration
 const SweDesignManager = require('./swe-design-manager');
@@ -112,6 +113,8 @@ const { customSpacesFile } = require('./custom-spaces');
 const { watchCustomSpaces } = require('./custom-spaces-watch');
 const { installReloadKeys } = require('./space-reload');
 const { registerDesktopKlicks } = require('./desktop-klicks');
+const { createPrototypStand } = require('./prototyp-stand');
+const prototypStand = createPrototypStand();   // state of a prototype card when its idea is opened
 
 // Flowzen Diary (Blue Rose Journal) Integration
 const FlowzenManager = require('./flowzen-manager');
@@ -587,6 +590,7 @@ function startPythonBackend() {
                 } else {
                     console.warn('[Main] Cannot forward - mainWindow not ready');
                 }
+                void prototypStand.onMessage(message);
             } catch (e) {
                 // Non-JSON output (debug logs from Python)
                 console.log('[Python stdout]:', line);
@@ -937,6 +941,26 @@ function bringExternalSpaceToFront(id, pfad) {
     else handleSpaceNavigation({ target_space: id });
     return true;
 }
+
+/**
+ * „Öffnen“ auf der Karte eines Ergebnisses (ergebnis-oeffnen.js hat das Ziel geprueft und gebildet). handleSpaceNavigation
+ * und bringRowboatToFront fragen nicht, ob es den Space gibt und ob die Person ihn nutzen darf; das steht darum hier davor.
+ */
+const ERGEBNIS_WEGE = {
+    adresse: async (url) => (await require('./external-link').openExternal(shell, url)).success,
+    wissen: async (pfad) => {
+        const verborgen = verborgeneBereiche(process.env, erlaubteBereiche(), ['roarboot'], aktiveMarke());
+        if (!rowboatManager || verborgen.includes('roarboot')) throw new Error('Rowboat nicht verfuegbar');
+        bringRowboatToFront();
+        return rowboatManager.wissenOeffnen(pfad);
+    },
+    space: async (id) => {
+        if (!externalSpaces || !externalSpaces.eingerichtet(id)) return false;
+        if (currentSpace === id) showExternalSpaceExclusive(id);
+        else handleSpaceNavigation({ target_space: id });
+        return true;
+    },
+};
 
 // ============================================================================
 
@@ -1814,6 +1838,10 @@ function setupIpcHandlers() {
 
     // Links in cards: system browser, never inside the app, only http/https (external-link.js)
     ipcMain.handle('app:open-external', (_event, url) => require('./external-link').openExternal(shell, url));
+
+    // „Öffnen“ on the card of a result: the page names service and identifier, the target is formed here
+    ipcMain.handle('app:ergebnis-oeffnen', (event, dienst, kennung) => ergebnisOeffnen(
+        vomHauptfenster(event) ? { dienst, kennung } : null, ERGEBNIS_WEGE));
 
     // File System
     ipcMain.handle('fs:open-folder', async (event, folderPath) => {
