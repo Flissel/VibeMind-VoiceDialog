@@ -18,9 +18,11 @@
  * - immer nur ein Konzept zugleich: zeigen() laeuft hintereinander, ein neues schliesst das alte.
  *
  * Darueber eine 28-px-Leiste (konzept-leiste.html, eigene Datei der App) mit „Gezeichnet | Lesefassung",
- * „Im Graphen zeigen" und, wenn das Konzept den Kasten des Video-Rueckwegs traegt, „Notiz zum Video öffnen".
+ * „Im Graphen zeigen" und, wenn das Konzept den Kasten des Video-Rueckwegs traegt, „Notiz zum Video öffnen" und
+ * „Video ansehen" (nur, wenn die Notiz eine Video-Seite nennt, die in den Marketing-Reiter darf; das prueft
+ * rowboat-manager.js und meldet sie mit videoSetzen).
  * Nur diese Leiste darf etwas ausloesen (ihr eigener webContents.ipc), sie bekommt nur den Titel und ja/nein
- * fuer den Notiz-Knopf, nie eine Adresse. Den Notiz-Pfad liest der Hauptprozess aus der schon gelesenen Datei
+ * fuer die zwei Video-Knoepfe, nie eine Adresse. Den Notiz-Pfad liest der Hauptprozess aus der schon gelesenen Datei
  * (notizAusKonzept); der Knopf im Kasten selbst bleibt in der Ansicht wirkungslos (kein Kanal hinaus).
  */
 'use strict';
@@ -45,6 +47,11 @@ const NOTIZ_KASTEN_ANFANG = '<aside id="rowboat-video-rueckweg">';
 const NOTIZ_KASTEN_ENDE = '</aside>';
 const NOTIZ_ORDNER = 'knowledge/Konzepte/';
 const NOTIZ_MAX_PFAD = 500;
+// Zeile der Video-Notiz mit der Seite des Videos (video_rueckweg.py, notiz_text): heute ein Link, bis 27.12.2026 die
+// nackte Adresse. Die Seite selbst: /oberflaeche/werkbank/<Auftrag>.
+const VIDEO_ZEILE = /^(?:\[Video ansehen\]\(([^\s()]+)\)|Ansehen: (\S+))[ \t]*\r?$/gm;
+const VIDEO_SEITE = /^\/oberflaeche\/werkbank\/[A-Za-z0-9-]{1,64}$/;
+const VIDEO_MAX_ADRESSE = 500;
 const NOTIZ_ENTITAETEN = { amp: '&', lt: '<', gt: '>', quot: '"', '#x27': "'", '#39': "'" };
 
 const WEB_PREFERENCES = Object.freeze({
@@ -112,7 +119,7 @@ function adresseBleibt(url, imDokument) {
 
 /** Was die Leiste schicken darf. */
 function leistenAktion(wert) {
-  return wert === 'lesefassung' || wert === 'graph' || wert === 'notiz' ? wert : null;
+  return ['lesefassung', 'graph', 'notiz', 'video'].includes(wert) ? wert : null;
 }
 
 /**
@@ -164,6 +171,24 @@ function notizAusKonzept(html) {
   });
   if (unbekannt) return null;
   return notizPfadPruefen(roh);
+}
+
+/**
+ * Adresse der Video-Seite aus dem Text der Video-Notiz: genau eine solche Zeile, http(s), ohne Zugangsdaten, ohne
+ * Anfrage und Sprungmarke, genau die Seite eines Auftrags; sonst null. Die Notiz ist nicht vertraut (Agenten duerfen
+ * sie aendern): ob die Adresse zum Marketing-Reiter gehoert, entscheidet danach noch die Weiche der App.
+ */
+function videoAusNotiz(text) {
+  if (typeof text !== 'string' || text.length > MAX_ZEICHEN) return null;
+  const treffer = [...text.matchAll(VIDEO_ZEILE)];
+  if (treffer.length !== 1) return null;
+  const roh = treffer[0][1] || treffer[0][2];
+  if (roh.length > VIDEO_MAX_ADRESSE) return null;
+  let url;
+  try { url = new URL(roh); } catch { return null; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password || url.search || url.hash || !VIDEO_SEITE.test(url.pathname)) return null;
+  return url.href === roh ? roh : null;
 }
 
 /**
@@ -234,6 +259,7 @@ class KonzeptAnsicht {
     this.html = null;
     this.pfad = null;
     this.notiz = null;
+    this.video = null;
     this.view = null;
     this.leiste = null;
     this.fenster = null;
@@ -271,6 +297,10 @@ class KonzeptAnsicht {
         if (this.view && this.notiz) this.onAktion('notiz', this.pfad, this.notiz);
         return;
       }
+      if (aktion === 'video') {
+        if (this.view && this.video) this.onAktion('video', this.pfad, this.video);
+        return;
+      }
       this.onAktion(aktion, this.pfad);
     });
     Promise.resolve(leiste.webContents.loadFile(this.leisteDatei)).catch(() => this.logger.warn('[KonzeptAnsicht] Leiste nicht geladen'));
@@ -281,7 +311,18 @@ class KonzeptAnsicht {
   _stand() {
     const wc = this.leiste && this.leiste.webContents;
     if (!wc || (wc.isDestroyed && wc.isDestroyed())) return;
-    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad), notiz: Boolean(this.notiz) });
+    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad), notiz: Boolean(this.notiz), video: Boolean(this.video) });
+  }
+
+  /**
+   * Die (geprueft gemeldete) Seite des Videos zu genau diesem offenen Konzept: „Video ansehen“ erscheint. Kommt die
+   * Meldung zu spaet (geschlossen, anderes Konzept) oder hat das Konzept keine Video-Notiz, passiert nichts.
+   */
+  videoSetzen(notiz, url) {
+    if (!this.view || !this.notiz || this.notiz !== notiz || typeof url !== 'string' || !url) return false;
+    this.video = url;
+    this._stand();
+    return true;
   }
 
   /** Ist gerade ein Konzept gezeichnet? */
@@ -313,6 +354,7 @@ class KonzeptAnsicht {
     // Der Kasten steht im (nicht vertrauten) Konzept: er darf nur auf die eigene Video-Notiz zeigen.
     const notiz = notizAusKonzept(html);
     this.notiz = notiz !== null && notiz === eigeneNotiz(geprueft) ? notiz : null;
+    this.video = null;
     this.navigationen = 0;
     const leiste = this._leiste();
     const view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES } });
@@ -360,6 +402,7 @@ class KonzeptAnsicht {
     this.view = null;
     this.html = null;
     this.notiz = null;
+    this.video = null;
     if (this.fenster && !(this.fenster.isDestroyed && this.fenster.isDestroyed())) {
       if (view) this.fenster.removeBrowserView(view);
       if (this.leiste) this.fenster.removeBrowserView(this.leiste);
@@ -391,5 +434,5 @@ module.exports = {
   KONZEPT_CSP, KONZEPT_PARTITION, KONZEPT_SCHEMA, KONZEPT_URL, LEISTE_HOEHE, LEISTE_KANAL, LEISTE_STAND, MAX_ZEICHEN,
   TOTER_PROXY, TOTER_PROXY_ERWARTET, WEB_PREFERENCES,
   absperren, adresseBleibt, anfrageErlaubt, eigeneNotiz, konzeptAntwort, leistenAktion, notizAusKonzept, notizPfadPruefen,
-  sitzungEinrichten, titelAus,
+  sitzungEinrichten, titelAus, videoAusNotiz,
 };
