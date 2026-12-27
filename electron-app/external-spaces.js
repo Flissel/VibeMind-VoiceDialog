@@ -847,7 +847,16 @@ class ExternalSpaceManager {
     const space = this.spaces.get(id);
     const entry = this.views.get(id);
     entry.result = null;
-    return loadOverlay(entry.view.webContents, { space: space.label, targets: this._targets(space), logName: space.custom ? space.id : undefined, hint: space.hint },
+    // An older check may end after a newer load (a brand switch, "Start"): it finds its view gone, so it
+    // neither reports a result nor puts its page or status card over the newer one.
+    const lauf = entry.lauf = (entry.lauf || 0) + 1;
+    const contents = entry.view.webContents;
+    const ansicht = {
+      isDestroyed: () => entry.lauf !== lauf || Boolean(contents.isDestroyed && contents.isDestroyed()),
+      loadURL: (url) => contents.loadURL(url),
+      loadFile: (file) => contents.loadFile(file),
+    };
+    return loadOverlay(ansicht, { space: space.label, targets: this._targets(space), logName: space.custom ? space.id : undefined, hint: space.hint },
       { ...this._overlayDeps, onResult: (result) => { entry.result = result; } });
   }
 
@@ -1006,6 +1015,9 @@ class ExternalSpaceManager {
       // this view; "Zurück" in the bar leads back. A download ends the load with an error.
       if (appAnmeldung && inDerAnsicht(details, space, auth)) {
         const options = referrer && referrer.url ? { httpReferrer: referrer } : undefined;
+        // The person asked for it: no landing of the page by itself, so the bar with "Zurück" shows at once.
+        const landing = this._landing.get(id);
+        if (landing) Object.assign(landing, { until: -Infinity, wartet: false });
         Promise.resolve(view.webContents.loadURL(url, options)).catch(() => {});
         return { action: 'deny' };
       }

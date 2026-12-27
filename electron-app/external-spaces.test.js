@@ -1054,6 +1054,55 @@ test('Sales: die laengere Pruefung verkuerzt das Ankommen nicht; ohne Schalter z
     assert.equal(ohne.meldungen.filter((m) => m.type === 'external_space_nav').at(-1).verlassen, true, 'as before');
 });
 
+test('Sales: ein Dokument kurz nach dem Laden zaehlt nicht als Ankommen, Zurueck fuehrt zur Seite', async (t) => {
+    uhrStattZeit(t);
+    const start = SALES_ENV.SALES_UI_URL;
+    const s = salesMitDienst(200);
+    await s.zeigen();
+    const view = s.electron.made[0];
+    const verlauf = [start];
+    let stelle = 0;
+    Object.assign(view.webContents, { getURL: () => verlauf[stelle], getActiveIndex: () => stelle, canGoBack: () => stelle > 0, goToIndex: (i) => { stelle = i; } });
+    s.handlers()['did-navigate']({}, start, 200);
+    const leiste = () => { const { verlassen, zurueck } = s.meldungen.filter((m) => m.type === 'external_space_nav').at(-1); return { verlassen, zurueck }; };
+    assert.deepEqual(leiste(), { verlassen: false, zurueck: false });
+
+    s.dienst.uhr += 2000;
+    const pdf = `${start}medien/datei/a.pdf`;
+    view.windowOpen({ url: pdf, referrer: { url: '' } });
+    assert.equal(s.geladen.at(-1), pdf);
+    verlauf.push(pdf);
+    stelle = 1;
+    s.handlers()['did-navigate']({}, pdf, 200);
+    assert.deepEqual(leiste(), { verlassen: true, zurueck: true });
+    assert.equal(s.manager.back('sales'), true);
+    assert.equal(view.webContents.getURL(), start);
+});
+
+test('eine alte Pruefung, die spaet scheitert, ersetzt die Seite eines neueren Ladens nicht', async () => {
+    for (const SALES_ANMELDUNG of ['an', '']) {
+        const electron = fakeElectron();
+        const pruefungen = [];
+        const geladen = [];
+        const manager = new ExternalSpaceManager(electron.window, {
+            BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, bearer: () => 'a1', marke: () => 'markeb',
+            env: { ...SALES_ENV, SALES_ANMELDUNG },
+            overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: () => new Promise((resolve, reject) => { pruefungen.push({ resolve, reject }); }) },
+        });
+        const laeufe = [];
+        const original = manager._load.bind(manager);
+        manager._load = (id) => { manager.views.get(id).view.webContents.loadURL = async (url) => { geladen.push(url); }; laeufe.push(original(id)); };
+        manager.show('sales');
+        manager.home('sales');
+        pruefungen[1].resolve({ ok: true, status: 200, url: SALES_ENV.SALES_UI_URL, headers: new Headers() });
+        await laeufe[1];
+        pruefungen[0].reject(new DOMException('zu spaet', 'TimeoutError'));
+        await laeufe[0];
+        assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL], 'no status card over the page');
+        assert.equal(manager.views.get('sales').result.ok, true);
+    }
+});
+
 test('Sales: ein wartender Weg ueberschreibt nach einem Hinweis keinen neueren', async () => {
     const { manager, dienst, geladen, zeigen, ergebnis, handlers } = salesMitDienst(503, { env: { SALES_UI_PATHS: '/kontakte,/kalender' } });
     const start = SALES_ENV.SALES_UI_URL;
