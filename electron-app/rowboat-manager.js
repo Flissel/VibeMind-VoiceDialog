@@ -21,6 +21,7 @@
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
+const { ansichtLegen } = require('./ansicht-lage');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
@@ -34,16 +35,6 @@ const VIDEO_NOTIZ_MAX = 64 * 1024;
 const NEU_VERBINDEN_URL = 'https://vibemind-rowboat.invalid/erneut-verbinden';
 const _RB_C = '\x1b[94m', _RST = '\x1b[0m'; // Blue (Rowboat)
 function _rbLog(...args) { process.stdout.write(`${_RB_C}[RowboatManager] ${args.join(' ')}${_RST}\n`); }
-
-/** Flaeche (Bildpunkte der Rowboat-Ansicht) im Fenster, auf den Reiter begrenzt; null, wenn kein Platz bleibt. */
-function ausschnitt(reiter, flaeche) {
-  const links = Math.max(0, Math.round(flaeche.x));
-  const oben = Math.max(0, Math.round(flaeche.y));
-  const rechts = Math.min(reiter.width, Math.round(flaeche.x + flaeche.width));
-  const unten = Math.min(reiter.height, Math.round(flaeche.y + flaeche.height));
-  if (rechts <= links || unten - oben <= LEISTE_HOEHE) return null;
-  return { x: reiter.x + links, y: reiter.y + oben, width: rechts - links, height: unten - oben };
-}
 
 class RowboatManager {
   constructor(mainWindow, dependencies = {}) {
@@ -81,9 +72,10 @@ class RowboatManager {
     this._hinweisGemeldet = new Set();
     // Gezeichnete Konzepte (konzept-ansicht.js): abgeschottete Ansicht ueber diesem Reiter, nur solange er sichtbar ist.
     this.konzept = dependencies.konzeptAnsicht || null;
-    // Das zuletzt verlangte Konzept: { pfad, verdeckt, flaeche }. null = keines (mehr) gewollt.
+    // Das zuletzt verlangte Konzept: { pfad, verdeckt, flaeche, meldet, fertig }. null = keines (mehr) gewollt.
+    // meldet: die Seite sagt, wo es liegt und wann es weg ist (eine alte tut das nicht). fertig: es war gezeichnet.
     this._konzeptLauf = null;
-    // Beim Verlassen des Reiters gezeichnet: kommt mit show() wieder.
+    // Gewollt, aber der Reiter ist gerade nicht vorn: kommt mit show().
     this._konzeptWieder = null;
     if (this.konzept) this.konzept.onAktion = (aktion, pfad, ziel) => this._konzeptAktion(aktion, pfad, ziel);
 
@@ -393,15 +385,19 @@ class RowboatManager {
    */
   async konzeptZeigen(pfad, flaeche = null, verdeckt = false) {
     if (!this.konzept) return { gezeigt: false };
-    if (!this.isVisible || !this.mainWindow) throw new Error('Rowboat-Reiter nicht sichtbar');
-    const lauf = { pfad, verdeckt, flaeche };
+    const lauf = { pfad, verdeckt, flaeche, meldet: flaeche !== null, fertig: false };
+    if (!this.isVisible || !this.mainWindow) {
+      this._konzeptWieder = lauf;
+      return { gezeigt: false };
+    }
     this._konzeptLauf = lauf;
     this._konzeptWieder = null;
     try {
       return await this._konzeptZeichnen(lauf);
     } catch (err) {
-      // Inzwischen woanders hin geklickt: kein Fehler, es ist nur nichts mehr zu zeigen.
-      if (this.isVisible && this._konzeptLauf !== lauf) return { gezeigt: false };
+      // Inzwischen woanders hin geklickt oder anderer Reiter: kein Fehler, es ist nur gerade nichts zu zeigen.
+      if (this._konzeptLauf !== lauf) return { gezeigt: false };
+      this._konzeptLauf = null;
       throw err;
     }
   }
@@ -415,12 +411,11 @@ class RowboatManager {
     const datei = await this.client.invoke('workspace:readFile', { path: pfad, encoding: 'utf8' });
     const html = datei && typeof datei.data === 'string' ? datei.data : null;
     if (html === null) throw new Error('Datei nicht gelesen');
-    if (!this.isVisible) throw new Error('Rowboat-Reiter nicht sichtbar');
-    await this.konzept.zeigen({ mainWindow: this.mainWindow, pfad, html, gilt: () => this._konzeptLauf === lauf });
-    if (!this.isVisible) {
-      this._konzeptSchliessen();
-      throw new Error('Rowboat-Reiter nicht sichtbar');
-    }
+    // Ein anderer Reiter oder ein anderes Konzept nimmt den Lauf zurueck: gilt() verhindert dann schon das Oeffnen.
+    await this.konzept.zeigen({
+      mainWindow: this.mainWindow, pfad, html, gilt: () => this._konzeptLauf === lauf, legen: () => this._konzeptLegen(),
+    });
+    lauf.fertig = true;
     this.updateBounds();
     _rbLog('Konzept gezeichnet');
     // Nebenher: das Konzept steht schon, „Video ansehen“ kommt dazu, sobald die Notiz gelesen ist.
@@ -451,15 +446,14 @@ class RowboatManager {
    * einem anderen aendert nichts. „weg“ gilt auch, waehrend es noch laedt.
    */
   konzeptLage(pfad, lage, flaeche) {
-    if (this._konzeptWieder && this._konzeptWieder.pfad === pfad && lage === 'weg') this._konzeptWieder = null;
-    const lauf = this._konzeptLauf;
-    if (!lauf || lauf.pfad !== pfad) return false;
+    const lauf = [this._konzeptLauf, this._konzeptWieder].find((l) => l && l.pfad === pfad);
+    if (!lauf) return false;
     if (lage === 'weg') {
-      this._konzeptSchliessen();
+      if (lauf === this._konzeptWieder) this._konzeptWieder = null;
+      else this._konzeptSchliessen();
       return true;
     }
-    lauf.verdeckt = lage === 'verdeckt';
-    if (flaeche) lauf.flaeche = flaeche;
+    Object.assign(lauf, { verdeckt: lage === 'verdeckt', meldet: true, ...(flaeche ? { flaeche } : {}) });
     this._konzeptLegen();
     return true;
   }
@@ -467,17 +461,17 @@ class RowboatManager {
   /** Legt das offene Konzept auf Rowboats Inhaltsbereich, begrenzt auf den Reiter; ohne gemeldete Flaeche auf alles. */
   _konzeptLegen() {
     if (!this.konzept || !this.konzept.offen()) return;
-    const reiter = this._reiterFlaeche();
-    const lauf = this._konzeptLauf;
-    const ziel = lauf && lauf.flaeche ? ausschnitt(reiter, lauf.flaeche) : reiter;
-    const verdeckt = Boolean(lauf && lauf.verdeckt) || ziel === null;
-    if (!verdeckt) this.konzept.setBounds(ziel, { eingepasst: ziel !== reiter });
-    this.konzept.verbergen(verdeckt);
+    const { flaeche = null, verdeckt = false } = this._konzeptLauf || {};
+    ansichtLegen(this.konzept, { reiter: this._reiterFlaeche(), flaeche, verdeckt, mindestHoehe: LEISTE_HOEHE });
   }
 
-  /** Vor dem Abnehmen: war ein Konzept gezeichnet, zeichnet show() es wieder. */
+  /**
+   * Vor dem Abnehmen: ist ein Konzept gezeichnet oder noch am Laden, zeichnet show() es wieder. Nicht eines, das sich
+   * selbst geschlossen hat (fremde Adresse, abgestuerzt).
+   */
   _konzeptMerken() {
-    if (this._konzeptLauf && this.konzept && this.konzept.offen()) this._konzeptWieder = this._konzeptLauf;
+    const lauf = this._konzeptLauf;
+    if (lauf && this.konzept && (!lauf.fertig || this.konzept.offen())) this._konzeptWieder = lauf;
   }
 
   /** Rowboats Oberflaeche beginnt neu: dort ist kein Konzept mehr offen, also auch keines wieder zeichnen. */
@@ -635,7 +629,8 @@ class RowboatManager {
     _rbLog('Rowboat shown');
     const wieder = this._konzeptWieder;
     this._konzeptWieder = null;
-    if (wieder && this.client.connected) {
+    // Eine alte Seite meldet nie „weg“: dort koennte laengst etwas anderes vorn sein.
+    if (wieder && wieder.meldet && this.client.connected) {
       this.konzeptZeigen(wieder.pfad, wieder.flaeche, wieder.verdeckt).catch((err) => _rbLog(`Konzept nicht wieder gezeichnet – ${err.message}`));
     }
   }

@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const { ansichtLegen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
 const { KonzeptAnsicht, LEISTE_STAND } = require('./konzept-ansicht');
 const { konzeptGezeichnetLage, konzeptGezeichnetZeigen } = require('./rowboat-embed-view');
 const RowboatManager = require('./rowboat-manager');
@@ -73,10 +74,15 @@ function aufbau({ marketing = true } = {}) {
   client.invoke = async (ch) => { if (client.warte) await client.warte; return ch === 'workspace:stat' ? { kind: 'file', size: 9 } : { data: '<p>x</p>' }; };
   const konzept = {
     gezeigt: [], offenerPfad: null, bounds: null, wahl: null, verborgen: false,
-    async zeigen({ pfad, gilt }) {
+    // Wie die echte Ansicht: schon waehrend loadURL offen, und wer dann schliesst, laesst das Zeigen scheitern.
+    laden: null,
+    async zeigen({ pfad, gilt, legen }) {
       await takt();
       if (!gilt()) throw new Error('inzwischen geschlossen');
       this.gezeigt.push(pfad); this.offenerPfad = pfad; this.verborgen = false;
+      legen();
+      if (this.laden) await this.laden;
+      if (this.offenerPfad !== pfad) throw new Error('inzwischen geschlossen');
       return { gezeigt: true };
     },
     async schliessen() { this.offenerPfad = null; },
@@ -183,6 +189,88 @@ test('anderer Reiter und zurueck, auch ueber „Video ansehen“: das Konzept is
   assert.deepEqual(h.reiter, ['https://seite.example/v']);
 });
 
+const ruhe = async () => { for (let i = 0; i < 6; i += 1) await takt(); };
+
+test('schon beim Anhaengen liegt es richtig, nicht erst nach dem Laden', async () => {
+  const h = aufbau();
+  let weiter;
+  h.konzept.laden = new Promise((r) => { weiter = r; });
+  const lauf = h.r.konzeptZeigen(A, FLAECHE);
+  await ruhe();
+  assert.deepEqual(h.konzept.bounds, { x: 272, y: 155, width: 900, height: 600 });
+  h.r.konzeptLage(A, 'verdeckt', null);
+  assert.equal(h.konzept.verborgen, true, 'auch waehrend des Ladens');
+  weiter();
+  assert.deepEqual(await lauf, { gezeigt: true });
+  assert.equal(h.konzept.verborgen, true);
+});
+
+test('geoeffnet, waehrend der Reiter nicht vorn ist: gezeichnet wird bei der Ankunft', async () => {
+  const h = aufbau();
+  h.r.hide();
+  assert.deepEqual(await h.r.konzeptZeigen(A, null), { gezeigt: false });
+  h.r.konzeptLage(A, 'verdeckt', null);
+  h.r.konzeptLage(A, 'sichtbar', FLAECHE);
+  assert.deepEqual(h.konzept.gezeigt, []);
+  h.r.show();
+  await ruhe();
+  assert.equal(h.konzept.offenerPfad, A);
+  assert.deepEqual(h.konzept.bounds, { x: 272, y: 155, width: 900, height: 600 });
+  assert.equal(h.r.konzeptLage(A, 'sichtbar', { ...FLAECHE, x: 400 }), true);
+  assert.equal(h.konzept.bounds.x, 400, 'zieht danach mit');
+});
+
+test('geoeffnet und wieder verlassen, waehrend der Reiter nicht vorn ist: es erscheint nichts', async () => {
+  const h = aufbau();
+  h.r.hide();
+  await h.r.konzeptZeigen(A, FLAECHE);
+  assert.equal(h.r.konzeptLage(A, 'weg', null), true);
+  h.r.show();
+  await ruhe();
+  assert.deepEqual(h.konzept.gezeigt, []);
+});
+
+test('Reiterwechsel mitten im Lesen oder Laden: kein Fehler, nach der Rueckkehr ist es gezeichnet', async () => {
+  for (const wo of ['lesen', 'laden']) {
+    const h = aufbau();
+    let weiter;
+    const halt = new Promise((r) => { weiter = r; });
+    if (wo === 'lesen') h.client.warte = halt; else h.konzept.laden = halt;
+    const lauf = h.r.konzeptZeigen(A, FLAECHE);
+    await ruhe();
+    h.r.hide();
+    weiter();
+    assert.deepEqual(await lauf, { gezeigt: false }, wo);
+    assert.equal(h.konzept.offen(), false, wo);
+    h.r.show();
+    await ruhe();
+    assert.equal(h.konzept.offenerPfad, A, wo);
+  }
+});
+
+test('eine alte Seite (ohne Flaeche und Meldungen): nach dem Reiterwechsel nicht ungefragt wieder gezeichnet', async () => {
+  const h = aufbau();
+  await h.r.konzeptZeigen(A);
+  h.r.hide();
+  h.r.show();
+  await ruhe();
+  assert.deepEqual(h.konzept.gezeigt, [A]);
+  assert.equal(h.konzept.offen(), false);
+});
+
+test('selbst geschlossen (fremde Adresse) oder gescheitert: kommt mit dem Reiter nicht zurueck', async () => {
+  const selbst = aufbau();
+  await selbst.r.konzeptZeigen(A, FLAECHE);
+  selbst.konzept.offenerPfad = null;
+  const kaputt = aufbau();
+  kaputt.konzept.zeigen = async () => { throw new Error('Datei zu gross'); };
+  await assert.rejects(kaputt.r.konzeptZeigen(A, FLAECHE), /zu gross/);
+  kaputt.konzept.zeigen = async ({ pfad }) => { kaputt.konzept.gezeigt.push(pfad); };
+  for (const h of [selbst, kaputt]) { h.r.hide(); h.r.show(); await ruhe(); }
+  assert.deepEqual(selbst.konzept.gezeigt, [A]);
+  assert.deepEqual(kaputt.konzept.gezeigt, []);
+});
+
 test('nicht wieder gezeichnet: Lesefassung gewaehlt, Marketing nicht da oder Rowboat neu geladen', async () => {
   const lese = aufbau();
   await lese.r.konzeptZeigen(A, FLAECHE);
@@ -211,6 +299,25 @@ test('Rowboat laedt neu, waehrend ein Konzept offen ist: es bleibt nicht ueber d
   await h.r.konzeptZeigen(A, FLAECHE);
   for (const fn of h.views[0].hoerer['did-navigate']) fn();
   assert.equal(h.konzept.offen(), false);
+});
+
+// ---- Baustein ohne Konzept ----
+
+test('ansicht-lage: eine andere Ansicht mit eigenem Kanal kommt ohne alles aus, was Konzepten gehoert', () => {
+  const quelle = fs.readFileSync(path.join(__dirname, 'ansicht-lage.js'), 'utf8');
+  assert.doesNotMatch(quelle, /require\(/);
+  const rufe = [];
+  const andere = { setBounds: (...a) => rufe.push(['lage', ...a]), verbergen: (ja) => rufe.push(['verbergen', ja]) };
+  const reiter = { x: 0, y: 75, width: 1200, height: 725 };
+  const meldung = lagePruefen({ lage: 'sichtbar', flaeche: FLAECHE });
+  ansichtLegen(andere, { reiter, flaeche: meldung.flaeche });
+  ansichtLegen(andere, { reiter, flaeche: meldung.flaeche, verdeckt: true });
+  assert.deepEqual(rufe, [['lage', { x: 272, y: 155, width: 900, height: 600 }, { eingepasst: true }], ['verbergen', false], ['verbergen', true]]);
+  const wc = { mainFrame: {} };
+  const kanal = nurHauptrahmen(wc, (args) => args);
+  assert.equal(kanal({ senderFrame: wc.mainFrame }, 7), 7);
+  assert.throws(() => kanal({ senderFrame: {} }, 7), /Rowboats Oberflaeche/);
+  assert.throws(() => kanal(null, 7), /Rowboats Oberflaeche/);
 });
 
 // ---- Ansicht ----

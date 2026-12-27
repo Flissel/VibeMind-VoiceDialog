@@ -28,6 +28,7 @@
 'use strict';
 
 const path = require('node:path');
+const { anhaengen } = require('./ansicht-lage');
 const { konzeptOeffnenPfad } = require('./konzept-rahmen');
 
 const KONZEPT_PARTITION = 'konzept-vibemind';
@@ -337,6 +338,7 @@ class KonzeptAnsicht {
    * zu grosser Datei, nicht bestaetigtem Proxy oder Ladefehler – dann bleibt nichts offen.
    * Aufrufe laufen hintereinander (Doppelklick): jeder schliesst das vorige Konzept, nie bleibt eine zweite
    * Ansicht unsichtbar stehen. gilt() false (inzwischen woanders hin geklickt): es wird gar nicht erst geoeffnet.
+   * legen() setzt die Lage gleich beim Anhaengen, damit nichts erst an der alten Stelle steht.
    */
   zeigen(args) {
     const lauf = this._reihe.then(() => this._zeigen(args));
@@ -344,7 +346,7 @@ class KonzeptAnsicht {
     return lauf;
   }
 
-  async _zeigen({ mainWindow, pfad, html, gilt }) {
+  async _zeigen({ mainWindow, pfad, html, gilt, legen }) {
     const geprueft = konzeptOeffnenPfad(pfad);
     if (geprueft === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
     if (typeof html !== 'string' || html.length === 0) throw new Error('Leere Datei');
@@ -382,6 +384,7 @@ class KonzeptAnsicht {
     this.fenster = mainWindow;
     mainWindow.addBrowserView(leiste);
     mainWindow.addBrowserView(view);
+    if (typeof legen === 'function') legen();
     this._stand();
     try {
       await wc.loadURL(KONZEPT_URL);
@@ -409,10 +412,7 @@ class KonzeptAnsicht {
   verbergen(ja) {
     if (!this.view || this.verborgen === ja) return;
     this.verborgen = ja;
-    for (const ansicht of [this.leiste, this.view]) {
-      if (ja) this.fenster.removeBrowserView(ansicht);
-      else this.fenster.addBrowserView(ansicht);
-    }
+    anhaengen(this.fenster, [this.leiste, this.view], !ja);
   }
 
   /** Nimmt Ansicht und Leiste ab, schliesst den Renderer und leert den Speicher der Sitzung. */

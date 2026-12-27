@@ -390,9 +390,9 @@ test('Rowboat: Gezeichnet liest die Datei ueber den Zugang und zeigt sie ueber d
   assert.deepEqual(h.konzept.bounds, { x: 0, y: 75, width: 1200, height: 725 }, 'dieselbe Flaeche wie der Reiter');
 });
 
-test('Rowboat: Reiter verborgen, Datei nicht lesbar oder Ansicht scheitert – Fehler an die Lesefassung', async () => {
+test('Rowboat: Reiter verborgen wartet; Datei nicht lesbar oder Ansicht scheitert – Fehler an die Lesefassung', async () => {
   const h = rowboatHarness();
-  await assert.rejects(h.r.konzeptZeigen('knowledge/a.html'), /nicht sichtbar/);
+  assert.deepEqual(await h.r.konzeptZeigen('knowledge/a.html'), { gezeigt: false });
   assert.deepEqual(h.client.calls, [], 'verborgen: nichts gelesen');
   h.r.show();
   h.client.datei = null;
