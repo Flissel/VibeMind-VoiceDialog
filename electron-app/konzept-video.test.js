@@ -75,11 +75,11 @@ test('Leiste: video erst nach der Meldung, ohne Adresse; Klick gibt die Adresse 
   assert.equal(leistenAktion('video'), 'video');
   const e = ansicht();
   await e.k.zeigen({ mainWindow: e.win, pfad: KONZEPT, html: seite });
-  assert.deepEqual(e.stand(), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: false }]);
+  assert.deepEqual(e.stand(), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: false, eingepasst: false }]);
   e.klick();
   assert.deepEqual(e.aktionen, [], 'ohne Meldung wirkungslos');
   assert.equal(e.k.videoSetzen(NOTIZ, VIDEO), true);
-  assert.deepEqual(e.stand(), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: true }]);
+  assert.deepEqual(e.stand(), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: true, eingepasst: false }]);
   assert.ok(!JSON.stringify(e.views[0].webContents.sent).includes('example.test'), 'keine Adresse an die Leiste');
   e.klick();
   assert.deepEqual(e.aktionen, [['video', KONZEPT, VIDEO]]);
@@ -116,17 +116,17 @@ test('Preload und Seite der Leiste: video schickt nur das Wort; Knopf versteckt,
   const html = fs.readFileSync(path.join(__dirname, 'konzept-leiste.html'), 'utf8');
   assert.match(html, /<button type="button" id="video"[^>]*\bhidden\b[^>]*>Video ansehen<\/button>/);
   const el = {};
-  for (const id of ['lesefassung', 'graph', 'notiz', 'video', 'titel']) {
+  for (const id of ['lesefassung', 'graph', 'notiz', 'video', 'titel', 'kopf']) {
     el[id] = { hidden: true, addEventListener(_ev, fn) { this.klick = fn; } };
   }
   let stand = null;
   const rufe = [];
   const window = { konzeptLeiste: { video: () => rufe.push('video'), beiStand: (fn) => { stand = fn; } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'konzept-leiste-seite.js'), 'utf8'), { window, document: { getElementById: (id) => el[id] } });
-  stand({ titel: 'Q', notiz: true, video: true });
+  stand({ titel: 'Q', notiz: true, video: true, eingepasst: false });
   assert.equal(el.video.hidden, false);
   el.video.klick();
-  stand({ titel: 'Q', notiz: true, video: false });
+  stand({ titel: 'Q', notiz: true, video: false, eingepasst: false });
   assert.equal(el.video.hidden, true);
   assert.deepEqual(rufe, ['video']);
 });
@@ -163,7 +163,7 @@ function reiter({ notiz = notizText(LINK), stat = { kind: 'file', size: 300, isS
     notiz: null, istOffen: false, geschlossen: 0,
     async zeigen() { this.istOffen = true; this.notiz = kasten ? NOTIZ : null; return { gezeigt: true }; },
     async schliessen() { this.geschlossen += 1; this.istOffen = false; },
-    videoSetzen(...a) { gemeldet.push(a); return true; }, async destroy() {}, offen() { return this.istOffen; }, setBounds() {},
+    videoSetzen(...a) { gemeldet.push(a); return true; }, async destroy() {}, offen() { return this.istOffen; }, setBounds() {}, verbergen() {},
   };
   const browser = [];
   const geoeffnet = [];

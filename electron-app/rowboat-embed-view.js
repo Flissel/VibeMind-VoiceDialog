@@ -11,6 +11,8 @@ const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
 
 /** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
 const KONZEPT_ZEIGEN_KANAL = 'konzept:gezeichnetZeigen';
+/** Wo es liegen soll (sichtbar mit Flaeche, verdeckt, weg): ebenfalls nur fuer voice. */
+const KONZEPT_LAGE_KANAL = 'konzept:gezeichnetLage';
 
 /**
  * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und laesst ihn gezeichnet zeigen
@@ -20,7 +22,24 @@ async function konzeptGezeichnetZeigen(args, onKonzeptZeigen) {
   const pfad = konzeptOeffnenPfad(args && typeof args === 'object' ? args.path : undefined);
   if (pfad === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
   if (typeof onKonzeptZeigen !== 'function') return { gezeigt: false };
-  return onKonzeptZeigen(pfad);
+  return onKonzeptZeigen(pfad, flaechePruefen(args.flaeche));
+}
+
+/** Flaeche aus Rowboats Oberflaeche: vier endliche Zahlen mit echter Groesse, sonst null. */
+function flaechePruefen(wert) {
+  if (!wert || typeof wert !== 'object') return null;
+  const { x, y, width, height } = wert;
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  return { x, y, width, height };
+}
+
+/** Lage-Meldung pruefen und weitergeben; Unbrauchbares aendert nichts (ok false). */
+function konzeptGezeichnetLage(args, onKonzeptLage) {
+  const pfad = konzeptOeffnenPfad(args && typeof args === 'object' ? args.path : undefined);
+  if (pfad === null || typeof onKonzeptLage !== 'function') return { ok: false };
+  if (args.lage === 'weg' || args.lage === 'verdeckt') return { ok: onKonzeptLage(pfad, args.lage, null) === true };
+  const flaeche = args.lage === 'sichtbar' ? flaechePruefen(args.flaeche) : null;
+  return { ok: flaeche !== null && onKonzeptLage(pfad, 'sichtbar', flaeche) === true };
 }
 
 const APP_PARTITION = 'persist:rowboat-embed';
@@ -30,13 +49,17 @@ const APP_SCHEME_PRIVILEGES = {
 };
 const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
-function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl, onKonzeptZeigen } = {}) {
-  // Der Konzept-Kanal ist immer da (auch wenn Rowboat ihn nicht meldet) und wird nie weitergereicht.
-  const eigene = [KONZEPT_ZEIGEN_KANAL];
+function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage } = {}) {
+  // Die Konzept-Kanaele sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
+  const eigene = [KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL];
   webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, (event, args) => {
     // Zweites Schloss: nur Rowboats Hauptrahmen (Unterrahmen haben heute ohnehin kein Preload).
     if (!event || event.senderFrame !== webContents.mainFrame) throw new Error('Nur aus Rowboats Oberflaeche');
     return konzeptGezeichnetZeigen(args, onKonzeptZeigen);
+  });
+  webContents.ipc.handle(KONZEPT_LAGE_KANAL, (event, args) => {
+    if (!event || event.senderFrame !== webContents.mainFrame) throw new Error('Nur aus Rowboats Oberflaeche');
+    return konzeptGezeichnetLage(args, onKonzeptLage);
   });
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
@@ -109,8 +132,8 @@ function focusWindow(win) {
 }
 
 module.exports = {
-  KONZEPT_ZEIGEN_KANAL,
-  konzeptGezeichnetZeigen,
+  KONZEPT_LAGE_KANAL, KONZEPT_ZEIGEN_KANAL,
+  konzeptGezeichnetLage, konzeptGezeichnetZeigen,
   APP_PARTITION, APP_SCHEME_PRIVILEGES, BROWSER_PANE_NOTE, EMBED_ALLOWED_PERMISSIONS,
   attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol,
 };
