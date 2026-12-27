@@ -563,6 +563,22 @@ test('Markenwechsel lädt den Kalender in Rowboat neu, ein entzogenes Recht prü
     assert.deepEqual(rufe, ['closeDisallowed', ['kalender', false, ['ideas']]], 'erst die neuen Rechte, dann die Prüfung');
 });
 
+test('ein Bild ohne Marke prüft den Kalender immer, auch wenn die Rechte gleich bleiben', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'sales']);
+    const rufe = [];
+    const rowboat = { kalenderNeuPruefen: (o = {}) => rufe.push([o.marke === true, [...grenze.liste()]]) };
+    beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, rowboat: () => rowboat, env: {}, alle: () => ['ideas', 'sales'] });
+    const ohneMarke = (bereiche) => ({ ...bild('angemeldet', bereiche), organisation: null });
+    sitzung.melde(ohneMarke(['ideas', 'sales']));
+    assert.deepEqual(rufe, [[false, ['ideas', 'sales']]], 'ohne Marke gibt es keinen Kalender mehr');
+    sitzung.melde(ohneMarke(['ideas']));
+    assert.deepEqual(rufe.slice(1), [[false, ['ideas']]], 'einmal je Bild, nach den neuen Rechten');
+    sitzung.melde(bild('angemeldet', ['ideas']));
+    assert.equal(rufe.length, 2, 'dieselbe Marke mit denselben Rechten prüft nichts');
+});
+
 test('einrichten().folgen reicht Rowboat durch; ohne Rowboat bricht nichts', () => {
     const lauf = (rowboat) => {
         const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));

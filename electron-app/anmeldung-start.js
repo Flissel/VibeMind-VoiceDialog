@@ -107,9 +107,9 @@ function markeVon(bild) {
  * brand closes, the brand-aware pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
  * "Aus dem Marketing" of the Video Studio (`video`, video-quellen.js) load again, and the main window is told;
  * the app does not start again. The calendar in Rowboat (`rowboat`, rowboat-manager.js) loads again with the
- * brand; when only spaces fell away, it checks whether it may stay. The hidden spaces go by the brand of the
- * picture (zugang-bereiche.js: a custom space only on its own). A failed switch keeps the old brand in the
- * picture (zugang-sitzung.js), so nothing happens here.
+ * brand; when only spaces fell away or a picture names no brand, it checks whether it may stay. The hidden
+ * spaces go by the brand of the picture (zugang-bereiche.js: a custom space only on its own). A failed switch
+ * keeps the old brand in the picture (zugang-sitzung.js), so nothing happens here.
  */
 function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, video = () => null, rowboat = () => null, env = process.env, alle = () => [] }) {
   // the brand of the last picture; null until one is known (the first picture only notes it)
@@ -142,8 +142,8 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
         schalterMelden(marke);
         const manager = externe();
         if (manager) manager.closeDisallowed();
-        kalenderPruefen();
       }
+      kalenderPruefen(); // also with the same spaces: without a brand the calendar has no access (zweiteAnsicht)
       return;
     }
     if (letzteMarke === null || marke === letzteMarke) {
