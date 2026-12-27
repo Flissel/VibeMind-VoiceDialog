@@ -28,6 +28,16 @@ const ZEITLIMIT_MS = 180_000;
 const TEIL_ARG = '--kalender-beweis-teil=';
 const TEILE = ['vergleich', 'kalender'];
 const PRUEFUNGEN = 15; // so viele Zeilen muessen kommen; endet ein Teil zu frueh, ist das kein Erfolg
+const BILD_KALENDER = 'kalender-in-der-flaeche.png';
+const BILD_FEHLER = 'fehlertext.png';
+
+/** Adresse des Wegwerf-Kerns. Nur 127.0.0.1: die Probe gibt ihm das Token und schreibt in seine Einstellungen. */
+function kernAdresse() {
+  let url = null;
+  try { url = new URL(process.env.ROWBOAT_E2E_URL); } catch { /* fehlt oder ist keine Adresse */ }
+  if (!url || url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('ROWBOAT_E2E_URL zeigt nicht auf einen Kern auf 127.0.0.1');
+  return url.href;
+}
 
 if (!process.versions.electron) {
   starten().then((code) => process.exit(code), (err) => { process.stdout.write(`FEHLER: ${err.message}\n`); process.exit(1); });
@@ -56,6 +66,9 @@ async function starten() {
     LAUFPRUEFUNG.schreibeAbbruch(wahl.meldung);
     return LAUFPRUEFUNG.ABBRUCH_CODE;
   }
+  kernAdresse();
+  // Alte Aufnahmen weg: Pruefung 12 darf nur die dieses Laufs sehen
+  for (const name of [BILD_KALENDER, BILD_FEHLER]) fs.rmSync(path.join(process.env.KALENDER_BEWEIS_BILDER, name), { force: true });
   const beginn = Date.now();
   const basis = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-kalender-beweis-'));
   let code = 0;
@@ -83,7 +96,12 @@ async function starten() {
         process.stdout.write('FEHLER: Electron antwortet nicht, wird beendet\n');
         try { execFileSync('taskkill', ['/PID', String(kind.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { kind.kill(); }
       }, beginn + ZEITLIMIT_MS + 10_000 - Date.now());
-      const ende = await new Promise((fertig) => { kind.on('exit', (c) => fertig(c === null ? 1 : c)); });
+      // close: erst dann ist auch die Ausgabe ganz da. Haelt ein Kindeskind sie offen, reichen 5 s nach dem Ende.
+      const ende = await new Promise((fertig) => {
+        kind.on('error', (err) => { process.stdout.write(`FEHLER: Electron nicht gestartet: ${err.message}\n`); fertig(1); });
+        kind.on('exit', (c) => { setTimeout(() => fertig(c === null ? 1 : c), 5000).unref(); });
+        kind.on('close', (c) => fertig(c === null ? 1 : c));
+      });
       clearTimeout(bremse);
       if (ende !== 0) {
         code = ende;
@@ -154,6 +172,7 @@ function imElectron() {
   const SALES_PARTITION = 'persist:space-sales';
   const ANMELDUNG = 'erfundene-anmeldung'; // kein echter Zugang
   const RAND = [11, 126, 93]; // Farbe des Rands der Kalender-Attrappe: daran ist sie im Fensterbild zu erkennen
+  const KOPFZEILE = [11, 13, 28]; // Farbe der Kopfzeile des Probefensters
   const still = { info() {}, warn() {}, error() {}, log() {}, debug() {} };
 
   // ---------- Ende ----------
@@ -214,7 +233,8 @@ function imElectron() {
   // ---------- Attrappe von Sales ----------
 
   const KALENDER_JS = `(() => {
-    const probe = window.probe = { schrift: null, daten: null };
+    const probe = window.probe = { schrift: null, daten: null, klicks: 0 };
+    document.addEventListener('click', () => { probe.klicks += 1; });
     document.fonts.load('16px Probeschrift').then((f) => { probe.schrift = f.length; }, () => { probe.schrift = 0; });
     fetch('/kalender/termine.json').then((r) => r.json()).then((d) => {
       for (const t of d.termine) {
@@ -230,7 +250,7 @@ function imElectron() {
   const KALENDER_CSS = `@font-face { font-family: Probeschrift; src: url(/marketing/schrift/probe.woff2) format('woff2'); }
     * { box-sizing: border-box } html, body { margin: 0; height: 100% }
     body { font: 14px Probeschrift, sans-serif; color: #1d2430; border: 3px solid rgb(${RAND}); display: flex; flex-direction: column; overflow: hidden }
-    h1 { font-size: 18px; margin: 14px 18px } .woche { flex: 1; display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid #dfe3ea }
+    h1 { font-size: 18px; margin: 14px 18px } nav { margin: 0 18px 10px } nav a { color: #3a7bd5; margin-right: 10px } .woche { flex: 1; display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid #dfe3ea }
     .tag { border-right: 1px solid #dfe3ea; padding: 8px } .tag b { display: block; margin-bottom: 8px; color: #5b6474 }
     .termin { display: block; background: #e4f0ff; border-left: 3px solid #3a7bd5; border-radius: 4px; padding: 6px 8px; margin-bottom: 6px; color: inherit; text-decoration: none }`;
   const TERMINE = { termine: [
@@ -238,6 +258,14 @@ function imElectron() {
     { tag: 2, zeit: '14:30', titel: 'Vorführung', kontakt: '/kontakte/1' },
     { tag: 3, zeit: '11:00', titel: 'Rückruf', kontakt: '/kontakte/1' },
   ] };
+  // Die Links des Kalenderblatts, gebaut wie dort: encodeURIComponent um die Kennung (hier erfunden)
+  const GELISTET = [
+    `/termine/${encodeURIComponent('0b7f3c52-6d1e-4a8b-9c40-2f5e8d7a6b19@example.test')}`,
+    `/termine/${encodeURIComponent('serie#2026-12-28T09:00:00+01:00@example.test')}`,
+    '/freigaben',
+  ];
+  const NICHT_GELISTET = '/einstellungen';
+  const LINKS = [...GELISTET.map((href) => ({ href })), { href: NICHT_GELISTET }, { href: NICHT_GELISTET, ziel: '_blank' }];
   // Schalterstellung -> [Code, Grund] der Ablehnung; andere-marke mit 403 heisst ohne die Kopfzeile „kein Zugang“
   const ABLEHNUNGEN = {
     'andere-marke': [403, 'andere-marke'], 'kein-zugang': [403, 'kein-zugang'],
@@ -250,7 +278,7 @@ function imElectron() {
     const schrift = fs.readFileSync(path.join(DIST, 'assets', schriften.find((n) => /^Assistant-Regular/.test(n)) || schriften[0]));
     const s = { modus: 'gut', anfragen: [], gehalten: [], sitzungen: 0, port: 0 };
     const seite = (marke, klasse) => `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Kalender ${marke}</title>`
-      + `<link rel="stylesheet" href="/static/kalender/kalender.css"></head><body class="${klasse}"><h1>Woche 1 · ${marke}</h1><div class="woche">`
+      + `<link rel="stylesheet" href="/static/kalender/kalender.css"></head><body class="${klasse}"><h1>Woche 1 · ${marke}</h1><nav>${LINKS.map(({ href, ziel }, i) => `<a id="link-${i}" href="${href}"${ziel ? ` target="${ziel}"` : ''}>Link ${i + 1}</a>`).join(' ')}</nav><div class="woche">`
       + `${['Mo', 'Di', 'Mi', 'Do', 'Fr'].map((t, i) => `<div class="tag" id="tag-${i}"><b>${t}</b></div>`).join('')}</div>`
       + '<script src="/static/kalender/kalender.js"></script></body></html>';
     const reiterSeite = (titel, nr) => `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${titel}</title></head>`
@@ -281,6 +309,7 @@ function imElectron() {
       if (url.pathname === '/marketing/schrift/probe.woff2') return antworten(200, 'font/woff2', schrift);
       if (url.pathname === '/login') return html(200, reiterSeite('Anmelden', eintrag.nr));
       if (url.pathname === '/kontakte/1') return html(200, reiterSeite('Kontakt Eins', eintrag.nr));
+      if (GELISTET.includes(req.url)) return html(200, reiterSeite(`Seite ${GELISTET.indexOf(req.url) + 1}`, eintrag.nr));
       if (url.pathname === '/kontakte') return html(200, reiterSeite('Kontakte', eintrag.nr));
       if (url.pathname === '/kontakte/liste.csv' || url.pathname === '/kalender/liste.csv') {
         return antworten(200, 'text/csv', 'name\nKontakt Eins\n', { 'content-disposition': 'attachment; filename="liste.csv"' });
@@ -378,10 +407,23 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
     };
   }
 
-  /** Kasten um alle Bildpunkte mit der Randfarbe des Kalenders, in Bildpunkten des Fensters (ohne Skalierung); null = keiner. */
+  /**
+   * Zeigt das Bild ueberhaupt das Probefenster? Ein leeres oder schwarzes zeigt auch keinen Kalender, sagt aber nichts:
+   * links oben muss die Kopfzeile der Probe sein.
+   */
+  function lesbar(bild) {
+    const { width, height } = bild.getSize();
+    const roh = bild.toBitmap(); // BGRA
+    if (bild.isEmpty() || !width || !height || roh.length !== width * height * 4) return false;
+    const kopf = (Math.floor(height / 200) * width + Math.floor(width / 200)) * 4;
+    return KOPFZEILE.every((wert, i) => roh[kopf + 2 - i] === wert);
+  }
+
+  /** Kasten um alle Bildpunkte mit der Randfarbe des Kalenders, in Bildpunkten des Fensters (ohne Skalierung); null = keiner. Wirft bei einem unlesbaren Bild. */
   function kalenderImBild(bild, breite) {
     const { width, height } = bild.getSize();
     const roh = bild.toBitmap(); // BGRA
+    if (!lesbar(bild)) throw new Error(`Fensterbild nicht lesbar (${width}x${height})`);
     let [l, o, r, u] = [Infinity, Infinity, -1, -1];
     for (let i = 0; i < roh.length; i += 4) {
       if (roh[i] !== RAND[2] || roh[i + 1] !== RAND[1] || roh[i + 2] !== RAND[0]) continue;
@@ -389,20 +431,25 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       const y = Math.floor(i / 4 / width);
       l = Math.min(l, x); r = Math.max(r, x); o = Math.min(o, y); u = Math.max(u, y);
     }
-    if (r < 0 || !height) return null;
+    if (r < 0) return null;
     const s = width / breite;
     return { x: l / s, y: o / s, width: (r + 1 - l) / s, height: (u + 1 - o) / s };
   }
 
   /**
    * Fragt das Fensterbild, bis passt(Kasten) gilt, hoechstens 2 s: Windows zeigt eine Aenderung ein paar Bilder spaeter.
-   * Gibt den letzten Kasten zurueck, auch wenn er nicht passt.
+   * Gibt den letzten Kasten zurueck, auch wenn er nicht passt. Ein unlesbares Bild (gleich nach einer neuen Fenstergroesse
+   * ist es kurz noch nicht gezeichnet) passt nie; ist auch das letzte unlesbar, ist das ein Fehler.
    */
   async function kastenImBild(p, passt, ziel) {
     const bis = Date.now() + 2000;
     for (;;) {
-      const kasten = kalenderImBild(await p.bild(ziel), p.fenster.getContentBounds().width);
-      if (passt(kasten) || Date.now() > bis) return kasten;
+      const bild = await p.bild(ziel);
+      const vorbei = Date.now() > bis;
+      if (lesbar(bild) || vorbei) {
+        const kasten = kalenderImBild(bild, p.fenster.getContentBounds().width); // wirft bei einem unlesbaren
+        if (passt(kasten) || vorbei) return kasten;
+      }
       await warte(60);
     }
   }
@@ -417,13 +464,13 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
 
   async function aufbauen(sales) {
     const fernDatei = path.join(BASIS, `rowboat-fern-${TEIL}.json`);
-    fs.writeFileSync(fernDatei, JSON.stringify({ url: process.env.ROWBOAT_E2E_URL, token: fs.readFileSync(process.env.ROWBOAT_E2E_TOKEN_DATEI, 'utf8').trim() }),
+    fs.writeFileSync(fernDatei, JSON.stringify({ url: kernAdresse(), token: fs.readFileSync(process.env.ROWBOAT_E2E_TOKEN_DATEI, 'utf8').trim() }),
       { encoding: 'utf8', mode: 0o600 });
     aufraeumen.push(() => fs.rmSync(fernDatei, { force: true }));
     process.env[FERN_DATEI_ENV] = fernDatei; // die Fassade liest nur diese Umgebung; der Prozess hat eine knappe eigene
 
-    const env = { SALES_ANMELDUNG: 'an', ROWBOAT_KALENDER: 'an', SALES_UI_URL: `${sales.url}/`, SALES_UI_PATHS: '/kalender,/kontakte' };
-    const p = { env, sales, ereignisse: [], staende: [], angehaengt: [], geoeffnet: [], protokoll: [] };
+    const env = { SALES_ANMELDUNG: 'an', ROWBOAT_KALENDER: 'an', SALES_UI_URL: `${sales.url}/`, SALES_UI_PATHS: '/kalender,/kontakte,/freigaben,/termine' };
+    const p = { env, sales, ereignisse: [], staende: [], angehaengt: [], geoeffnet: [], protokoll: [], spruenge: [] };
 
     // Neben allen Bildschirmen, ohne Fokus und ohne Eintrag in der Taskleiste
     const links = Math.min(...screen.getAllDisplays().map((d) => d.bounds.x));
@@ -433,7 +480,7 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false },
     });
     p.fenster = fenster;
-    await fenster.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><title>Probe</title><body style="margin:0;background:#0b0d1c;color:#c4c8dc;font:13px sans-serif">'
+    await fenster.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Probe</title><body style="margin:0;background:rgb(${KOPFZEILE});color:#c4c8dc;font:13px sans-serif">`
       + '<div style="height:32px;line-height:32px;padding:0 14px">VibeMind (Probe)</div><div style="height:42px;line-height:42px;padding:0 14px;border-bottom:1px solid #2a2f4a">Rowboat &nbsp; Sales</div>')}`);
     fenster.showInactive();
     p.bild = fensterbilder(fenster);
@@ -474,13 +521,21 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
 
     p.zeigeSales = () => { if (p.rowboat.getIsVisible()) p.rowboat.hide(); return p.externe.show('sales'); };
     p.zeigeRowboat = () => { p.externe.hideAll(); p.rowboat.show(); };
-    const nachSales = (pfad) => p.externe.has('sales') && p.externe.goTo('sales', pfad, { query: true }) && p.zeigeSales();
+    /** bringExternalSpaceToFront aus main.js; den Space wechselt hier zeigeSales. */
+    const nachVorn = (id, pfad, { kalender = false } = {}) => {
+      if (!p.externe.has(id)) return false;
+      const da = kalender ? p.externe.goTo(id, pfad, { kalender: true }) : p.externe.goTo(id, pfad, { query: true });
+      if (!da || id !== 'sales') return false;
+      p.zeigeSales();
+      return true;
+    };
     p.rowboatBauen = () => {
       const an = kalenderAn(env, { anmeldung: true });
       // Zwischen die Ereignisse der Ansicht und ihre Meldungen gehaengt, nur zum Mitschreiben
       class Mitschreiber extends BrowserView {
         constructor(o) {
           super(o);
+          this.webContents.on('will-navigate', (_e, url) => { p.spruenge.push(url); });
           this.webContents.on('did-navigate', (_e, url, code) => { p.ereignisse.push({ art: `did-navigate ${new URL(url).pathname} ${code}`, t: Date.now() }); });
         }
       }
@@ -493,8 +548,11 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       p.rowboat = new RowboatManager(fenster, {
         BrowserView, shell, dialog: { showMessageBox: async () => ({ response: 1 }) },
         client: stapel.client,
-        spaceLink: { finden: (url) => p.externe.reiterFuerLink(url), oeffnen: (id, pfad) => (id === 'sales' ? nachSales(pfad) : false) },
-        ...(an ? { kalender: { ansicht, zugang: () => p.externe.zweiteAnsicht('sales'), reiter: async () => nachSales('/kalender') || p.zeigeSales() } } : {}),
+        spaceLink: { finden: (url) => p.externe.reiterFuerLink(url), oeffnen: (id, pfad) => nachVorn(id, pfad) },
+        ...(an ? { kalender: {
+          ansicht, zugang: () => p.externe.zweiteAnsicht('sales'), reiter: async () => nachVorn('sales', '/kalender') || p.zeigeSales(),
+          link: { finden: (url) => p.externe.reiterFuerKalender(url), oeffnen: (id, pfad) => nachVorn(id, pfad, { kalender: true }) },
+        } } : {}),
         direkt: { wissensHtml: stapel.wissensHtml, neuVerbinden: () => stapel.neuVerbinden() },
       });
     };
@@ -551,7 +609,8 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
     await js(wc, `(() => { const a = document.createElement('a'); a.href = ${href}; a.download = 'liste.csv'; document.body.append(a); a.click(); a.remove(); return true; })()`);
     try { await warteBis('Download', () => p.downloads.length > vorher && p.downloads[vorher].stand !== 'offen', 1500); } catch { /* keiner */ }
     const d = p.downloads[vorher];
-    return d ? { stand: d.stand, inhalt: fs.existsSync(d.datei) ? fs.readFileSync(d.datei, 'utf8') : null } : { stand: 'keiner', inhalt: null };
+    // eigen: der Eintrag gehoert zu dieser Ansicht. `offen` und `keiner` heissen nur, dass die Zeit um war.
+    return d ? { stand: d.stand, eigen: d.wc === wc.id, inhalt: fs.existsSync(d.datei) ? fs.readFileSync(d.datei, 'utf8') : null } : { stand: 'keiner', eigen: false, inhalt: null };
   }
 
   /** Alles, was am Reiter gleich bleiben muss; der Port der Attrappe faellt heraus, er ist je Lauf anders. */
@@ -805,7 +864,37 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       f.ist('dort die volle Seite', await js(p.reiter(), "location.search === '' && !document.body.classList.contains('ohne-rahmen')"));
       p.zeigeRowboat();
       await p.kalenderDa('Kalender nach „In Sales öffnen“');
-      return f.ergebnis('Klick auf den Kontakt: Reiter auf /kontakte/1, Kalender zu; zurueck in Rowboat wieder da; „In Sales öffnen“ zeigt /kalender im Reiter');
+      // Gelistete Seiten: der Reiter oeffnet genau diese Adresse, auch mit kodierten Zeichen
+      for (const [i, href] of GELISTET.entries()) {
+        const da = await p.kalenderDa(`Kalender vor ${href}`);
+        const ab = sales.anfragen.length;
+        p.spruenge.length = 0;
+        await klick(da, `document.getElementById('link-${i}')`, `Link ${href}`);
+        await warteBis(`Reiter auf ${href}`, () => js(p.reiter(), `location.href === '${sales.url}${href}' && document.title === 'Seite ${i + 1}'`));
+        await warteBis('Kalender geschlossen', () => da.isDestroyed());
+        f.ist(`${href}: Chromium meldet ${p.spruenge}`, gleich(p.spruenge, [`${sales.url}${href}`]));
+        f.ist(`${href}: genau einmal und mit Anmeldung geholt`, gleich(sales.anfragen.slice(ab).filter((a) => a.weg === href).map((a) => kopfFalsch(a, 'markea')), [false]));
+        const jetzt = p.fenster.getBrowserViews();
+        f.ist(`${href}: nur der Sales-Reiter am Fenster`, jetzt.length === 1 && jetzt[0].webContents === p.reiter());
+        p.zeigeRowboat();
+      }
+      // Eine Seite, die nicht gelistet ist, im selben und in einem neuen Fenster: der Klick kommt an, und nichts geht auf
+      const liegt = await p.kalenderDa('Kalender vor der nicht gelisteten Seite');
+      const [vorher, reiterVorher, fensterVorher] = [sales.anfragen.length, p.reiter().getURL(), BrowserWindow.getAllWindows().length];
+      for (const [i, { href, ziel }] of LINKS.entries()) {
+        if (href !== NICHT_GELISTET) continue;
+        const name = `${href}${ziel ? ` in ${ziel}` : ''}`;
+        const klicks = await js(liegt, 'window.probe.klicks');
+        await klick(liegt, `document.getElementById('link-${i}')`, `Link ${name}`);
+        await warteBis(`${name}: Klick angekommen`, async () => (await js(liegt, 'window.probe.klicks')) === klicks + 1);
+        await warte(600);
+        f.ist(`${name}: Kalender bleibt liegen`, !liegt.isDestroyed() && p.zweite() && p.zweite().webContents === liegt && p.rowboat.getIsVisible());
+        f.ist(`${name}: Reiter unberuehrt`, p.reiter().getURL() === reiterVorher && p.fenster.getBrowserViews().length === 2);
+        f.ist(`${name}: kein neues Fenster`, BrowserWindow.getAllWindows().length === fensterVorher);
+      }
+      f.ist('nicht gelistet: nichts angefragt', sales.anfragen.length === vorher);
+      f.ist(`nichts ging in den Browser (${p.geoeffnet.length})`, p.geoeffnet.length === 0);
+      return f.ergebnis(`Klick auf den Kontakt: Reiter auf /kontakte/1, Kalender zu; zurueck in Rowboat wieder da; „In Sales öffnen“ zeigt /kalender im Reiter; Klicks auf ${GELISTET.join(', ')} oeffnen im Reiter genau diese Seite; ${NICHT_GELISTET} oeffnet nichts, auch nicht als neues Fenster`);
     });
 
     // Alle Saetze, wie sie in Rowboat stehen sollen
@@ -829,7 +918,7 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
         neuOeffnen();
         await warteBis(`${modus}: „${satz}“`, async () => p.staende.length >= staende + 2 && (await p.satz()) === satz);
         await warte(400); // danach darf nichts mehr kommen, und das Fensterbild ist gezeichnet
-        const kasten = await kastenImBild(p, keiner, modus === 'alt' ? path.join(BILDER, 'fehlertext.png') : undefined);
+        const kasten = await kastenImBild(p, keiner, modus === 'alt' ? path.join(BILDER, BILD_FEHLER) : undefined);
         f.ist(`${modus}: Satz bleibt`, (await p.satz()) === satz);
         f.ist(`${modus}: genau ein Zustand nach laedt (${p.staende.slice(staende)})`, p.staende.length === staende + 2 && p.staende[staende] === 'laedt');
         f.ist(`${modus}: keine zweite Ansicht`, p.fenster.getBrowserViews().length === 1 && p.angehaengt.length === angehaengt && kasten === null);
@@ -846,7 +935,7 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       // stuende hier „Kein Zugang“.
       const marke = belege.indexOf('andere-marke');
       const navigiert = belege.indexOf('did-navigate /kalender 403');
-      f.ist(`onResponseStarted vor did-navigate (${belege})`, marke > 0 && (navigiert < 0 || marke < navigiert));
+      f.ist(`onResponseStarted vor did-navigate (${belege})`, marke > 0 && navigiert > marke);
       f.ist('/login nie aus dem Kalender angefragt', !sales.anfragen.some((a) => a.pfad === '/login'));
       // langsam: Satz „wird geladen“, nichts am Schirm, dann der Kalender
       sales.modus = 'halten';
@@ -949,8 +1038,8 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       for (const [was, href] of [['blob', blob], ['Datei', "'/kalender/liste.csv'"]]) {
         const imKalender = await herunterladen(p, wc, href);
         const imReiter = await herunterladen(p, reiter, href);
-        f.ist(`Kalender: Download ${was} (${JSON.stringify(imKalender)})`, imKalender.stand !== 'completed' && imKalender.inhalt === null);
-        f.ist(`Reiter: Download ${was} (${JSON.stringify(imReiter)})`, imReiter.stand === 'completed' && /Kontakt Eins/.test(imReiter.inhalt || ''));
+        f.ist(`Kalender: Download ${was} (${JSON.stringify(imKalender)})`, imKalender.eigen && imKalender.stand === 'cancelled' && imKalender.inhalt === null);
+        f.ist(`Reiter: Download ${was} (${JSON.stringify(imReiter)})`, imReiter.eigen && imReiter.stand === 'completed' && /Kontakt Eins/.test(imReiter.inhalt || ''));
       }
       p.geoeffnet.length = 0;
       f.ist('Kalender: window.open gibt nichts', await js(wc, "window.open('https://example.test/kalender') === null"));
@@ -984,10 +1073,10 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
     await pruefe('12', async () => {
       const f = fragen();
       await p.kalenderDa();
-      const ziel = path.join(BILDER, 'kalender-in-der-flaeche.png');
+      const ziel = path.join(BILDER, BILD_KALENDER);
       const breite = p.fenster.getContentBounds().width;
       f.ist('Kalender im Bild', (await kastenImBild(p, (k) => k !== null, ziel)) !== null);
-      const fehler = path.join(BILDER, 'fehlertext.png');
+      const fehler = path.join(BILDER, BILD_FEHLER);
       f.ist('Fehlertext ohne Kalender', fs.existsSync(fehler) && kalenderImBild(nativeImage.createFromPath(fehler), breite) === null);
       return f.ergebnis(`Aufnahmen des ganzen Fensters: ${[ziel, fehler].map((d) => path.basename(d)).join(', ')} in ${BILDER}`);
     });
