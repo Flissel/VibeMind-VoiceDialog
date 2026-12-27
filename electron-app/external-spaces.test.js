@@ -1105,7 +1105,7 @@ test('Sales mit Schalter: ein neues Fenster auf der eigenen Adresse oeffnet in d
     await new Promise((resolve) => setImmediate(resolve));     // the refused promises above are caught
 });
 
-test('Sales mit Schalter: nur Dokumente und Bilder oeffnen in der Ansicht, nie fuer einen fremden Rahmen', () => {
+test('Sales mit Schalter: nur Dokumente und Bilder oeffnen in der Ansicht, nie fuer einen fremden Verweisgeber', () => {
     const pdf = 'https://sales.example.test/medien/datei/a.pdf';
     // Without a referrer nobody can tell a frame from the page: every other own address stays with the browser.
     const andere = ['/', '/freigaben', '/logout', '/post/mail/7', '/medien', '/medien/datei/', '/medien/datei/a/loeschen', '/termine/u1',

@@ -667,7 +667,8 @@ const KODIERTE_STEUERZEICHEN = /%[01]|%7f|%25/i;
  * True when a new window (`details` of setWindowOpenHandler) opens in the view itself, with the sign-in of the
  * app: a document or picture of the space (fensterPfade) on its own origin, asked for by a plain link. Electron
  * does not say which frame asked. A foreign frame inside the page could ask too, so a referrer that is there
- * must be the space's own; Sales sends none (Referrer-Policy: no-referrer), and then only the list decides.
+ * must be the space's own. Sales sends none (Referrer-Policy: no-referrer), and neither does a sandboxed frame:
+ * then only the list decides, so nothing may stand there that does more than read.
  */
 function inDerAnsicht({ url, referrer, postBody }, space, auth) {
   if (!space.fensterPfade || postBody) return false;
