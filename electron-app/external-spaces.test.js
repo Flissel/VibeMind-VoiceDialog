@@ -1129,6 +1129,25 @@ test('Sales mit Schalter: nur Dokumente und Bilder oeffnen in der Ansicht, nie f
     assert.deepEqual(optionen, [{ httpReferrer: referrer }, undefined], 'a referrer goes along');
 });
 
+test('Sales mit Schalter: kodierte Trenner, Punkte, Steuerzeichen und doppelte Kodierung oeffnen nie in der Ansicht', () => {
+    // the service decodes the path before it picks its page: these could mean another one than the list
+    const { view, geoeffnet, geladen } = salesFenster();
+    const an = (pfad) => view.windowOpen({ url: `https://sales.example.test${pfad}`, referrer: { url: '' } });
+    const schlecht = ['/medien/datei/a%2Floeschen', '/medien/datei/a%2floeschen', '/medien/datei/a%2F..', '/medien/datei/..%2F..%2Flogout',
+        '/medien/datei/..%5c..%5Clogout', '/medien/datei/a%00.pdf', '/medien/datei/a.pdf%0A', '/medien/datei/a%1f', '/medien/datei/a%7F',
+        '/medien/datei/a%252Floeschen', '/medien/datei/100%25.pdf', '/medien/datei/a%2epdf', '/medien/datei/%2e%2e/%2e%2e/logout',
+        '/marketing/entwurf/i1%2Fx/vorschau', '/freigaben/bewerbung/b1%2Ffreigeben%2F/anschreiben.pdf',
+        '/termine/u%2F1/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg'];
+    schlecht.forEach(an);
+    assert.deepEqual(geladen, []);
+    assert.equal(geoeffnet.length, schlecht.length, 'to the browser as before');
+
+    const gut = ['/medien/datei/angebot-7.pdf', '/medien/datei/%C3%9Cbersicht%20M%C3%A4rz.pdf', '/medien/datei/Übersicht (2).pdf',
+        '/termine/uid%40kalender/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg'];
+    gut.forEach(an);
+    assert.equal(geladen.length, gut.length, 'a plain name, an umlaut, a space');
+});
+
 test('ohne Anmeldung der App an Sales, und bei Marketing, bleiben neue Fenster und mailto wie bisher', () => {
     const url = 'https://sales.example.test/medien/datei/a.pdf';
     const marketing = 'https://marketing.example.test/bild.pdf';

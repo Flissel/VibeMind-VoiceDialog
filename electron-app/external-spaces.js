@@ -513,6 +513,9 @@ function queryErlaubt(query) {
   return !QUERY_VERBOTEN.test(decoded);
 }
 
+/** An encoded ".", "/" or "\" in a path: a service that decodes it sees another path than the one checked here. */
+const KODIERTE_TRENNER = /%2e|%2f|%5c/i;
+
 /**
  * The tab a link belongs to: { id, pfad } when `text` is a full address of a page listed for one of
  * `spaces` (each { id, url, paths }), else null. A link clicked in the embedded Rowboat view then opens
@@ -538,7 +541,7 @@ function reiterFuerLink(text, spaces) {
   if (parts.length > 2) return null;
   const [rawUrl, query = null] = parts;
   if (query !== null && !queryErlaubt(query)) return null;
-  if (rawUrl.includes('\\') || /%2e|%2f|%5c/i.test(rawUrl)) return null;
+  if (rawUrl.includes('\\') || KODIERTE_TRENNER.test(rawUrl)) return null;
   const rawPath = rawUrl.replace(/^[a-z]+:\/\/[^/]*/i, '');
   if (rawPath.split('/').some((part) => part === '.' || part === '..')) return null;
   const pfad = `${link.pathname}${query !== null ? `?${query}` : ''}${link.hash}`;
@@ -657,6 +660,9 @@ function mitAppAnmeldung(space, auth) {
   return Boolean(space.anmeldungEnv && auth && auth.art === 'anmeldung');
 }
 
+/** An encoded control character, or an encoded "%" (a second decoding would give yet another path). */
+const KODIERTE_STEUERZEICHEN = /%[01]|%7f|%25/i;
+
 /**
  * True when a new window (`details` of setWindowOpenHandler) opens in the view itself, with the sign-in of the
  * app: a document or picture of the space (fensterPfade) on its own origin, asked for by a plain link. Electron
@@ -669,6 +675,8 @@ function inDerAnsicht({ url, referrer, postBody }, space, auth) {
     const target = new URL(url);
     if (!/^https?:$/.test(target.protocol) || !auth.origins.includes(target.origin)) return false;
     if (referrer && referrer.url && !auth.origins.includes(new URL(referrer.url).origin)) return false;
+    // The service decodes the path before it picks the page. A name that needs one of these goes to the browser.
+    if (KODIERTE_TRENNER.test(target.pathname) || KODIERTE_STEUERZEICHEN.test(target.pathname)) return false;
     return space.fensterPfade.test(target.pathname);
   } catch (_) {
     return false;
