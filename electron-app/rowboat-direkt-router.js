@@ -13,7 +13,8 @@
  * Abdeckungstest (rowboat-direkt-abdeckung.test.js) schlaegt fehl, bis der Kanal eingeordnet ist.
  *
  * Pushes an die Ansicht: kern (kommen ueber die WS, Manifest serverPush), eigen (schickt VibeMind selbst:
- * app:openUrl beim Klick auf eine Benachrichtigung und fuer den Space-Wechsel, menu:command fuer „Ueber“)
+ * app:openUrl beim Klick auf eine Benachrichtigung und fuer den Space-Wechsel, menu:command fuer „Ueber“,
+ * kalender:stand fuer das Kalenderblatt)
  * und kommtNicht (Electron-Hauptprozess von Rowboat, entfaellt hier).
  */
 const manifest = require('./rowboat-kanal-manifest.json');
@@ -78,7 +79,8 @@ const ABGELEHNT = Object.freeze([
   // integrations
   'integrations:abmelden', 'integrations:add', 'integrations:anmelden', 'integrations:entfernen',
   'integrations:freigabenOeffnen', 'integrations:neuVerbinden', 'integrations:schluessel', 'integrations:status',
-  // konzept: beantwortet attachEmbedIpc (rowboat-embed-view.js) vor dem Router; hier nur, falls er doch ankommt
+  // kalender, konzept: beantwortet attachEmbedIpc (rowboat-embed-view.js) vor dem Router; hier nur, falls er doch ankommt
+  'kalender:aktion', 'kalender:lage',
   'konzept:gezeichnetLage', 'konzept:gezeichnetZeigen',
   // meeting-prep, meeting, meetingDetect (Meeting-Erkennung faellt weg)
   'meeting-prep:resolve',
@@ -125,7 +127,7 @@ const ABGELEHNT = Object.freeze([
 ]);
 
 /** Pushes, die VibeMind selbst an die Ansicht schickt (nicht ueber die WS). */
-const EIGENE_PUSHES = Object.freeze(['app:openUrl', 'menu:command']);
+const EIGENE_PUSHES = Object.freeze(['app:openUrl', 'kalender:stand', 'menu:command']);
 
 /** Pushes aus Rowboats Electron-Hauptprozess; im Direkt-Modus gibt es keinen Absender. */
 const KOMMT_NICHT_PUSHES = Object.freeze([

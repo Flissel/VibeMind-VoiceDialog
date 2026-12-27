@@ -82,7 +82,14 @@ const GUTER_HAKEN = { produkt: 'VibeMind', space: { id: 'ideen', name: 'Ideen' }
 test('ohne Haken: ipc, featureFlags, electronUtils – kein vibemind', () => {
   const { freigaben, nachName } = lade(['electron', '--type=renderer']);
   assert.deepEqual(freigaben.map((x) => x.name), ['ipc', 'featureFlags', 'electronUtils']);
-  assert.deepEqual({ ...nachName.featureFlags }, { spaces: false, konzeptGast: false });
+  assert.deepEqual({ ...nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: false });
+});
+
+test('Kalender-Schalter: nur mit genau dem Startargument', () => {
+  assert.deepEqual({ ...lade(['electron', '--vibemind-kalender']).nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: true });
+  for (const argv of [[], ['--vibemind-kalender=an'], undefined]) {
+    assert.equal(lade(argv).nachName.featureFlags.vibemindKalender, false);
+  }
 });
 
 test('ipc spiegelt Rowboats Preload: invoke, send, on mit Abmeldung; Handler bekommt nur die Daten', { timeout: 5000 }, async () => {
