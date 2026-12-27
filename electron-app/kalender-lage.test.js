@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const RowboatManager = require('./rowboat-manager');
 
@@ -259,4 +261,22 @@ test('ein spätes Wort einer schon ersetzten Ansicht bleibt ohne Wirkung', () =>
   h.r.hide();
   h.r.show();
   assert.equal(h.k.geoeffnet, 3);
+});
+
+test('main.js: der Kalender hängt nur mit seiner Einstellung an Rowboat; ohne sie bekommt es wie zuvor keinen', () => {
+  const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  assert.match(main, /\n\s+const kalenderDabei = kalenderAn\(process\.env, \{ anmeldung: anmeldung\.an \}\);\s+rowboatManager = new RowboatManager\(mainWindow, \{/);
+  const start = main.indexOf('...(kalenderDabei ? {');
+  assert.ok(start > main.indexOf('rowboatManager = new RowboatManager(mainWindow, {'));
+  const teil = main.slice(start, main.indexOf('...(rowboatStapel.modus', start)).replace(/\s*\/\/[^\n]*/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(teil, [
+    '...(kalenderDabei ? { kalender: {',
+    'ansicht: new KalenderAnsicht({ BrowserView, logger: console }),',
+    "zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),",
+    "reiter: async () => bringExternalSpaceToFront('sales', '/kalender') || ERGEBNIS_WEGE.space('sales'),",
+    'link: { finden: (url) => (externalSpaces ? externalSpaces.reiterFuerKalender(url) : null),',
+    'oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad, { kalender: true }), }, }, } : {}),',
+  ].join(' '));
+  assert.equal(main.split('kalenderDabei').length, 3, 'sonst hängt nichts daran');
+  assert.equal(main.split('new KalenderAnsicht(').length, 2, 'und sonst baut niemand eine Ansicht');
 });
