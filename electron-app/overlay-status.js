@@ -82,6 +82,14 @@ async function cancelBody(response) {
   try { await response.body?.cancel(); } catch { /* egal */ }
 }
 
+/**
+ * True for a readable notice of the service itself (it refuses the sign-in of the app and says why): 401, 403
+ * or 503 with the header X-VibeMind-Hinweis: 1, and only for a target with hinweisErlaubt.
+ */
+function istHinweis(target, response) {
+  return target.hinweisErlaubt === true && [401, 403, 503].includes(response.status) && response.headers.get('X-VibeMind-Hinweis') === '1';
+}
+
 async function checkOverlayTarget(target, deps = {}) {
   const existsSync = deps.existsSync || fs.existsSync;
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
@@ -126,6 +134,7 @@ async function checkOverlayTarget(target, deps = {}) {
   }
   if (!response.ok) {
     await cancelBody(response);
+    if (istHinweis(target, response)) return { ok: true, target: checked }; // the view shows the page of the service
     return { ok: false, reason: `HTTP ${response.status}`, target: checked };
   }
   if (target.expectTitle) {

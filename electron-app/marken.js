@@ -4,12 +4,13 @@
  * MARKENFAEHIG names the spaces whose service keeps its data per brand: only they get the active brand
  * as the header X-VibeMind-Organisation (external-spaces.js authFor, dashboard-manager.js for the Coding
  * page 'projects', video-quellen.js for "Aus dem Marketing" in the Video Studio) and are loaded again
- * when the brand changes. Tests may hand in a list of their own.
+ * when the brand changes. Sales joins them only with SALES_ANMELDUNG=an (markenfaehigeListe), the list
+ * the app goes by. Tests may hand in a list of their own.
  * The Desktop space never depends on the brand. Verwaltung follows it by its address (org=), a custom
  * space by its org (zugang-bereiche.js); neither is in this list.
  */
 
-/** The spaces that follow the active brand: Abrechnung, Portfolio, the Coding page and Marketing. */
+/** The spaces that always follow the active brand: Abrechnung, Portfolio, the Coding page and Marketing. */
 const MARKENFAEHIG = Object.freeze(['abrechnung', 'portfolio', 'projects', 'marketing']);
 
 /** The short name of a brand: a letter first, then letters and digits, 2 to 31 characters, no - or _. */
@@ -18,6 +19,17 @@ const KURZNAME = /^[a-z][a-z0-9]{1,30}$/;
 /** True when the space follows the active brand. `liste` defaults to MARKENFAEHIG. */
 function markenfaehig(spaceId, liste = MARKENFAEHIG) {
   return typeof spaceId === 'string' && Array.isArray(liste) && liste.includes(spaceId);
+}
+
+/** True when the switch `name` of the environment says `an` (spaces and case do not count); no other value does. */
+function schalterAn(env, name) {
+  const wert = env[name];
+  return typeof wert === 'string' && wert.trim().toLowerCase() === 'an';
+}
+
+/** The spaces that follow the active brand in this environment: MARKENFAEHIG, and Sales with SALES_ANMELDUNG=an. */
+function markenfaehigeListe(env = process.env) {
+  return schalterAn(env, 'SALES_ANMELDUNG') ? [...MARKENFAEHIG, 'sales'] : MARKENFAEHIG;
 }
 
 /**
@@ -35,4 +47,4 @@ function kurznameVorschlag(name) {
   return KURZNAME.test(vorschlag) ? vorschlag : '';
 }
 
-module.exports = { MARKENFAEHIG, KURZNAME, markenfaehig, kurznameVorschlag };
+module.exports = { MARKENFAEHIG, KURZNAME, markenfaehig, markenfaehigeListe, schalterAn, kurznameVorschlag };

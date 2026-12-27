@@ -21,7 +21,7 @@ const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } 
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
-const { MARKENFAEHIG, markenfaehig } = require('./marken');
+const { markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -44,6 +44,9 @@ const EXTERNAL_SPACES = Object.freeze([
     // environment, like the address. The pages of a space are its own business and are not
     // written into this repository. Without the list no path is taken.
     pathsEnv: 'SALES_UI_PATHS',
+    // SALES_ANMELDUNG=an: the service takes the sign-in of the app (resolveSpaces makes it `anmeldung: true`)
+    // and follows the active brand (marken.js). Any other value: the tab keeps the sign-in of its own page.
+    anmeldungEnv: 'SALES_ANMELDUNG',
     agent: { name: 'Sales', slug: 'sales', role: 'Kontakte, Post, Termine' },
   },
   {
@@ -163,7 +166,8 @@ function addressOf(space, env) {
 
 /**
  * The spaces with their resolved address ('' when none is configured). A space with `urlPfad` gets
- * that page on the origin of its urlEnv (the address names a service, not the page). The custom
+ * that page on the origin of its urlEnv (the address names a service, not the page). A space with
+ * `anmeldungEnv` is marked `anmeldung` only while that switch says `an`. The custom
  * spaces of the extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
  */
 function resolveSpaces(env = process.env, logger = console) {
@@ -172,6 +176,7 @@ function resolveSpaces(env = process.env, logger = console) {
     url: addressOf(space, env),
     file: space.localPage ? path.join(__dirname, space.localPage) : '', // a page shipped with the app
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
+    ...(space.anmeldungEnv && schalterAn(env, space.anmeldungEnv) ? { anmeldung: true } : {}),
   }));
   if (!customCache.has(env)) customCache.set(env, readCustom(env, logger));
   return [...listed, ...structuredClone(customCache.get(env))];
@@ -316,10 +321,11 @@ const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
  * Every other space keeps its key as before (art 'schluessel').
  *
  * marke: () => the slug of the active brand ('' while there is none), or null. A space with the sign-in
- * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG: Abrechnung, Portfolio, Coding, Marketing) also gets
+ * that is brand-aware (marken.js, `markenfaehig` defaults to markenfaehigeListe(env): Abrechnung, Portfolio, Coding,
+ * Marketing, and Sales with its switch) also gets
  * kopfOrganisation(): the slug for X-VibeMind-Organisation, read anew on every call. Never any other space.
  */
-function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = MARKENFAEHIG } = {}) {
+function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = markenfaehigeListe(env) } = {}) {
   if (!space.url) return null;
   if (typeof bearer === 'function' && space.anmeldung) {
     const address = new URL(space.url);
@@ -662,7 +668,7 @@ class ExternalSpaceManager {
     // () => the slug of the active brand ('' while there is none), or null when the sign-in is off
     this._marke = typeof dependencies.marke === 'function' ? dependencies.marke : null;
     // the brand-aware spaces (marken.js); a list of its own only in tests
-    this._markenfaehig = Array.isArray(dependencies.markenfaehig) ? dependencies.markenfaehig : MARKENFAEHIG;
+    this._markenfaehig = Array.isArray(dependencies.markenfaehig) ? dependencies.markenfaehig : markenfaehigeListe(this._env);
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
@@ -829,6 +835,8 @@ class ExternalSpaceManager {
     // The brand goes as the view sends it (mainHeaders): whenever one is active, with or without a sign-in value.
     const slug = ownOrigin && auth.kopfOrganisation ? auth.kopfOrganisation() : '';
     if (slug) target.headers = { ...(target.headers || {}), [KOPF_ORGANISATION]: slug };
+    // A space switched to the sign-in of the app explains a refusal on a page of its own (checkOverlayTarget).
+    if (space.anmeldungEnv && space.anmeldung) target.hinweisErlaubt = true;
     return [target];
   }
 

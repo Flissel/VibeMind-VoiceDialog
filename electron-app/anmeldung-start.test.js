@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { vorDemStart, nachDemFenster, beiAenderung, neuStarten, menue, erlaubnis, einrichten, ruhendeSitzung } = require('./anmeldung-start');
+const { vorDemStart, nachDemFenster, beiAenderung, neuStarten, menue, markeFuerSeite, erlaubnis, einrichten, ruhendeSitzung } = require('./anmeldung-start');
 const konto = require('./renderer/konto');
 
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
@@ -589,6 +589,21 @@ test('main.js hands the sign-in to the spaces', () => {
         'the Coding page learns the active brand, a slug only');
     assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*bearer: dependencies\.bearer/, 'handed on to the video sources');
     assert.match(read('video-manager.js'), /new VideoQuellen\(\{[^}]*marke: dependencies\.marke/, 'the brand too');
+});
+
+test('markeFuerSeite nennt sales nur mit dem Schalter SALES_ANMELDUNG', () => {
+    const marke = { an: true, slug: 'markeb', name: 'Marke B', liste: [], anlegen: false };
+    const vorher = process.env.SALES_ANMELDUNG;
+    try {
+        delete process.env.SALES_ANMELDUNG;
+        assert.equal(markeFuerSeite(marke).markenfaehig.includes('sales'), false);
+        process.env.SALES_ANMELDUNG = 'an'; // read on every call: main.js loads the .env after its first requires
+        assert.deepEqual(markeFuerSeite(marke).markenfaehig, ['abrechnung', 'portfolio', 'projects', 'marketing', 'sales']);
+        assert.deepEqual(markeFuerSeite(marke, ['marketing']).markenfaehig, ['marketing'], 'a list handed in stays');
+    } finally {
+        if (vorher === undefined) delete process.env.SALES_ANMELDUNG;
+        else process.env.SALES_ANMELDUNG = vorher;
+    }
 });
 
 test('main.js: only the main window may ask for the account and open its menu', () => {

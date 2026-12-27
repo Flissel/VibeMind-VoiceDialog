@@ -839,6 +839,116 @@ test('authFor: Abrechnung, Portfolio and the Coding page get the active brand on
     assert.equal(authFor(spaces.find((s) => s.id === 'abrechnung'), env, null, { log() {} }, { marke }), null, 'sign-in off: nothing at all');
 });
 
+// ---- Sales: the sign-in of the app and the active brand, only with SALES_ANMELDUNG=an ----
+
+const SALES_ENV = { SALES_UI_URL: 'https://sales.example.test/', SALES_ANMELDUNG: 'an' };
+const salesOf = (env) => resolveSpaces(env).find((s) => s.id === 'sales');
+
+function salesAnmeldungManager({ env = SALES_ENV, bearer = () => 'a1', slug = 'markeb' } = {}) {
+    const electron = fakeElectron();
+    const log = lines();
+    const state = { slug, loads: [] };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env, bearer, marke: () => state.slug,
+    });
+    manager._load = (id) => { state.loads.push([id, manager._targets(manager.spaces.get(id))[0]]); manager.views.get(id).result = { ok: true }; };
+    return { electron, log, manager, state };
+}
+
+test('Sales ohne Schalter: keine Anmeldung, keine Marke, kein Hinweis, die Ansicht bleibt frei', () => {
+    for (const wert of [undefined, '', 'aus', 'ja', '1']) {
+        const env = { ...SALES_ENV, SALES_ANMELDUNG: wert };
+        assert.equal(salesOf(env).anmeldung, undefined, String(wert));
+        assert.equal(authFor(salesOf(env), env, () => 'a1', { log() {} }, { marke: () => 'markeb' }), null, String(wert));
+        const { electron, log, manager, state } = salesAnmeldungManager({ env });
+        manager.show('sales');
+        assert.equal(electron.made[0].hooks.length, 0, 'no header hook');
+        assert.equal(electron.made[0].webContents.handlers['will-navigate'], undefined, 'no rule to stay on the origin');
+        assert.equal(electron.made[0].webContents.handlers['will-redirect'], undefined);
+        assert.deepEqual(state.loads, [['sales', { kind: 'url', url: 'https://sales.example.test/', expectTitle: undefined }]]);
+        assert.deepEqual(manager.neuLadenMarkenfaehig(), [], 'a brand switch does not touch it');
+        assert.doesNotMatch(log.list.join(' '), /mitgegeben/);
+    }
+});
+
+test('Sales mit Schalter: Anmeldung und Marke an den eigenen Ursprung, je Anfrage frisch, auch in der Vorpruefung', () => {
+    let wert = 'a1';
+    const { electron, log, manager, state } = salesAnmeldungManager({ env: { ...SALES_ENV, SALES_ANMELDUNG: ' AN ' }, bearer: () => wert });
+    const own = 'https://sales.example.test/kontakte';
+    manager.show('sales');
+    const view = electron.made[0];
+    const send = (details) => { let sent; view.hooks[0].handler({ resourceType: 'xhr', requestHeaders: {}, ...details }, (r) => { sent = r; }); return sent.requestHeaders; };
+    const vonDort = { webContents: { getURL: () => own }, frame: { url: own } };
+
+    assert.deepEqual(state.loads[0][1].headers, { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' }, 'the check before loading carries both');
+    assert.equal(state.loads[0][1].hinweisErlaubt, true);
+    assert.equal(view.hooks.length, 1);
+    assert.ok(view.hooks[0].filter.urls.every((url) => /^(https|wss):\/\/sales\.example\.test\//.test(url)), 'only the own origin is hooked');
+    assert.deepEqual(send(vonDort), { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' });
+    wert = 'a2';
+    state.slug = 'markec';
+    assert.deepEqual(send(vonDort), { Authorization: 'Bearer a2', 'X-VibeMind-Organisation': 'markec' }, 'read anew on every request');
+    assert.deepEqual(send({ webContents: { getURL: () => 'https://fremd.example.test/' } }), {}, 'a foreign page gets nothing');
+
+    let stopped = false;
+    view.webContents.handlers['will-navigate']({ preventDefault: () => { stopped = true; } }, 'https://fremd.example.test/');
+    assert.equal(stopped, true, 'a view with the sign-in stays on its origin');
+    assert.doesNotMatch(log.list.join(' '), /a1|a2|example\.test/);
+});
+
+test('Sales mit Schalter: nicht ueber http an einen anderen Rechner, und nichts bei ausgeschalteter Anmeldung', () => {
+    const log = lines();
+    const offen = { SALES_UI_URL: 'http://sales.example.test/', SALES_ANMELDUNG: 'an' };
+    assert.equal(authFor(salesOf(offen), offen, () => 'a1', log, { marke: () => 'markeb' }), null);
+    assert.equal(log.list.length, 1, 'one line in the log');
+    assert.match(log.list[0], /Sales/);
+    assert.doesNotMatch(log.list[0], /example\.test|:\/\/|a1|markeb/, 'no address, no value');
+
+    const { electron, manager, state } = salesAnmeldungManager({ bearer: null });
+    manager.show('sales');
+    assert.equal(electron.made[0].hooks.length, 0, 'sign-in of the app off: no hook');
+    assert.equal(state.loads[0][1].headers, undefined, 'and the check sends nothing');
+});
+
+test('neuLadenMarkenfaehig laedt Sales nur mit Schalter; eine eigene Liste bleibt', () => {
+    const { manager, state } = salesAnmeldungManager();
+    manager.show('sales');
+    state.slug = 'markec';
+    assert.deepEqual(manager.neuLadenMarkenfaehig(), ['sales']);
+    assert.equal(state.loads.at(-1)[1].headers['X-VibeMind-Organisation'], 'markec');
+
+    const eigene = authFor(salesOf(SALES_ENV), SALES_ENV, () => 'a1', { log() {} }, { marke: () => 'markeb', markenfaehig: ['marketing'] });
+    assert.equal(eigene.kopfOrganisation, undefined, 'a list handed in without Sales: no brand');
+});
+
+test('hinweisErlaubt gilt nur fuer einen Space mit eigenem Schalter, nicht fuer Marketing', () => {
+    const { manager, state } = salesAnmeldungManager({ env: { ...SALES_ENV, MARKETING_UI_URL: 'https://marketing.example.test/mockup/' } });
+    manager.show('marketing');
+    assert.equal(state.loads[0][1].hinweisErlaubt, undefined);
+});
+
+test('Sales: ein Hinweis des Dienstes bleibt auf dem Schirm und wird keine Karte', async () => {
+    const electron = fakeElectron();
+    const meldungen = [];
+    electron.window.webContents.send = (_kanal, nachricht) => meldungen.push(nachricht);
+    const geladen = [];
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env: SALES_ENV, bearer: () => 'a1', marke: () => 'markeb',
+        overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: async () => new Response('<title>Zugang gesperrt</title>', { status: 403, headers: { 'X-VibeMind-Hinweis': '1' } }) },
+    });
+    let laden;
+    const original = manager._load.bind(manager);
+    manager._load = (id) => { manager.views.get(id).view.webContents.loadURL = async (url) => { geladen.push(url); }; laden = original(id); return laden; };
+    manager.show('sales');
+    await laden;
+    const { handlers } = electron.made[0].webContents;
+    handlers['did-navigate']({}, SALES_ENV.SALES_UI_URL, 403);
+    handlers['did-finish-load']();
+    assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL], 'the page of the service, no card');
+    assert.equal(manager.views.get('sales').broken, false);
+    assert.equal(meldungen.find((m) => m.type === 'external_space_status').status, 'ready');
+});
+
 test('neuLadenMarkenfaehig forgets the places and the landing of the pages it loads again, only theirs', () => {
     const { manager, state } = markenManager({ liste: ['marketing'], slug: 'vibemind' });
     manager.show('marketing');
