@@ -1,0 +1,332 @@
+/**
+ * Das Kalenderblatt von Sales in Rowboats Bereich „Kalender“: eine zweite Ansicht in der Sitzung des Sales-Reiters.
+ *
+ * - eigene BrowserView ohne Preload, sandbox, contextIsolation, kein nodeIntegration, kein webviewTag;
+ * - Anmeldung und Marke kommen aus demselben Kopfzeilen-Hoerer wie beim Reiter (external-spaces.js, zweiteAnsicht);
+ *   Electron kennt je Sitzung nur einen davon, er wird hier nie selbst gesetzt und nie entfernt;
+ * - Electron regelt Rechte, Anfragen und Downloads nur je Sitzung. Die Hoerer sitzen deshalb an der Sitzung und
+ *   entscheiden nach der Nummer der Ansicht; fuer jede andere Ansicht antworten sie wie Electron ohne Hoerer. Sie
+ *   bestehen nur, solange es eine Kalender-Ansicht gibt;
+ * - als Seite nur /kalender mit genau einem rahmen=ohne, dazu ihre Bestandteile; keine Unterrahmen, keine Fenster;
+ * - auf den Schirm kommt sie erst, wenn die Antwort 2xx war und die Seite sich als Fassung ohne Rahmen ausweist
+ *   (<body class="ohne-rahmen">). Alles andere schliesst sie und wird als ein Wort gemeldet (KALENDER_STAENDE).
+ *
+ * Die Sitzung gehoert dem Reiter: sie wird nie geleert und bekommt keinen Proxy. Im Protokoll steht nie eine Adresse.
+ */
+'use strict';
+
+const { anhaengen } = require('./ansicht-lage');
+const { SALES_SCHALTER, schalterAn } = require('./marken');
+
+const KALENDER_ARG = '--vibemind-kalender';
+const KALENDER_SCHALTER = 'ROWBOAT_KALENDER';
+const KALENDER_STAENDE = Object.freeze(['laedt', 'da', 'andere-marke', 'kein-zugang', 'anmelden', 'nicht-erreichbar', 'veraltet']);
+const LADE_FRIST_MS = 15000;
+const SEITE_PFAD = '/kalender';
+const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
+// Punkt, Schraegstrich, Gegenschraegstrich, Prozent und Steuerzeichen, kodiert: der Dienst koennte daraus einen
+// anderen Pfad lesen als der, der hier geprueft wird.
+const KODIERTER_PFAD = /%(?:2e|2f|5c|25|7f|[01])/i;
+const GRUND_KOPF = 'x-vibemind-grund';
+const GRUENDE = new Map([
+  ['andere-marke', 'andere-marke'], ['kein-zugang', 'kein-zugang'], ['gesperrt', 'kein-zugang'],
+  ['nicht-angemeldet', 'anmelden'], ['nicht-pruefbar', 'nicht-erreichbar'],
+]);
+const OHNE_RAHMEN_FRAGE = "document.body.classList.contains('ohne-rahmen')";
+const ABGEBROCHEN = -3; // net::ERR_ABORTED: ein verhinderter oder abgeloester Sprung, kein Fehler
+
+const WEB_PREFERENCES = Object.freeze({
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
+  webviewTag: false,
+  devTools: false,
+  navigateOnDragDrop: false,
+});
+
+/** Gibt es den Kalender in Rowboat? Nur mit seiner Einstellung, der Sales-Anmeldung, einer Adresse und laufender Anmeldung. */
+function kalenderAn(env, { anmeldung } = {}) {
+  return anmeldung === true && schalterAn(env, KALENDER_SCHALTER) && schalterAn(env, SALES_SCHALTER)
+    && typeof env.SALES_UI_URL === 'string' && env.SALES_UI_URL.trim() !== '';
+}
+
+/** Adresse des Kalenderblatts ohne Rahmen am Ursprung von `url`. */
+function kalenderAdresse(url) {
+  return new URL(`${SEITE_PFAD}?rahmen=ohne`, url).href;
+}
+
+/** Die Adresse als URL, wenn sie zu Sales gehoert (ohne Zugangsdaten darin), sonst null. */
+function eigeneAdresse(url, origins) {
+  let ziel;
+  try { ziel = new URL(url); } catch { return null; }
+  return origins.includes(ziel.origin) && !ziel.username && !ziel.password ? ziel : null;
+}
+
+/** Darf der Hauptrahmen diese Seite laden? Nur /kalender mit genau einem rahmen=ohne. */
+function seiteErlaubt(url, origins) {
+  const ziel = eigeneAdresse(url, origins);
+  if (!ziel || ziel.pathname !== SEITE_PFAD) return false;
+  const rahmen = ziel.searchParams.getAll('rahmen');
+  return rahmen.length === 1 && rahmen[0] === 'ohne';
+}
+
+/** Darf die Seite diesen Bestandteil (Skript, Schrift, Daten) laden? */
+function teilErlaubt(url, origins) {
+  if (typeof url === 'string' && /^data:/i.test(url)) return true;
+  const ziel = eigeneAdresse(url, origins);
+  return Boolean(ziel) && !KODIERTER_PFAD.test(ziel.pathname) && TEIL_PFADE.some((pfad) => ziel.pathname.startsWith(pfad));
+}
+
+/** Ein Sprung auf /kalender ohne (oder mit anderem) rahmen: dieselbe Adresse mit rahmen=ohne, sonst null. */
+function mitRahmen(url, origins) {
+  const ziel = eigeneAdresse(url, origins);
+  if (!ziel || ziel.pathname !== SEITE_PFAD) return null;
+  ziel.searchParams.set('rahmen', 'ohne');
+  return ziel.href;
+}
+
+/** Zustand zu einer Antwort; null bei 2xx. Ein bekannter Grund geht vor, sonst zaehlt der Code. */
+function standAusAntwort({ code, grund }) {
+  if (code >= 200 && code < 300) return null;
+  if (GRUENDE.has(grund)) return GRUENDE.get(grund);
+  if (code === 401) return 'anmelden';
+  return code === 403 ? 'kein-zugang' : 'nicht-erreichbar';
+}
+
+/** Zustand, wenn der Hauptrahmen woanders hin soll als auf den Kalender: die Anmeldeseite von Sales oder unbekannt. */
+function standAusZiel(url, origins) {
+  const ziel = eigeneAdresse(url, origins);
+  return ziel && ziel.pathname === '/login' ? 'anmelden' : 'nicht-erreichbar';
+}
+
+/** Der Grund aus den Kopfzeilen einer Antwort, gleich wie der Name geschrieben ist; '' ohne. */
+function grundAus(koepfe) {
+  const name = Object.keys(koepfe || {}).find((k) => k.toLowerCase() === GRUND_KOPF);
+  return name ? String([].concat(koepfe[name])[0]).trim() : '';
+}
+
+// Sitzung -> { ansichten: Nummer -> Ansicht, download }. Auch eine schon geschlossene Ansicht bleibt eingetragen, bis
+// ihr webContents wirklich weg ist: bis dahin darf sie nichts mehr laden.
+const SITZUNGEN = new WeakMap();
+
+/** Traegt die Ansicht ein; mit der ersten kommen die Hoerer an die Sitzung. */
+function sperrenAn(session, v) {
+  let buch = SITZUNGEN.get(session);
+  if (!buch) {
+    const ansichten = new Map();
+    const eigene = (webContents) => Boolean(webContents) && ansichten.has(webContents.id);
+    buch = { ansichten, download: (event, _item, webContents) => { if (eigene(webContents)) event.preventDefault(); } };
+    session.setPermissionCheckHandler((webContents) => !eigene(webContents));
+    session.setPermissionRequestHandler((webContents, _permission, callback) => callback(!eigene(webContents)));
+    // Ohne Einschraenkung auf Adressen: sonst saehe der Filter fremde Urspruenge nicht.
+    session.webRequest.onBeforeRequest((details, callback) => {
+      const ansicht = ansichten.get(details.webContentsId);
+      if (!ansicht) { callback({}); return; }
+      const haupt = details.resourceType === 'mainFrame';
+      const erlaubt = !ansicht.zu && details.resourceType !== 'subFrame'
+        && (haupt ? seiteErlaubt : teilErlaubt)(details.url, ansicht.origins);
+      callback(erlaubt ? {} : { cancel: true });
+      if (haupt && !erlaubt) ansicht.fehler(standAusZiel(details.url, ansicht.origins));
+    });
+    // did-navigate nennt nur den Code; der Grund steht in den Kopfzeilen. Dieses Ereignis kann nichts veraendern.
+    session.webRequest.onResponseStarted((details) => {
+      const ansicht = ansichten.get(details.webContentsId);
+      if (!ansicht || details.resourceType !== 'mainFrame') return;
+      const stand = standAusAntwort({ code: details.statusCode, grund: grundAus(details.responseHeaders) });
+      if (stand) ansicht.fehler(stand);
+    });
+    session.on('will-download', buch.download);
+    SITZUNGEN.set(session, buch);
+  }
+  buch.ansichten.set(v.nummer, v);
+}
+
+/** Traegt die Ansicht aus; mit der letzten gehen die Hoerer. Der Kopfzeilen-Hoerer des Reiters bleibt. */
+function sperrenAb(session, nummer) {
+  const buch = SITZUNGEN.get(session);
+  if (!buch || !buch.ansichten.delete(nummer) || buch.ansichten.size > 0) return;
+  SITZUNGEN.delete(session);
+  session.setPermissionCheckHandler(null);
+  session.setPermissionRequestHandler(null);
+  session.webRequest.onBeforeRequest(null);
+  session.webRequest.onResponseStarted(null);
+  session.off('will-download', buch.download);
+}
+
+class KalenderAnsicht {
+  constructor({ BrowserView, logger = console, uhr = globalThis } = {}) {
+    if (!BrowserView) throw new TypeError('KalenderAnsicht braucht BrowserView');
+    this.BrowserView = BrowserView;
+    this.logger = logger;
+    this.uhr = uhr;
+    this.v = null; // die offene Ansicht; Ereignisse jeder anderen bewirken nichts
+  }
+
+  /**
+   * Oeffnet den Kalender (eine offene Ansicht wird vorher geschlossen). `zugang`: { url, origins, partition,
+   * koepfe(session) }. `melden(stand)` bekommt die Woerter aus KALENDER_STAENDE, `sprung(url)` jeden verhinderten
+   * Sprung der Person (Link oder neues Fenster), `legen()` wird gerufen, sobald die gepruefte Seite gezeigt werden darf.
+   */
+  oeffnen({ fenster, zugang, melden, sprung, legen }) {
+    this.schliessen();
+    const v = {
+      fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
+      code: null, seite: 0, bereit: false, haengt: false, zu: false, wecker: null,
+      fehler: (stand) => this._fehler(v, stand),
+    };
+    this.v = v;
+    melden('laedt');
+    if (this.v !== v) return;
+    try {
+      v.view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES, partition: zugang.partition } });
+      v.view.setBackgroundColor('#ffffff');
+      v.wc = v.view.webContents;
+      v.nummer = v.wc.id;
+      v.session = v.wc.session;
+      zugang.koepfe(v.session);
+      sperrenAn(v.session, v);
+      this._zuhoeren(v);
+      this._frist(v);
+      this._laden(v, kalenderAdresse(zugang.url));
+    } catch {
+      v.fehler('nicht-erreichbar'); // nichts ohne vollstaendige Sperren laden
+    }
+  }
+
+  /** Ist eine Ansicht offen (auch noch ladend oder verdeckt)? */
+  offen() { return this.v !== null; }
+
+  /** Ist die offene Seite geprueft? */
+  bereit() { return this.v !== null && this.v.bereit; }
+
+  setBounds({ x, y, width, height }) {
+    if (this.v && this.v.view) this.v.view.setBounds({ x, y, width, height });
+  }
+
+  /** Nimmt die Ansicht vom Fenster oder haengt sie an; eine ungepruefte Seite wird nie angehaengt. */
+  verbergen(ja) {
+    if (this.v) this._haengen(this.v, !ja && this.v.bereit);
+  }
+
+  schliessen() {
+    if (this.v) this._schliessen(this.v);
+  }
+
+  _laden(v, url) {
+    // Ein Fehler kommt als did-fail-load, alles Uebrige faengt die Frist.
+    Promise.resolve(v.wc.loadURL(url)).catch(() => {});
+  }
+
+  _zuhoeren(v) {
+    const { wc } = v;
+    const nurOffen = (fn) => (...args) => { if (this.v === v) fn(...args); };
+    wc.on('will-navigate', (event, url) => {
+      if (this.v === v && seiteErlaubt(url, v.origins)) return;
+      event.preventDefault();
+      if (this.v !== v) return;
+      const ergaenzt = mitRahmen(url, v.origins);
+      if (ergaenzt) this._laden(v, ergaenzt);
+      else v.sprung(url);
+    });
+    // Eine Umleitung ist kein Klick der Person: sie wird gemeldet, nicht weitergegeben.
+    wc.on('will-redirect', (event, url, _imDokument, haupt) => {
+      if (this.v === v && haupt && seiteErlaubt(url, v.origins)) return;
+      event.preventDefault();
+      if (haupt) v.fehler(standAusZiel(url, v.origins));
+    });
+    wc.on('will-attach-webview', (event) => event.preventDefault());
+    wc.setWindowOpenHandler(({ url }) => {
+      if (this.v === v) v.sprung(url);
+      return { action: 'deny' };
+    });
+    wc.on('did-navigate', nurOffen((_event, url, code) => {
+      // Eine neue Seite, auch nach Strg+R: bis zur Pruefung nicht auf dem Schirm.
+      v.seite += 1;
+      v.code = code;
+      v.bereit = false;
+      this._haengen(v, false);
+      const stand = seiteErlaubt(url, v.origins) ? standAusAntwort({ code, grund: '' }) : standAusZiel(url, v.origins);
+      if (stand) v.fehler(stand);
+      else this._frist(v);
+    }));
+    wc.on('dom-ready', nurOffen(() => { if (v.code !== null) this._pruefen(v); }));
+    wc.on('did-fail-load', nurOffen((_event, code, _text, _url, haupt) => {
+      if (haupt && code !== ABGEBROCHEN) v.fehler('nicht-erreichbar');
+    }));
+    wc.on('render-process-gone', () => v.fehler('nicht-erreichbar'));
+    // Die Seite hat sich selbst geschlossen (window.close) oder das Fenster ist weg.
+    wc.on('destroyed', nurOffen(() => {
+      if (v.fenster.isDestroyed()) this._schliessen(v);
+      else v.fehler('nicht-erreichbar');
+    }));
+  }
+
+  /** Fragt die Seite, ob sie die Fassung ohne Rahmen ist; nur dann ist sie bereit. */
+  async _pruefen(v) {
+    const { seite } = v;
+    let ohneRahmen;
+    try {
+      ohneRahmen = await v.wc.executeJavaScript(OHNE_RAHMEN_FRAGE);
+    } catch {
+      if (v.seite === seite) v.fehler('nicht-erreichbar');
+      return;
+    }
+    if (this.v !== v || v.seite !== seite) return; // inzwischen geschlossen oder eine andere Seite
+    if (ohneRahmen !== true) { v.fehler('veraltet'); return; }
+    this._fristAus(v);
+    v.bereit = true;
+    v.melden('da');
+    if (this.v === v) v.legen();
+  }
+
+  /** Startet die Ladefrist, wenn noch keine laeuft. */
+  _frist(v) {
+    if (v.wecker === null) v.wecker = this.uhr.setTimeout(() => v.fehler('nicht-erreichbar'), LADE_FRIST_MS);
+  }
+
+  _fristAus(v) {
+    if (v.wecker !== null) this.uhr.clearTimeout(v.wecker);
+    v.wecker = null;
+  }
+
+  _haengen(v, an) {
+    if (v.haengt === an) return;
+    v.haengt = an;
+    if (!v.fenster.isDestroyed()) anhaengen(v.fenster, [v.view], an);
+  }
+
+  /** Schliesst die Ansicht und meldet den Zustand; eine schon geschlossene meldet nichts mehr. */
+  _fehler(v, stand) {
+    if (this.v !== v) return;
+    this._schliessen(v);
+    this.logger.warn(`[KalenderAnsicht] ${stand}`);
+    v.melden(stand);
+  }
+
+  /**
+   * Nimmt die Ansicht sofort ab und schliesst ihren webContents gleich danach (der Anlass kann ein Rueckruf der Sitzung
+   * sein, in dem Electron ihn noch braucht). Bis er wirklich weg ist, sperrt der Filter alles, was er noch laden will.
+   */
+  _schliessen(v) {
+    this.v = null;
+    v.zu = true;
+    v.bereit = false;
+    this._fristAus(v);
+    if (!v.view) return;
+    this._haengen(v, false);
+    const { wc, session, nummer } = v;
+    if (!wc) return;
+    setImmediate(() => {
+      const austragen = () => sperrenAb(session, nummer);
+      try { if (!wc.isDestroyed()) wc.close(); } catch { /* schon zu */ }
+      if (wc.isDestroyed()) austragen();
+      else wc.once('destroyed', austragen);
+    });
+  }
+}
+
+module.exports = {
+  KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KalenderAnsicht, LADE_FRIST_MS,
+  kalenderAdresse, kalenderAn, seiteErlaubt, standAusAntwort, teilErlaubt,
+};
