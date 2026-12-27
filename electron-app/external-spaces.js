@@ -640,6 +640,17 @@ function mitOrganisation(address, slug) {
   return url.href;
 }
 
+/**
+ * How long the check before loading waits for a space switched to the sign-in of the app (mitAppAnmeldung):
+ * its answer is a whole page, or a notice after its own wait for the access service. Others keep the 2 s.
+ */
+const PRUEFUNG_MIT_ANMELDUNG_MS = 15000;
+
+/** True for a space with a switch of its own (anmeldungEnv) that really gets the sign-in of the app (`auth` of authFor). */
+function mitAppAnmeldung(space, auth) {
+  return Boolean(space.anmeldungEnv && auth && auth.art === 'anmeldung');
+}
+
 class ExternalSpaceManager {
   constructor(mainWindow, dependencies = {}) {
     const { BrowserView, shell } = resolveElectronParts(dependencies, ['BrowserView', 'shell']);
@@ -837,6 +848,12 @@ class ExternalSpaceManager {
     if (slug) target.headers = { ...(target.headers || {}), [KOPF_ORGANISATION]: slug };
     // A space switched to the sign-in of the app explains a refusal on a page of its own (checkOverlayTarget).
     if (space.anmeldungEnv && space.anmeldung) target.hinweisErlaubt = true;
+    // With the sign-in the check builds the whole start page there and asks the access service: give it longer.
+    if (mitAppAnmeldung(space, auth)) {
+      target.timeoutMs = PRUEFUNG_MIT_ANMELDUNG_MS;
+      const landing = this._landing.get(space.id);
+      if (landing) landing.wartet = true; // counts from the first page that arrives (_remember), not from here
+    }
     return [target];
   }
 
@@ -890,11 +907,15 @@ class ExternalSpaceManager {
 
   _create(id) {
     const space = this.spaces.get(id);
+    const auth = this._auth(space);
+    const appAnmeldung = mitAppAnmeldung(space, auth);
     const webPreferences = {
       partition: `persist:space-${id}`, // each space keeps its own sign-in
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // its new windows open in this view (setWindowOpenHandler below): a PDF needs the viewer of the browser
+      ...(appAnmeldung ? { plugins: true } : {}),
     };
     // Only a page shipped with the app gets a bridge; a remote page never does.
     if (space.file && space.preload) webPreferences.preload = path.join(__dirname, space.preload);
@@ -908,7 +929,6 @@ class ExternalSpaceManager {
       applyVibeMindLook(view.webContents, space.id, { extraCss: space.look, accentRgb: rgbOf(space.color),
         logger: { warn: (m) => this._log.log(m) } });
     }
-    const auth = this._auth(space);
     if (auth) {
       // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
       // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
@@ -938,6 +958,8 @@ class ExternalSpaceManager {
         if (stayOn.includes(target.origin)) return;
         event.preventDefault();
         if (target.protocol === 'http:' || target.protocol === 'https:') this.shell.openExternal(url);
+        // a mail link of a space switched to the sign-in of the app: to the mail program, as without the switch
+        else if (appAnmeldung && target.protocol === 'mailto:') Promise.resolve(this.shell.openExternal(url)).catch(() => {});
       };
       view.webContents.on('will-navigate', stay);
       view.webContents.on('will-redirect', stay); // a server redirect is a navigation too
@@ -946,6 +968,12 @@ class ExternalSpaceManager {
       // only a web address goes to the browser; file:, javascript:, protocol handlers are denied unopened
       let target = null;
       try { target = new URL(url); } catch (_) { /* not an address */ }
+      // A page of its own (a PDF, a picture) needs the sign-in of the app, which the browser does not have.
+      // It opens in this view; "Zurück" in the bar leads back. A download ends the load with an error.
+      if (appAnmeldung && target && /^https?:$/.test(target.protocol) && auth.origins.includes(target.origin)) {
+        Promise.resolve(view.webContents.loadURL(url)).catch(() => {});
+        return { action: 'deny' };
+      }
       if (target && (target.protocol === 'http:' || target.protocol === 'https:')) this.shell.openExternal(url);
       return { action: 'deny' };
     });
@@ -1078,6 +1106,10 @@ class ExternalSpaceManager {
     const entry = this.views.get(id);
     const contents = entry && entry.view.webContents;
     const landing = this._landing.get(id);
+    if (landing && landing.wartet && entry && entry.result) { // the check is over: this page is its first
+      landing.wartet = false;
+      landing.until = this._now() + LANDING_MS;
+    }
     if (landing && contents && typeof contents.getURL === 'function' && this._now() <= landing.until) {
       const place = placeOf(contents.getURL());
       if (place && !landing.places.includes(place)) landing.places.push(place);
@@ -1180,6 +1212,7 @@ class ExternalSpaceManager {
     if (entry.result && (!entry.result.ok || entry.result.hinweis)) {
       this._pathOnOpen.set(id, target);
     } else {
+      this._pathOnOpen.delete(id); // an older path that waited must not replace this one on the next opening
       this._wanted.set(id, { target, detour: '' });
       entry.broken = false; // a new load of the page; if it fails, did-fail-load marks it again
       entry.view.webContents.loadURL(target);
