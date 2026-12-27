@@ -548,6 +548,36 @@ test('the tooltip of the account button follows a switch of the brand', async ()
     assert.equal(knopf.title, 'ada@example.invalid · Marke B');
 });
 
+test('Markenwechsel lädt den Kalender in Rowboat neu, ein entzogenes Recht prüft ihn', () => {
+    const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
+    const rufe = [];
+    const grenze = erlaubnis();
+    grenze.setzen(['ideas', 'sales']);
+    const manager = { closeDisallowed() { rufe.push('closeDisallowed'); }, neuLadenMarkenfaehig() { rufe.push('neuLaden'); } };
+    const rowboat = { kalenderNeuPruefen: (o = {}) => rufe.push(['kalender', o.marke === true, [...grenze.liste()]]) };
+    beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, externe: () => manager, rowboat: () => rowboat, env: {}, alle: () => ['ideas', 'sales'] });
+    sitzung.melde(markeB(['ideas', 'sales']));
+    assert.deepEqual(rufe, ['closeDisallowed', 'neuLaden', ['kalender', true, ['ideas', 'sales']]]);
+    rufe.length = 0;
+    sitzung.melde(markeB(['ideas']));
+    assert.deepEqual(rufe, ['closeDisallowed', ['kalender', false, ['ideas']]], 'erst die neuen Rechte, dann die Prüfung');
+});
+
+test('einrichten().folgen reicht Rowboat durch; ohne Rowboat bricht nichts', () => {
+    const lauf = (rowboat) => {
+        const sitzung = fakeSitzung(bild('angemeldet', ['ideas']));
+        const a = einrichten({ env: { VIBEMIND_ANMELDUNG: 'an', VIBEMIND_ZUGANG_URL: 'http://127.0.0.1:8173' }, app: fakeApp(), logger: stumm,
+            teile: { sitzung, fenster: fakeFenster(bild('angemeldet', ['ideas'])), speicher: {} } });
+        a.folgen({ hauptfenster: () => null, externe: () => null, alle: () => ['ideas'], ...(rowboat ? { rowboat } : {}) });
+        sitzung.melde(markeB(['ideas']));
+    };
+    let gerufen = 0;
+    lauf(() => ({ kalenderNeuPruefen() { gerufen += 1; } }));
+    assert.equal(gerufen, 1);
+    assert.doesNotThrow(() => lauf());
+    assert.doesNotThrow(() => lauf(() => null));
+});
+
 test('main.js: the sign-in comes before anything else of the app starts, the window closes after the main window exists', () => {
     const main = read('main.js');
     const bereit = main.indexOf('app.whenReady().then(async () => {');
@@ -562,7 +592,7 @@ test('main.js: the sign-in comes before anything else of the app starts, the win
     const zu = main.indexOf('anmeldung.nachDemFenster();', bereit);
     assert.ok(zu > fensterDa, 'review focus 1: the sign-in window closes only after createWindow()');
     assert.match(main.slice(fensterDa, zu + 40), /^createWindow\(\);\s+(\/\/[^\n]*\n\s+)*anmeldung\.nachDemFenster\(\);/, 'directly after it');
-    assert.match(main, /anmeldung\.folgen\(\{ hauptfenster: \(\) => mainWindow, externe: \(\) => externalSpaces, coding: \(\) => dashboardManager, video: \(\) => \(videoManager \? videoManager\.quellen : null\), alle: \(\) => allSpaceIds\(process\.env\) \}\)/);
+    assert.match(main, /anmeldung\.folgen\(\{ hauptfenster: \(\) => mainWindow, externe: \(\) => externalSpaces, coding: \(\) => dashboardManager, video: \(\) => \(videoManager \? videoManager\.quellen : null\), rowboat: \(\) => rowboatManager, alle: \(\) => allSpaceIds\(process\.env\) \}\)/);
 
     // what the page and the external spaces get is bounded by the sign-in
     assert.match(main, /ipcMain\.handle\('get-space-switches', \(\) => verborgeneBereiche\(process\.env, erlaubteBereiche\(\), allSpaceIds\(process\.env\), aktiveMarke\(\)\)\)/);

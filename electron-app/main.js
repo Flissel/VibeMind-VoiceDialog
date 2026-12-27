@@ -73,6 +73,8 @@ const DashboardManager = require('./dashboard-manager');
 const RowboatManager = require('./rowboat-manager');
 // Gezeichnete Konzepte ueber dem Rowboat-Reiter: abgeschottete Ansicht (kein Preload, eigene Sitzung, toter Proxy)
 const { KonzeptAnsicht } = require('./konzept-ansicht');
+// Das Kalenderblatt von Sales in Rowboats Bereich „Kalender“, nur mit ROWBOAT_KALENDER=an
+const { KalenderAnsicht, kalenderAn } = require('./kalender-ansicht');
 const { ergebnisOeffnen } = require('./ergebnis-oeffnen');
 
 // SWE Design (Factory Space) Integration
@@ -3177,7 +3179,7 @@ app.whenReady().then(async () => {
         app.quit();
         return;
     }
-    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, coding: () => dashboardManager, video: () => (videoManager ? videoManager.quellen : null), alle: () => allSpaceIds(process.env) });
+    anmeldung.folgen({ hauptfenster: () => mainWindow, externe: () => externalSpaces, coding: () => dashboardManager, video: () => (videoManager ? videoManager.quellen : null), rowboat: () => rowboatManager, alle: () => allSpaceIds(process.env) });
 
     // Register vibemind-video:// protocol handler for video playback
     protocol.handle('vibemind-video', (request) => {
@@ -3267,6 +3269,7 @@ app.whenReady().then(async () => {
             organisation: aktiveMarke,
         });
         if (rowboatStapel.modus === 'embed') rowboatEmbedClient = rowboatStapel.client;
+        const kalenderDabei = kalenderAn(process.env, { anmeldung: anmeldung.an });
         rowboatManager = new RowboatManager(mainWindow, {
             client: rowboatStapel.client,
             onNavigate: () => bringRowboatToFront(),
@@ -3277,6 +3280,15 @@ app.whenReady().then(async () => {
                 oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad),
             },
             konzeptAnsicht: new KonzeptAnsicht({ BrowserView, session, logger: console }),
+            // Kalender aus Sales in Rowboats Bereich. externalSpaces entsteht spaeter: erst beim Oeffnen nachsehen.
+            ...(kalenderDabei ? {
+                kalender: {
+                    ansicht: new KalenderAnsicht({ BrowserView, logger: console }),
+                    zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
+                    // steht /kalender nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
+                    reiter: async () => bringExternalSpaceToFront('sales', '/kalender') || ERGEBNIS_WEGE.space('sales'),
+                },
+            } : {}),
             ...(rowboatStapel.modus === 'direkt'
                 ? { direkt: { wissensHtml: rowboatStapel.wissensHtml, neuVerbinden: () => rowboatStapel.neuVerbinden() } }
                 : {}),
