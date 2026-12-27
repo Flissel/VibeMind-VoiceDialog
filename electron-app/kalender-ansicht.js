@@ -344,8 +344,10 @@ class KalenderAnsicht {
    * scheitert, heisst nichts: war gerade ein anderer Sprung unterwegs, lehnt Electron ab, und die leere Seite kommt
    * trotzdem noch. Ebenso kann loadURL schon mit dem Laden der alten Seite fertig werden; darum zaehlt die Adresse im
    * Hauptrahmen. Ist der Renderer oder der webContents weg, gibt es nichts zu entladen.
-   * Grenze: Schickt Sales einmal Cross-Origin-Opener-Policy (heute nicht), wechselt Chromium dafuer den Prozess, und die
-   * alte Seite entlaedt erst nach der leeren; dann reicht dieses Warten nicht.
+   * Grenze, zwei Faelle, in denen dieses Warten nicht reicht: Schickt Sales einmal Cross-Origin-Opener-Policy (heute
+   * nicht), wechselt Chromium dafuer den Prozess, und die alte Seite entlaedt erst nach der leeren. Und bricht einem Sprung
+   * die Verbindung ab, tragen die Anfragen der Seite, die dabei entlaedt, keine Nummer der Ansicht mehr; der Filter
+   * erkennt sie dann nicht.
    */
   async _entladen(v) {
     const { wc } = v;
