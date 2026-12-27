@@ -22,6 +22,7 @@
     "test:rowboat-direkt-beweis": "electron tests-electron/rowboat-direkt-beweis.js",
     "test:rowboat-direkt-e2e": "electron tests-electron/rowboat-direkt-e2e.js",
     "test:rowboat-direkt-e2e-lauf": "node tests-electron/rowboat-direkt-e2e-lauf.js",
+    "test:kalender-beweis": "node tests-electron/rowboat-direkt-e2e-lauf.js --beweis=kalender",
     "laura:live-proof": "node scripts/laura-ui-live-proof.js",
     "laura:build": "pnpm --dir ../../spaces/video/laura/apps/desktop build:embed"
   },
