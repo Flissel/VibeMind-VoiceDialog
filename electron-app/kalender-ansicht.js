@@ -27,6 +27,7 @@ const LADE_FRIST_MS = 15000;
 // Nur fuer eine haengende Seite; sonst dauert das Entladen wenige Millisekunden, und die Ansicht ist schon vom Fenster.
 // Haengt sie laenger, wird sie trotzdem geschlossen; was sie dann beim Verlassen schickt, sieht der Filter nicht mehr.
 const ENTLADE_FRIST_MS = 5000;
+const LEERE_SEITE = 'about:blank';
 const SEITE_PFAD = '/kalender';
 const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
 // Punkt, Schraegstrich, Gegenschraegstrich, Prozent und Steuerzeichen, kodiert: der Dienst koennte daraus einen
@@ -177,7 +178,7 @@ class KalenderAnsicht {
     this.schliessen();
     const v = {
       fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, seite: 0, bereit: false, haengt: false, zu: false, wecker: null,
+      code: null, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -259,7 +260,10 @@ class KalenderAnsicht {
     wc.on('did-fail-load', nurOffen((_event, code, _text, _url, haupt) => {
       if (haupt && code !== ABGEBROCHEN) v.fehler('nicht-erreichbar');
     }));
-    wc.on('render-process-gone', () => v.fehler('nicht-erreichbar'));
+    wc.on('render-process-gone', () => { v.abgestuerzt = true; v.fehler('nicht-erreichbar'); });
+    // Haelt die Seite das Verlassen auf (beforeunload), gilt das nur, solange der Kalender offen ist: dann bricht Electron
+    // den Sprung ab wie im Reiter, und Ungespeichertes geht nicht verloren. Eine geschlossene Ansicht haelt nichts auf.
+    wc.on('will-prevent-unload', (event) => { if (this.v !== v) event.preventDefault(); });
     // Die Seite hat sich selbst geschlossen (window.close) oder das Fenster ist weg.
     wc.on('destroyed', nurOffen(() => {
       if (v.fenster.isDestroyed()) this._schliessen(v);
@@ -327,19 +331,33 @@ class KalenderAnsicht {
     setImmediate(async () => {
       const austragen = () => sperrenAb(session, nummer);
       wc.once('destroyed', austragen);
-      await this._entladen(wc);
+      await this._entladen(v);
       try { if (!wc.isDestroyed()) wc.close(); } catch { /* schon zu */ }
       if (wc.isDestroyed()) austragen();
     });
   }
 
-  /** Loest die Seite durch eine leere ab und wartet darauf, hoechstens ENTLADE_FRIST_MS. */
-  async _entladen(wc) {
+  /**
+   * Loest die Seite durch eine leere ab und wartet, bis diese wirklich da ist, hoechstens ENTLADE_FRIST_MS. Dass loadURL
+   * scheitert, heisst nichts: war gerade ein anderer Sprung unterwegs, lehnt Electron ab, und die leere Seite kommt
+   * trotzdem noch. Ebenso kann loadURL schon mit dem Laden der alten Seite fertig werden; darum zaehlt die Adresse im
+   * Hauptrahmen. Ist der Renderer oder der webContents weg, gibt es nichts zu entladen.
+   * Grenze: Schickt Sales einmal Cross-Origin-Opener-Policy (heute nicht), wechselt Chromium dafuer den Prozess, und die
+   * alte Seite entlaedt erst nach der leeren; dann reicht dieses Warten nicht.
+   */
+  async _entladen(v) {
+    const { wc } = v;
+    if (v.abgestuerzt || wc.isDestroyed()) return;
     let wecker = null;
-    const frist = new Promise((fertig) => { wecker = this.uhr.setTimeout(fertig, ENTLADE_FRIST_MS); });
     try {
-      await Promise.race([wc.loadURL('about:blank'), frist]);
-    } catch { /* schon weg oder abgebrochen: gleich schliessen */ }
+      await new Promise((fertig) => {
+        wecker = this.uhr.setTimeout(fertig, ENTLADE_FRIST_MS);
+        wc.on('did-navigate', (_event, url) => { if (url === LEERE_SEITE) fertig(); });
+        wc.once('destroyed', fertig);
+        wc.once('render-process-gone', fertig);
+        wc.loadURL(LEERE_SEITE).then(() => { if (!wc.mainFrame || wc.mainFrame.url === LEERE_SEITE) fertig(); }).catch(() => {});
+      });
+    } catch { /* loadURL wirft sofort: gleich schliessen */ }
     this.uhr.clearTimeout(wecker);
   }
 }

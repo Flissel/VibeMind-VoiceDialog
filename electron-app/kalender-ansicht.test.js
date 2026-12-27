@@ -260,28 +260,70 @@ test('das Modul enthält nichts, was die Sitzung leert', () => {
 
 // ---- Ergänzungen nach der Prüfung ----
 
-test('Schließen entlädt die Seite, solange der Filter sie noch kennt; eine hängende Seite hält es nur bis zur Frist auf', async () => {
-  for (const haengt of [false, true]) {
+const gesperrt = (h, wc, resourceType = 'xhr') => {
+  let r;
+  h.sitzung.h.vor({ webContentsId: wc.id, resourceType, url: `${S}/kalender/termine.json` }, (x) => { r = x; });
+  return r.cancel === true;
+};
+
+test('Schließen entlädt die Seite, solange der Filter sie noch kennt, und wartet, bis die leere Seite wirklich da ist', async () => {
+  const abgelehnt = () => Promise.reject(Object.assign(new Error('ERR_FAILED'), { errno: -2 }));
+  const faelle = [
+    ['ein anderer Sprung ist unterwegs: loadURL scheitert vorher', abgelehnt, (h, wc) => wc.emit('did-navigate', {}, 'about:blank', -1)],
+    ['loadURL wird mit der alten Seite fertig', async () => {}, (h, wc) => wc.emit('did-navigate', {}, 'about:blank', -1)],
+    ['die Seite hängt: Frist', () => new Promise(() => {}), (h) => { assert.equal(h.uhr.wecker.ms, 5000); h.uhr.wecker.fn(); }],
+    ['der Renderer stürzt dabei ab', abgelehnt, (h, wc) => wc.emit('render-process-gone', {}, { reason: 'crashed' })],
+  ];
+  for (const [name, laden, ende] of faelle) {
     const h = aufbau();
     const wc = h.oeffnen();
     await h.antwort(wc);
-    let fertig;
-    wc.loadURL = (url) => { wc.geladen.push(url); return new Promise((r) => { fertig = r; }); };
+    wc.mainFrame = { url: SEITE };
+    wc.loadURL = (url) => { wc.geladen.push(url); return laden(); };
     h.ansicht.schliessen();
     assert.deepEqual([h.fenster.ansichten.length, h.ansicht.offen()], [0, false], 'sofort vom Schirm');
     assert.deepEqual([wc.geladen.at(-1), wc.zu], [SEITE, false], 'noch im Rückruf wird nichts entladen oder geschlossen');
     await takt();
-    assert.deepEqual([wc.geladen.at(-1), wc.zu], ['about:blank', false]);
-    for (const resourceType of ['ping', 'xhr']) {
-      let r;
-      h.sitzung.h.vor({ webContentsId: wc.id, resourceType, url: `${S}/kalender/termine.json` }, (x) => { r = x; });
-      assert.equal(r.cancel, true, `${resourceType} beim Verlassen, auch auf einem sonst erlaubten Weg`);
-    }
-    if (haengt) h.uhr.wecker.fn(); else fertig();
+    wc.emit('did-navigate', {}, `${SEITE}&datum=2026-12-28`, 200); // der Sprung, der noch unterwegs war
     await takt();
-    assert.deepEqual([wc.zu, h.sitzung.h.vor, h.uhr.wecker], [true, null, null]);
+    assert.deepEqual([wc.geladen.at(-1), wc.zu], ['about:blank', false], name);
+    assert.deepEqual([gesperrt(h, wc, 'ping'), gesperrt(h, wc)], [true, true], `${name}: beim Verlassen kommt nichts durch`);
+    ende(h, wc);
+    await takt();
+    assert.deepEqual([wc.zu, h.sitzung.h.vor, h.uhr.wecker], [true, null, null], name);
     assert.deepEqual(h.staende, ['laedt', 'da']);
   }
+});
+
+test('ist der Renderer schon weg oder wirft loadURL sofort, wartet das Schließen nicht', async () => {
+  const abgestuerzt = aufbau();
+  const wc = abgestuerzt.oeffnen();
+  await abgestuerzt.antwort(wc);
+  wc.loadURL = (url) => { wc.geladen.push(url); return new Promise(() => {}); };
+  wc.emit('render-process-gone', {}, { reason: 'crashed' });
+  await takt();
+  assert.deepEqual([wc.zu, wc.geladen.at(-1), abgestuerzt.sitzung.h.vor], [true, SEITE, null], 'kein neuer Renderer nur zum Entladen');
+  assert.deepEqual(abgestuerzt.staende, ['laedt', 'da', 'nicht-erreichbar']);
+
+  const wirft = aufbau();
+  const wc2 = wirft.oeffnen();
+  await wirft.antwort(wc2);
+  wc2.loadURL = () => { throw new Error('weg'); };
+  wirft.ansicht.schliessen();
+  await takt();
+  assert.deepEqual([wc2.zu, wirft.sitzung.h.vor, wirft.uhr.wecker], [true, null, null]);
+});
+
+test('beforeunload hält einen offenen Kalender auf seiner Seite, einen geschlossenen nicht auf', async () => {
+  const h = aufbau();
+  const wc = h.oeffnen();
+  await h.antwort(wc);
+  const offen = h.ereignis();
+  wc.emit('will-prevent-unload', offen);
+  h.ansicht.schliessen();
+  const zu = h.ereignis();
+  wc.emit('will-prevent-unload', zu);
+  assert.deepEqual([offen.verhindert, zu.verhindert], [false, true], 'verhindert heißt hier: die Seite darf weg');
 });
 
 test('Neuladen: sofort vom Schirm, neu geprüft; fällt die Prüfung durch, wird gemeldet und geschlossen', async () => {
