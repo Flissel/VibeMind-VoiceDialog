@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { MARKENFAEHIG, KURZNAME, markenfaehig, markenfaehigeListe, kurznameVorschlag } = require('./marken');
+const { MARKENFAEHIG, SALES_SCHALTER, KURZNAME, markenfaehig, markenfaehigeListe, kurznameVorschlag } = require('./marken');
 
 test('kurznameVorschlag: klein, Umlaute ausgeschrieben, nur a-z0-9, vorne keine Ziffer', () => {
     assert.equal(kurznameVorschlag('Marke Über 2'), 'markeueber2');
@@ -63,4 +63,6 @@ test('markenfaehigeListe: Sales nur beim Wert an von SALES_ANMELDUNG, sonst gena
         assert.deepEqual([...markenfaehigeListe({ SALES_ANMELDUNG: wert })], [...fest, 'sales'], JSON.stringify(wert));
     }
     assert.deepEqual([...MARKENFAEHIG], fest, 'the fixed list stays as it is');
+    assert.equal(SALES_SCHALTER, 'SALES_ANMELDUNG');
+    assert.equal(require('./external-spaces').EXTERNAL_SPACES.find((s) => s.id === 'sales').anmeldungEnv, SALES_SCHALTER, 'one name for both');
 });

@@ -21,7 +21,7 @@ const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } 
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
-const { markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
+const { SALES_SCHALTER, markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -46,7 +46,7 @@ const EXTERNAL_SPACES = Object.freeze([
     pathsEnv: 'SALES_UI_PATHS',
     // SALES_ANMELDUNG=an: the service takes the sign-in of the app (resolveSpaces makes it `anmeldung: true`)
     // and follows the active brand (marken.js). Any other value: the tab keeps the sign-in of its own page.
-    anmeldungEnv: 'SALES_ANMELDUNG',
+    anmeldungEnv: SALES_SCHALTER,
     agent: { name: 'Sales', slug: 'sales', role: 'Kontakte, Post, Termine' },
   },
   {
@@ -960,7 +960,15 @@ class ExternalSpaceManager {
         });
       }
     });
-    view.webContents.on('did-navigate', (_event, url) => { if (!current()) return; this._remember(id); this._navigated(id, url); this._reportBar(id); });
+    view.webContents.on('did-navigate', (_event, url, code) => {
+      if (!current()) return;
+      const entry = this.views.get(id);
+      // after a notice the page itself came through (Ctrl+R, a link in the notice): no longer a notice
+      if (entry.result && entry.result.hinweis && code >= 200 && code < 400) entry.result = { ok: true, target: entry.result.target };
+      this._remember(id);
+      this._navigated(id, url);
+      this._reportBar(id);
+    });
     view.webContents.on('did-navigate-in-page', () => { if (!current()) return; this._remember(id); this._reportBar(id); });
     // A page that broke after it had loaded (its process gone, or a later main-frame load failed)
     // is loaded afresh on the next show or reload (entry.broken; entry.result stays what the last
@@ -1021,8 +1029,8 @@ class ExternalSpaceManager {
       // The Events cookie lasts 12 hours: on opening after that, sign in again, then load.
       this._issued.delete(id);
       this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
-    } else if ((entry.result && !entry.result.ok) || entry.broken || this._pathOnOpen.has(id)) {
-      this._startLoad(id); // a status card: look again, the service may be up now; or a path is waiting
+    } else if ((entry.result && (!entry.result.ok || entry.result.hinweis)) || entry.broken || this._pathOnOpen.has(id)) {
+      this._startLoad(id); // a status card or a notice of the service: look again, it may be up now; or a path is waiting
     }
     this.mainWindow.setBrowserView(entry.view);
     // The chat column goes on top of the page, on the right (a window that holds one view only gets none).
@@ -1168,8 +1176,8 @@ class ExternalSpaceManager {
       this._pathOnOpen.set(id, target);
       return true;
     }
-    // A status card means the service is not there; the next opening tries the path again.
-    if (entry.result && !entry.result.ok) {
+    // A status card means the service is not there, a notice that it refuses; the next opening tries the path again.
+    if (entry.result && (!entry.result.ok || entry.result.hinweis)) {
       this._pathOnOpen.set(id, target);
     } else {
       this._wanted.set(id, { target, detour: '' });

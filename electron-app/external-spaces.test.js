@@ -927,26 +927,73 @@ test('hinweisErlaubt gilt nur fuer einen Space mit eigenem Schalter, nicht fuer 
     assert.equal(state.loads[0][1].hinweisErlaubt, undefined);
 });
 
-test('Sales: ein Hinweis des Dienstes bleibt auf dem Schirm und wird keine Karte', async () => {
+/** Sales with the real check before loading; `dienst.status` is what the service answers (not 200: with its notice). */
+function salesMitDienst(status) {
     const electron = fakeElectron();
+    const dienst = { status };
     const meldungen = [];
-    electron.window.webContents.send = (_kanal, nachricht) => meldungen.push(nachricht);
     const geladen = [];
+    electron.window.webContents.send = (_kanal, nachricht) => meldungen.push(nachricht);
     const manager = new ExternalSpaceManager(electron.window, {
-        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env: SALES_ENV, bearer: () => 'a1', marke: () => 'markeb',
-        overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: async () => new Response('<title>Zugang gesperrt</title>', { status: 403, headers: { 'X-VibeMind-Hinweis': '1' } }) },
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, bearer: () => 'a1', marke: () => 'markeb',
+        env: { ...SALES_ENV, SALES_UI_PATHS: '/kontakte' },
+        overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: async (url) => ({
+            ok: dienst.status === 200, status: dienst.status, url, headers: new Headers(dienst.status === 200 ? {} : { 'X-VibeMind-Hinweis': '1' }),
+        }) },
     });
-    let laden;
+    let laden = null;
     const original = manager._load.bind(manager);
     manager._load = (id) => { manager.views.get(id).view.webContents.loadURL = async (url) => { geladen.push(url); }; laden = original(id); return laden; };
-    manager.show('sales');
-    await laden;
-    const { handlers } = electron.made[0].webContents;
-    handlers['did-navigate']({}, SALES_ENV.SALES_UI_URL, 403);
-    handlers['did-finish-load']();
+    const zeigen = async () => { manager.show('sales'); await laden; };
+    return { manager, dienst, meldungen, geladen, zeigen, ergebnis: () => manager.views.get('sales').result, handlers: () => electron.made[0].webContents.handlers };
+}
+
+test('Sales: ein Hinweis des Dienstes bleibt auf dem Schirm und wird keine Karte', async () => {
+    const { manager, meldungen, geladen, zeigen, handlers } = salesMitDienst(403);
+    await zeigen();
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 403);
+    handlers()['did-finish-load']();
     assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL], 'the page of the service, no card');
     assert.equal(manager.views.get('sales').broken, false);
     assert.equal(meldungen.find((m) => m.type === 'external_space_status').status, 'ready');
+});
+
+test('Sales: nach einem Hinweis fragt das erneute Oeffnen den Dienst wieder, eine gute Seite bleibt stehen', async () => {
+    const { dienst, geladen, zeigen, ergebnis, handlers } = salesMitDienst(503);
+    const start = SALES_ENV.SALES_UI_URL;
+    await zeigen();
+    handlers()['did-navigate']({}, start, 503);
+    assert.equal(ergebnis().hinweis, true);
+    await zeigen();
+    assert.deepEqual(geladen, [start, start], 'still refused: asked again');
+    assert.equal(ergebnis().hinweis, true);
+
+    dienst.status = 200;
+    await zeigen();
+    assert.deepEqual(geladen, [start, start, start], 'the service is back: loaded again');
+    assert.deepEqual(ergebnis(), { ok: true, target: start }, 'the marker is gone');
+    await zeigen();
+    assert.equal(geladen.length, 3, 'a good page is not loaded again');
+});
+
+test('Sales: kommt die Seite nach einem Hinweis von selbst wieder (Strg+R), bleibt sie beim erneuten Oeffnen stehen', async () => {
+    const { geladen, zeigen, ergebnis, handlers } = salesMitDienst(503);
+    await zeigen();
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 503);
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 200);
+    assert.deepEqual(ergebnis(), { ok: true, target: SALES_ENV.SALES_UI_URL });
+    await zeigen();
+    assert.equal(geladen.length, 1);
+});
+
+test('Sales: ein Pfad waehrend eines Hinweises wird beim naechsten Oeffnen geladen, geprueft wie bei einer Karte', async () => {
+    const { manager, dienst, geladen, zeigen } = salesMitDienst(503);
+    await zeigen();
+    dienst.status = 200;
+    assert.equal(manager.goTo('sales', '/kontakte'), true);
+    assert.equal(geladen.length, 1, 'not past the check');
+    await zeigen();
+    assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL, 'https://sales.example.test/kontakte']);
 });
 
 test('neuLadenMarkenfaehig forgets the places and the landing of the pages it loads again, only theirs', () => {

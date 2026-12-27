@@ -89,7 +89,7 @@ test('Hinweis des Dienstes wird geladen: 401, 403 und 503 mit Kopf, nur wenn das
   try {
     for (const status of [401, 403, 503]) {
       antwort.status = status;
-      assert.deepEqual(await checkOverlayTarget(ziel), { ok: true, target: url }, String(status));
+      assert.deepEqual(await checkOverlayTarget(ziel), { ok: true, hinweis: true, target: url }, String(status));
       assert.deepEqual(await checkOverlayTarget({ kind: 'url', url }), { ok: false, reason: `HTTP ${status}`, target: url }, `${status}, not allowed`);
     }
     for (const status of [400, 404, 500, 502]) {
@@ -114,10 +114,31 @@ test('Hinweis des Dienstes wird geladen: 401, 403 und 503 mit Kopf, nur wenn das
 
 test('Hinweis des Dienstes: der Inhalt der Vorpruefung wird verworfen', async () => {
   let verworfen = 0;
-  const fetchImpl = async () => ({ ok: false, status: 401, headers: new Headers({ 'x-vibemind-hinweis': '1' }), body: { cancel: async () => { verworfen++; } } });
+  const fetchImpl = async (url) => ({ ok: false, status: 401, url, headers: new Headers({ 'x-vibemind-hinweis': '1' }), body: { cancel: async () => { verworfen++; } } });
   const result = await checkOverlayTarget({ kind: 'url', url: 'https://sales.example.test/', hinweisErlaubt: true }, { fetchImpl });
   assert.equal(result.ok, true);
   assert.equal(verworfen, 1);
+});
+
+test('Hinweis des Dienstes: nach einer Umleitung zaehlt er nur vom eigenen Ursprung', async () => {
+  const hinweis = (req, res) => { res.writeHead(403, { 'X-VibeMind-Hinweis': '1' }); res.end('Hinweis'); };
+  const fremd = await startServer(hinweis);
+  let ziel = '';
+  const eigen = await startServer((req, res) => {
+    if (req.url === '/hinweis') { hinweis(req, res); return; }
+    res.writeHead(302, { Location: ziel });
+    res.end();
+  });
+  const pruefen = () => checkOverlayTarget({ kind: 'url', url: eigen.url, hinweisErlaubt: true });
+  try {
+    ziel = fremd.url;
+    assert.deepEqual(await pruefen(), { ok: false, reason: 'HTTP 403', target: eigen.url }, 'another origin (port): a card');
+    ziel = '/hinweis';
+    assert.deepEqual(await pruefen(), { ok: true, hinweis: true, target: eigen.url }, 'the same origin: the notice');
+  } finally {
+    await stop(fremd.server);
+    await stop(eigen.server);
+  }
 });
 
 test('fremde App (falscher Titel) ergibt Statuskarte, richtige App laedt', async () => {

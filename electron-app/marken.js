@@ -13,6 +13,9 @@
 /** The spaces that always follow the active brand: Abrechnung, Portfolio, the Coding page and Marketing. */
 const MARKENFAEHIG = Object.freeze(['abrechnung', 'portfolio', 'projects', 'marketing']);
 
+/** The switch that hands Sales the sign-in of the app and the active brand; the value `an` turns it on. */
+const SALES_SCHALTER = 'SALES_ANMELDUNG';
+
 /** The short name of a brand: a letter first, then letters and digits, 2 to 31 characters, no - or _. */
 const KURZNAME = /^[a-z][a-z0-9]{1,30}$/;
 
@@ -29,7 +32,7 @@ function schalterAn(env, name) {
 
 /** The spaces that follow the active brand in this environment: MARKENFAEHIG, and Sales with SALES_ANMELDUNG=an. */
 function markenfaehigeListe(env = process.env) {
-  return schalterAn(env, 'SALES_ANMELDUNG') ? [...MARKENFAEHIG, 'sales'] : MARKENFAEHIG;
+  return schalterAn(env, SALES_SCHALTER) ? [...MARKENFAEHIG, 'sales'] : MARKENFAEHIG;
 }
 
 /**
@@ -47,4 +50,4 @@ function kurznameVorschlag(name) {
   return KURZNAME.test(vorschlag) ? vorschlag : '';
 }
 
-module.exports = { MARKENFAEHIG, KURZNAME, markenfaehig, markenfaehigeListe, schalterAn, kurznameVorschlag };
+module.exports = { MARKENFAEHIG, SALES_SCHALTER, KURZNAME, markenfaehig, markenfaehigeListe, schalterAn, kurznameVorschlag };
