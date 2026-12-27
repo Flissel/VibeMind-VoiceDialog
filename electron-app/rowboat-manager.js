@@ -17,11 +17,16 @@
  *
  * dependencies.spaceLink (beide Modi): ein Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter
  * oeffnet diesen Reiter statt des System-Browsers (_zumSpaceReiter).
+ *
+ * dependencies.kalender (beide Modi) = { ansicht: KalenderAnsicht, zugang() -> Zugang | { stand }, reiter() -> boolean }:
+ * das Kalenderblatt von Sales in Rowboats Bereich „Kalender“ (kalender-ansicht.js). Rowboat meldet, wo es liegen soll,
+ * und bekommt den Zustand als Push kalender:stand. Ohne: kein Startargument, keine Ansicht.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
-const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
+const { APP_PARTITION, BROWSER_PANE_NOTE, KALENDER_STAND_KANAL, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { ansichtLegen } = require('./ansicht-lage');
+const { KALENDER_ARG } = require('./kalender-ansicht');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
@@ -79,12 +84,24 @@ class RowboatManager {
     this._konzeptWieder = null;
     if (this.konzept) this.konzept.onAktion = (aktion, pfad, ziel) => this._konzeptAktion(aktion, pfad, ziel);
 
+    this.kalender = dependencies.kalender || null;
+    // Wo Rowboat den Kalender zuletzt haben wollte: { verdeckt, flaeche }. null = sein Bereich ist nicht vorn.
+    this._kalenderLage = null;
+    // Ein Fehler (oder kein Zugang) steht in Rowboats Bereich: nicht von selbst neu oeffnen.
+    this._kalenderFehler = false;
+    this._kalenderLauf = null; // das letzte Oeffnen; Meldungen eines frueheren bewirken nichts
+
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
     this.topOffset = 32 + 43;
 
     this.client.on('connected', () => this._onConnected());
-    // Verbindung weg: erst das Konzept schliessen, sonst laege die Statuskarte darunter und „Im Graphen“ ginge ins Leere.
-    this.client.on('disconnected', () => { this._pendingUrl = null; this._konzeptVergessen(); if (this.rowboatView) this._load(); });
+    // Verbindung weg: erst Konzept und Kalender schliessen, sonst laege die Statuskarte darunter und „Im Graphen“ ginge ins Leere.
+    this.client.on('disconnected', () => {
+      this._pendingUrl = null;
+      this._konzeptVergessen();
+      this._kalenderVergessen();
+      if (this.rowboatView) this._load();
+    });
     this.client.on('push', (channel, payload) => this._onPush(channel, payload));
 
     if (this.mainWindow) {
@@ -94,10 +111,14 @@ class RowboatManager {
     }
   }
 
-  /** Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). */
+  /**
+   * Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). Mit Kalender kommt
+   * in beiden Modi sein Startargument dazu.
+   */
   _zusatzArgumente() {
     const info = this.client.connected ? this.client.info : null;
-    return info && Array.isArray(info.zusatzArgumente) ? [...info.zusatzArgumente] : null;
+    const haken = info && Array.isArray(info.zusatzArgumente) ? [...info.zusatzArgumente] : null;
+    return info && this.kalender ? [...(haken || []), KALENDER_ARG] : haken;
   }
 
   _createView() {
@@ -163,7 +184,9 @@ class RowboatManager {
       if (this.rowboatView !== view) return;
       this._oberflaeche = 'seite';
       // Die neue Seite weiss nichts vom alten Konzept und koennte es nie mehr wegnehmen; ist eines vorn, verlangt sie es neu.
+      // Ebenso beim Kalender: ist sein Bereich in der neuen Seite vorn, meldet sie ihn wieder.
       this._konzeptVergessen();
+      this._kalenderVergessen();
     });
     view.webContents.on('did-finish-load', () => {
       this._pageLoaded = true;
@@ -192,6 +215,7 @@ class RowboatManager {
   _load() {
     const view = this.rowboatView;
     this._konzeptVergessen();
+    this._kalenderVergessen();
     this._pageLoaded = false;
     this._oberflaeche = null;
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
@@ -205,6 +229,8 @@ class RowboatManager {
         consumePendingUrl: () => { this._appEingehaengt(view); return this.consumePendingUrl(); },
         onKonzeptZeigen: (pfad, flaeche) => this.konzeptZeigen(pfad, flaeche),
         onKonzeptLage: (pfad, lage, flaeche) => this.konzeptLage(pfad, lage, flaeche),
+        onKalenderLage: (lage, flaeche) => this.kalenderLage(lage, flaeche),
+        onKalenderAktion: (aktion) => this.kalenderAktion(aktion),
       });
       this.overlayResult = { ok: true, target: APP_URL };
       this.overlayReady = view.webContents.loadURL(APP_URL).then(
@@ -240,13 +266,14 @@ class RowboatManager {
    * Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter (spaceLink.finden, z. B. die Werkbank von
    * Sales): ueber spaceLink.oeffnen in diesen Reiter statt in den System-Browser. true = erledigt; false
    * (kein spaceLink, kein Treffer, Rueckruf lehnt ab oder wirft) = der Aufrufer macht weiter wie bisher.
-   * Das Log nennt nur den Reiter, nie die Adresse.
+   * `nurReiter` laesst nur diesen einen Reiter zu. Das Log nennt nur den Reiter, nie die Adresse.
    */
-  _zumSpaceReiter(url) {
+  _zumSpaceReiter(url, nurReiter = null) {
     if (!this._spaceLink) return false;
     let ziel = null;
     try { ziel = this._spaceLink.finden(url); } catch (err) { _rbLog(`Space-Link nicht geprueft – ${err.message}`); return false; }
     if (!ziel || typeof ziel.id !== 'string' || typeof ziel.pfad !== 'string') return false;
+    if (nurReiter !== null && ziel.id !== nurReiter) return false;
     try {
       if (this._spaceLink.oeffnen(ziel.id, ziel.pfad) === false) return false;
     } catch (err) {
@@ -356,6 +383,7 @@ class RowboatManager {
 
   _disposeView() {
     this._konzeptVergessen();
+    this._kalenderVergessen();
     this._oberflaeche = null;
     if (this._detachIpc) { this._detachIpc(); this._detachIpc = null; }
     this._ansichtAbmelden();
@@ -520,6 +548,119 @@ class RowboatManager {
     else if (ergebnis === 'ueberholt') _rbLog('Notiz zum Video nicht geoeffnet – Rowboat-Ansicht inzwischen neu');
   }
 
+  /**
+   * Rowboats Bereich „Kalender“ meldet, wo das Kalenderblatt liegen soll, „weg“ heisst: der Bereich ist nicht mehr vorn.
+   * true = angenommen, auch wenn gerade nichts zu zeigen ist (Reiter verborgen, Fehler, kein Zugang): Rowboat macht aus
+   * false „nicht erreichbar“ und ueberschriebe damit den genaueren Zustand.
+   */
+  kalenderLage(lage, flaeche) {
+    if (!this.kalender) return false;
+    if (lage === 'weg') {
+      this._kalenderVergessen();
+      return true;
+    }
+    const bisher = this._kalenderLage ? this._kalenderLage.flaeche : null;
+    this._kalenderLage = { verdeckt: lage === 'verdeckt', flaeche: flaeche || bisher };
+    this._kalenderFolgen();
+    return true;
+  }
+
+  /** Knoepfe im Hinweis: „In Sales oeffnen“ (der Reiter kommt nach vorn) oder „Erneut versuchen“. */
+  async kalenderAktion(aktion) {
+    if (!this.kalender) return false;
+    if (aktion === 'erneut') {
+      this._kalenderFehler = false;
+      this._kalenderFolgen();
+      return true;
+    }
+    if (aktion !== 'in-sales') return false;
+    try {
+      return (await this.kalender.reiter()) === true;
+    } catch {
+      _rbLog('Sales-Reiter nicht geoeffnet');
+      return false;
+    }
+  }
+
+  /**
+   * Anmeldung oder Marke hat sich geaendert. Mit `marke` immer neu laden, auch nach einem Fehler: die offene Seite
+   * gehoert zur alten Marke. Sonst nur schliessen, wenn der Zugang weg ist.
+   */
+  kalenderNeuPruefen({ marke = false } = {}) {
+    if (!this.kalender) return;
+    if (marke) {
+      this._kalenderSchliessen();
+      this._kalenderFehler = false;
+      this._kalenderFolgen();
+      return;
+    }
+    if (!this.kalender.ansicht.offen()) return;
+    const { stand } = this._kalenderZugang();
+    if (!stand) return;
+    this._kalenderSchliessen();
+    this._kalenderMelden(stand);
+  }
+
+  /** Oeffnet den Kalender, wenn er zu sehen sein soll und noch nicht offen ist, und legt ihn auf seinen Bereich. */
+  _kalenderFolgen() {
+    if (!this.kalender || !this.isVisible || !this._kalenderLage || this._kalenderFehler) return;
+    if (!this.kalender.ansicht.offen()) this._kalenderOeffnen();
+    this._kalenderLegen();
+  }
+
+  _kalenderOeffnen() {
+    const zugang = this._kalenderZugang();
+    if (zugang.stand) {
+      this._kalenderMelden(zugang.stand);
+      return;
+    }
+    const lauf = {};
+    this._kalenderLauf = lauf;
+    this.kalender.ansicht.oeffnen({
+      fenster: this.mainWindow,
+      zugang,
+      melden: (stand) => { if (this._kalenderLauf === lauf) this._kalenderMelden(stand); },
+      // Nur eine bekannte Seite von Sales, in ihrem Reiter; alles andere wird verworfen und geht nie in den System-Browser.
+      sprung: (url) => { if (!this._zumSpaceReiter(url, 'sales')) _rbLog('Sprung aus dem Kalender verworfen'); },
+      legen: () => this._kalenderLegen(),
+    });
+  }
+
+  _kalenderZugang() {
+    try {
+      return this.kalender.zugang();
+    } catch {
+      return { stand: 'nicht-erreichbar' };
+    }
+  }
+
+  /** Ein Wort aus KALENDER_STAENDE an Rowboats Oberflaeche. Alles ausser laedt und da ist ein Fehler, der stehen bleibt. */
+  _kalenderMelden(stand) {
+    this._kalenderFehler = stand !== 'laedt' && stand !== 'da';
+    if (this.rowboatView && !this.rowboatView.webContents.isDestroyed()) {
+      this.rowboatView.webContents.send(KALENDER_STAND_KANAL, { stand });
+    }
+  }
+
+  /** Legt den offenen Kalender auf Rowboats Bereich; ohne gemeldete Flaeche nie (er laege ueber dem ganzen Reiter). */
+  _kalenderLegen() {
+    if (!this.kalender || !this.kalender.ansicht.offen() || !this._kalenderLage) return;
+    const { flaeche, verdeckt } = this._kalenderLage;
+    if (flaeche) ansichtLegen(this.kalender.ansicht, { reiter: this._reiterFlaeche(), flaeche, verdeckt });
+  }
+
+  /** Der Bereich ist nicht mehr vorn oder Rowboats Oberflaeche beginnt neu; sie meldet ihn dann selbst wieder. */
+  _kalenderVergessen() {
+    this._kalenderLage = null;
+    this._kalenderFehler = false;
+    this._kalenderSchliessen();
+  }
+
+  _kalenderSchliessen() {
+    this._kalenderLauf = null;
+    if (this.kalender) this.kalender.ansicht.schliessen();
+  }
+
   /** Rowboats Seite (nicht die Statuskarte) ist fertig geladen und verbunden. */
   _ansichtGeladen() {
     return Boolean(this.rowboatView && this._pageLoaded && this._detachIpc && this.client.connected);
@@ -620,6 +761,9 @@ class RowboatManager {
     // setBrowserView nimmt alle anderen Ansichten ab: ein offenes Konzept erst richtig schliessen (Renderer zu).
     this._konzeptMerken();
     this._konzeptSchliessen();
+    // Ebenso der Kalender; ein Fehler gilt nicht mehr, vielleicht hat sich die Person inzwischen in Sales angemeldet.
+    this._kalenderSchliessen();
+    this._kalenderFehler = false;
     if (!this.rowboatView) this._createView();
     else if (this.overlayResult && !this.overlayResult.ok) this._onConnectedOrCard();
     this.mainWindow.setBrowserView(this.rowboatView);
@@ -633,6 +777,7 @@ class RowboatManager {
     if (wieder && wieder.meldet && this.client.connected) {
       this.konzeptZeigen(wieder.pfad, wieder.flaeche, wieder.verdeckt).catch((err) => _rbLog(`Konzept nicht wieder gezeichnet – ${err.message}`));
     }
+    this._kalenderFolgen();
   }
 
   /** show() nach einer Statuskarte: verbunden → Rowboat laden, sonst Karte mit aktuellem Grund. */
@@ -645,6 +790,7 @@ class RowboatManager {
     if (!this.mainWindow || !this.rowboatView) return;
     this._konzeptMerken();
     this._konzeptSchliessen();
+    this._kalenderSchliessen(); // die Lage bleibt gemerkt: show() oeffnet ihn wieder
     this.mainWindow.setBrowserView(null);
     this.isVisible = false;
     _rbLog('Rowboat hidden');
@@ -664,6 +810,7 @@ class RowboatManager {
     if (!this.mainWindow || !this.rowboatView) return;
     this.rowboatView.setBounds(this._reiterFlaeche());
     this._konzeptLegen();
+    this._kalenderLegen();
   }
 
   getIsVisible() {
