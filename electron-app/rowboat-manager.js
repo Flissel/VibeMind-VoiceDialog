@@ -630,6 +630,7 @@ class RowboatManager {
     try {
       return this.kalender.zugang();
     } catch {
+      _rbLog('Zugang zum Kalender nicht geprueft');
       return { stand: 'nicht-erreichbar' };
     }
   }

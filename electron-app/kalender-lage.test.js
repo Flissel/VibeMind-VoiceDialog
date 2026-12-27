@@ -101,6 +101,45 @@ test('Rowboat lädt sich neu oder verliert die Verbindung: schließen und verges
   }
 });
 
+test('nach einem Neuladen von Rowboat öffnet auch ein Reiterwechsel nichts, bis Rowboat seinen Bereich wieder meldet', () => {
+  const h = aufbau();
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  h.views[0].hoerer['did-navigate'].forEach((fn) => fn());
+  h.r.hide();
+  h.r.show();
+  assert.deepEqual([h.k.offen(), h.k.geoeffnet], [false, 1]);
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  assert.equal(h.k.geoeffnet, 2);
+});
+
+test('show(): erst den Kalender schließen, dann die Ansicht setzen, dann sichtbar wieder öffnen', () => {
+  const h = aufbau();
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  const folge = [];
+  const { oeffnen, schliessen } = h.k;
+  h.k.oeffnen = function (a) { folge.push(`öffnen, sichtbar ${h.r.isVisible}`); oeffnen.call(this, a); };
+  h.k.schliessen = function () { folge.push('schließen'); schliessen.call(this); };
+  h.mainWindow.setBrowserView = (view) => folge.push(view ? 'setzen' : 'abnehmen');
+  h.r.show();
+  assert.deepEqual(folge, ['schließen', 'setzen', 'öffnen, sichtbar true'], 'schon vorn');
+  h.r.hide();
+  folge.length = 0;
+  h.r.show();
+  assert.deepEqual(folge, ['schließen', 'setzen', 'öffnen, sichtbar true'], 'nach dem Verlassen des Reiters');
+});
+
+test('wirft die Frage nach dem Zugang: nicht erreichbar, im Protokoll ein fester Satz ohne Adresse', (t) => {
+  const h = aufbau();
+  h.r.kalender.zugang = () => { throw new Error('kaputt https://sales.example.test/geheim'); };
+  const zeilen = [];
+  const schreiben = t.mock.method(process.stdout, 'write', (text) => { zeilen.push(String(text)); return true; });
+  try { h.r.kalenderLage('sichtbar', FLAECHE); } finally { schreiben.mock.restore(); }
+  assert.deepEqual([h.k.geoeffnet, h.staende()], [0, ['nicht-erreichbar']]);
+  assert.equal(zeilen.length, 1);
+  assert.match(zeilen[0], /Zugang zum Kalender nicht geprueft/);
+  assert.doesNotMatch(zeilen[0], /kaputt|example/);
+});
+
 test('ein Fehler bleibt stehen, bis jemand etwas tut', async () => {
   const h = aufbau();
   h.r.kalenderLage('sichtbar', FLAECHE);
