@@ -6,8 +6,11 @@
   document.getElementById('graph').addEventListener('click', () => api.imGraphen());
   const notiz = document.getElementById('notiz');
   notiz.addEventListener('click', () => api.notiz());
+  const video = document.getElementById('video');
+  video.addEventListener('click', () => api.video());
   api.beiStand((stand) => {
     document.getElementById('titel').textContent = stand.titel;
     notiz.hidden = stand.notiz !== true;
+    video.hidden = stand.video !== true;
   });
 })();

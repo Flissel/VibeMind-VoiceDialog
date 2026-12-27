@@ -21,13 +21,15 @@
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, attachEmbedIpc } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
-const { MAX_ZEICHEN, notizPfadPruefen } = require('./konzept-ansicht');
+const { MAX_ZEICHEN, notizPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
 const APP_URL = 'app://-/index.html';
 const PENDING_URL_TTL_MS = 30000;
 /** So lange darf wissenOeffnen insgesamt brauchen: auf die Oberflaeche warten und nach der Datei fragen. */
 const WISSEN_FRIST_MS = 15000;
+// Die Video-Notiz hat neun Zeilen; alles Groessere ist nicht mehr die Notiz des Werkbank-Boten.
+const VIDEO_NOTIZ_MAX = 64 * 1024;
 /** Link der Statuskarte fuer „Erneut verbinden“ (.invalid loest nie auf); faengt will-navigate im Direkt-Modus ab. */
 const NEU_VERBINDEN_URL = 'https://vibemind-rowboat.invalid/erneut-verbinden';
 const _RB_C = '\x1b[94m', _RST = '\x1b[0m'; // Blue (Rowboat)
@@ -69,7 +71,7 @@ class RowboatManager {
     this._hinweisGemeldet = new Set();
     // Gezeichnete Konzepte (konzept-ansicht.js): abgeschottete Ansicht ueber diesem Reiter, nur solange er sichtbar ist.
     this.konzept = dependencies.konzeptAnsicht || null;
-    if (this.konzept) this.konzept.onAktion = (aktion, pfad, notiz) => this._konzeptAktion(aktion, pfad, notiz);
+    if (this.konzept) this.konzept.onAktion = (aktion, pfad, ziel) => this._konzeptAktion(aktion, pfad, ziel);
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
     this.topOffset = 32 + 43;
@@ -386,7 +388,27 @@ class RowboatManager {
     }
     this.updateBounds();
     _rbLog('Konzept gezeichnet');
+    // Nebenher: das Konzept steht schon, „Video ansehen“ kommt dazu, sobald die Notiz gelesen ist.
+    this._videoSuchen().catch((err) => _rbLog(`Seite des Videos nicht ermittelt – ${err.message}`));
     return { gezeigt: true };
+  }
+
+  /**
+   * „Video ansehen“ in der Konzept-Leiste: die Seite des Videos steht in der Video-Notiz des offenen Konzepts. Nur
+   * eine Adresse, die die Weiche der App in den Marketing-Reiter schickt, gibt einen Knopf – nie der System-Browser.
+   */
+  async _videoSuchen() {
+    const notiz = this.konzept ? notizPfadPruefen(this.konzept.notiz) : null;
+    if (notiz === null || !this._spaceLink) return;
+    const stat = await this.client.invoke('workspace:stat', { path: notiz });
+    if (!stat || stat.kind !== 'file' || stat.isSymlink === true) return;
+    if (typeof stat.size !== 'number' || stat.size > VIDEO_NOTIZ_MAX) return;
+    const datei = await this.client.invoke('workspace:readFile', { path: notiz, encoding: 'utf8' });
+    const url = videoAusNotiz(datei && datei.data);
+    if (url === null) return;
+    const ziel = this._spaceLink.finden(url);
+    if (!ziel || ziel.id !== 'marketing') return;
+    this.konzept.videoSetzen(notiz, url);
   }
 
   _konzeptSchliessen() {
@@ -395,11 +417,15 @@ class RowboatManager {
     }
   }
 
-  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen), in Rowboats Graphen oder zur Notiz zum Video. */
-  _konzeptAktion(aktion, pfad, notiz) {
+  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen), in Rowboats Graphen, zur Notiz zum Video oder zum Video. */
+  _konzeptAktion(aktion, pfad, ziel) {
     this._konzeptSchliessen();
+    if (aktion === 'video') {
+      if (!this._zumSpaceReiter(ziel)) _rbLog('Video nicht geoeffnet – Marketing-Reiter nicht da');
+      return;
+    }
     if (aktion === 'notiz') {
-      this._notizOeffnen(notiz).catch((err) => _rbLog(`Notiz zum Video nicht geoeffnet – ${err.message}`));
+      this._notizOeffnen(ziel).catch((err) => _rbLog(`Notiz zum Video nicht geoeffnet – ${err.message}`));
       return;
     }
     if (aktion !== 'graph' || !pfad || !this.rowboatView) return;
