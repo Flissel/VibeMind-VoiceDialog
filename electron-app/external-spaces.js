@@ -47,6 +47,12 @@ const EXTERNAL_SPACES = Object.freeze([
     // SALES_ANMELDUNG=an: the service takes the sign-in of the app (resolveSpaces makes it `anmeldung: true`)
     // and follows the active brand (marken.js). Any other value: the tab keeps the sign-in of its own page.
     anmeldungEnv: SALES_SCHALTER,
+    // The documents and pictures its pages link to in a new window (inDerAnsicht). They only read. A fixed
+    // list in the code, not a setting: it decides what a new window may load with the sign-in of the app.
+    fensterPfade: new RegExp('^/(?:medien/datei/[^/]+'
+      + '|termine/[^/]+/bild/[0-9a-f-]{36}\\.jpg'
+      + '|marketing/entwurf/[^/]+/vorschau'
+      + '|freigaben/bewerbung/[^/]+/(?:anschreiben|portal/bewerbung)\\.pdf)$'),
     agent: { name: 'Sales', slug: 'sales', role: 'Kontakte, Post, Termine' },
   },
   {
@@ -651,6 +657,24 @@ function mitAppAnmeldung(space, auth) {
   return Boolean(space.anmeldungEnv && auth && auth.art === 'anmeldung');
 }
 
+/**
+ * True when a new window (`details` of setWindowOpenHandler) opens in the view itself, with the sign-in of the
+ * app: a document or picture of the space (fensterPfade) on its own origin, asked for by a plain link. Electron
+ * does not say which frame asked. A foreign frame inside the page could ask too, so a referrer that is there
+ * must be the space's own; Sales sends none (Referrer-Policy: no-referrer), and then only the list decides.
+ */
+function inDerAnsicht({ url, referrer, postBody }, space, auth) {
+  if (!space.fensterPfade || postBody) return false;
+  try {
+    const target = new URL(url);
+    if (!/^https?:$/.test(target.protocol) || !auth.origins.includes(target.origin)) return false;
+    if (referrer && referrer.url && !auth.origins.includes(new URL(referrer.url).origin)) return false;
+    return space.fensterPfade.test(target.pathname);
+  } catch (_) {
+    return false;
+  }
+}
+
 class ExternalSpaceManager {
   constructor(mainWindow, dependencies = {}) {
     const { BrowserView, shell } = resolveElectronParts(dependencies, ['BrowserView', 'shell']);
@@ -964,14 +988,16 @@ class ExternalSpaceManager {
       view.webContents.on('will-navigate', stay);
       view.webContents.on('will-redirect', stay); // a server redirect is a navigation too
     }
-    view.webContents.setWindowOpenHandler(({ url }) => {
+    view.webContents.setWindowOpenHandler((details) => {
+      const { url, referrer } = details;
       // only a web address goes to the browser; file:, javascript:, protocol handlers are denied unopened
       let target = null;
       try { target = new URL(url); } catch (_) { /* not an address */ }
-      // A page of its own (a PDF, a picture) needs the sign-in of the app, which the browser does not have.
-      // It opens in this view; "Zurück" in the bar leads back. A download ends the load with an error.
-      if (appAnmeldung && target && /^https?:$/.test(target.protocol) && auth.origins.includes(target.origin)) {
-        Promise.resolve(view.webContents.loadURL(url)).catch(() => {});
+      // A PDF or picture of its own needs the sign-in of the app, which the browser does not have. It opens in
+      // this view; "Zurück" in the bar leads back. A download ends the load with an error.
+      if (appAnmeldung && inDerAnsicht(details, space, auth)) {
+        const options = referrer && referrer.url ? { httpReferrer: referrer } : undefined;
+        Promise.resolve(view.webContents.loadURL(url, options)).catch(() => {});
         return { action: 'deny' };
       }
       if (target && (target.protocol === 'http:' || target.protocol === 'https:')) this.shell.openExternal(url);

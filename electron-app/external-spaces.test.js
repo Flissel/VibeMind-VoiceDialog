@@ -1075,16 +1075,24 @@ function salesFenster({ env = SALES_ENV, bearer, id = 'sales' } = {}) {
     manager.shell = { openExternal: async (url) => { geoeffnet.push(url); if (url.startsWith('mailto:')) throw new Error('kein Mailprogramm'); } };
     manager.show(id);
     const view = electron.made[0];
-    view.webContents.loadURL = async (url) => { geladen.push(url); throw new Error('ERR_ABORTED'); };   // a download ends a load this way
+    const optionen = [];
+    view.webContents.loadURL = async (url, option) => { geladen.push(url); optionen.push(option); throw new Error('ERR_ABORTED'); };   // a download ends a load this way
     const gehen = (url) => { let gehalten = false; view.webContents.handlers['will-navigate']({ preventDefault: () => { gehalten = true; } }, url); return gehalten; };
-    return { view, geoeffnet, geladen, gehen, plugins: view.options.webPreferences.plugins };
+    return { view, geoeffnet, geladen, optionen, gehen, plugins: view.options.webPreferences.plugins };
 }
 
 test('Sales mit Schalter: ein neues Fenster auf der eigenen Adresse oeffnet in derselben Ansicht, fremde im Browser', async () => {
     const { view, geoeffnet, geladen, plugins } = salesFenster();
     assert.equal(plugins, true, 'the PDF viewer of the view');
-    const eigen = ['https://sales.example.test/medien/datei/a.pdf', 'https://sales.example.test/termin/1/bild/2.jpg?gross=1'];
-    for (const url of eigen) assert.deepEqual(view.windowOpen({ url }), { action: 'deny' }, url);
+    const eigen = [
+        'https://sales.example.test/medien/datei/a%20b.pdf',
+        'https://sales.example.test/termine/uid%40kalender/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg',
+        'https://sales.example.test/marketing/entwurf/i1/vorschau?fassung=2&format=pdf',
+        'https://sales.example.test/freigaben/bewerbung/b1/anschreiben.pdf?fassung=1',
+        'https://sales.example.test/freigaben/bewerbung/b1/portal/bewerbung.pdf?lauf=l1',
+    ];
+    // Sales sends no referrer (Referrer-Policy: no-referrer): Electron then gives an empty one
+    for (const url of eigen) assert.deepEqual(view.windowOpen({ url, referrer: { url: '', policy: 'no-referrer' } }), { action: 'deny' }, url);
     assert.deepEqual(geladen, eigen);
     const fremd = ['https://fremd.example.test/', 'http://sales.example.test/', 'https://sales.example.test:8445/'];
     for (const url of fremd) assert.deepEqual(view.windowOpen({ url }), { action: 'deny' }, url);
@@ -1095,6 +1103,30 @@ test('Sales mit Schalter: ein neues Fenster auf der eigenen Adresse oeffnet in d
     }
     assert.deepEqual([geladen, geoeffnet], [eigen, fremd], 'nothing else opens');
     await new Promise((resolve) => setImmediate(resolve));     // the refused promises above are caught
+});
+
+test('Sales mit Schalter: nur Dokumente und Bilder oeffnen in der Ansicht, nie fuer einen fremden Rahmen', () => {
+    const pdf = 'https://sales.example.test/medien/datei/a.pdf';
+    // Without a referrer nobody can tell a frame from the page: every other own address stays with the browser.
+    const andere = ['/', '/freigaben', '/logout', '/post/mail/7', '/medien', '/medien/datei/', '/medien/datei/a/loeschen', '/termine/u1',
+        '/termine/u1/bild/x.jpg', '/marketing/entwurf/i1', '/marketing/entwurf/i1/vorschau/x', '/freigaben/bewerbung/b1/freigeben',
+        '/x/medien/datei/a.pdf', '/medien/datei/../../logout', '/weiter?ziel=/medien/datei/a.pdf'].map((p) => `https://sales.example.test${p}`);
+    const { view, geoeffnet, geladen, optionen } = salesFenster();
+    for (const url of andere) assert.deepEqual(view.windowOpen({ url, referrer: { url: '' } }), { action: 'deny' }, url);
+    assert.deepEqual([geladen, geoeffnet], [[], andere]);
+
+    geoeffnet.length = 0;
+    for (const url of ['https://fremd.example.test/', 'https://sales.example.test:8445/', 'about:srcdoc', 'kein url']) {
+        view.windowOpen({ url: pdf, referrer: { url, policy: 'origin' } });
+    }
+    view.windowOpen({ url: pdf, postBody: { data: [] } });
+    assert.deepEqual([geladen, geoeffnet], [[], Array(5).fill(pdf)], 'a foreign opener or a form: to the browser as before');
+
+    const referrer = { url: 'https://sales.example.test/medien', policy: 'origin' };
+    view.windowOpen({ url: pdf, referrer });
+    view.windowOpen({ url: pdf });
+    assert.deepEqual(geladen, [pdf, pdf], 'the own page, with and without a referrer');
+    assert.deepEqual(optionen, [{ httpReferrer: referrer }, undefined], 'a referrer goes along');
 });
 
 test('ohne Anmeldung der App an Sales, und bei Marketing, bleiben neue Fenster und mailto wie bisher', () => {
