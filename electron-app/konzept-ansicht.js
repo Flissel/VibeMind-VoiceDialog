@@ -28,6 +28,7 @@
 'use strict';
 
 const path = require('node:path');
+const { anhaengen } = require('./ansicht-lage');
 const { konzeptOeffnenPfad } = require('./konzept-rahmen');
 
 const KONZEPT_PARTITION = 'konzept-vibemind';
@@ -260,6 +261,8 @@ class KonzeptAnsicht {
     this.pfad = null;
     this.notiz = null;
     this.video = null;
+    this.verborgen = false;
+    this.eingepasst = false;
     this.view = null;
     this.leiste = null;
     this.fenster = null;
@@ -311,7 +314,7 @@ class KonzeptAnsicht {
   _stand() {
     const wc = this.leiste && this.leiste.webContents;
     if (!wc || (wc.isDestroyed && wc.isDestroyed())) return;
-    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad), notiz: Boolean(this.notiz), video: Boolean(this.video) });
+    wc.send(LEISTE_STAND, { titel: titelAus(this.pfad), notiz: Boolean(this.notiz), video: Boolean(this.video), eingepasst: this.eingepasst });
   }
 
   /**
@@ -334,7 +337,8 @@ class KonzeptAnsicht {
    * Zeichnet html (Datei pfad) und haengt Leiste und Ansicht an mainWindow. Wirft bei abgelehntem Pfad,
    * zu grosser Datei, nicht bestaetigtem Proxy oder Ladefehler – dann bleibt nichts offen.
    * Aufrufe laufen hintereinander (Doppelklick): jeder schliesst das vorige Konzept, nie bleibt eine zweite
-   * Ansicht unsichtbar stehen.
+   * Ansicht unsichtbar stehen. gilt() false (inzwischen woanders hin geklickt): es wird gar nicht erst geoeffnet.
+   * legen() setzt die Lage gleich beim Anhaengen, damit nichts erst an der alten Stelle steht.
    */
   zeigen(args) {
     const lauf = this._reihe.then(() => this._zeigen(args));
@@ -342,19 +346,21 @@ class KonzeptAnsicht {
     return lauf;
   }
 
-  async _zeigen({ mainWindow, pfad, html }) {
+  async _zeigen({ mainWindow, pfad, html, gilt, legen }) {
     const geprueft = konzeptOeffnenPfad(pfad);
     if (geprueft === null) throw new Error('Pfad abgelehnt: nur Konzepte im Wissensordner');
     if (typeof html !== 'string' || html.length === 0) throw new Error('Leere Datei');
     if (html.length > MAX_ZEICHEN) throw new Error('Datei zu gross');
     if (!(await this._sitzung())) throw new Error('Abschottung nicht bestaetigt');
     await this.schliessen();
+    if (typeof gilt === 'function' && !gilt()) throw new Error('Konzept nicht geladen: inzwischen geschlossen');
     this.html = html;
     this.pfad = geprueft;
     // Der Kasten steht im (nicht vertrauten) Konzept: er darf nur auf die eigene Video-Notiz zeigen.
     const notiz = notizAusKonzept(html);
     this.notiz = notiz !== null && notiz === eigeneNotiz(geprueft) ? notiz : null;
     this.video = null;
+    this.verborgen = false;
     this.navigationen = 0;
     const leiste = this._leiste();
     const view = new this.BrowserView({ webPreferences: { ...WEB_PREFERENCES } });
@@ -378,6 +384,7 @@ class KonzeptAnsicht {
     this.fenster = mainWindow;
     mainWindow.addBrowserView(leiste);
     mainWindow.addBrowserView(view);
+    if (typeof legen === 'function') legen();
     this._stand();
     try {
       await wc.loadURL(KONZEPT_URL);
@@ -390,10 +397,22 @@ class KonzeptAnsicht {
     return { gezeigt: true };
   }
 
-  setBounds({ x, y, width, height }) {
+  /** eingepasst: die Flaeche liegt neben Rowboats Liste; Titel und „Im Graphen zeigen“ stehen dort schon darueber. */
+  setBounds({ x, y, width, height }, { eingepasst = false } = {}) {
     if (!this.view) return;
+    if (this.eingepasst !== eingepasst) {
+      this.eingepasst = eingepasst;
+      this._stand();
+    }
     if (this.leiste) this.leiste.setBounds({ x, y, width, height: LEISTE_HOEHE });
     this.view.setBounds({ x, y: y + LEISTE_HOEHE, width, height: Math.max(0, height - LEISTE_HOEHE) });
+  }
+
+  /** Nimmt das offene Konzept kurz vom Fenster (etwas in Rowboat liegt darueber) oder haengt es wieder an. */
+  verbergen(ja) {
+    if (!this.view || this.verborgen === ja) return;
+    this.verborgen = ja;
+    anhaengen(this.fenster, [this.leiste, this.view], !ja);
   }
 
   /** Nimmt Ansicht und Leiste ab, schliesst den Renderer und leert den Speicher der Sitzung. */

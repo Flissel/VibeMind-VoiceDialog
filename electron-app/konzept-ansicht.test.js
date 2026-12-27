@@ -235,7 +235,7 @@ test('Ansicht: zeichnet die eine Datei, Leiste darueber, Titel als Text, Grenzen
   assert.equal(view.options.webPreferences.preload, undefined);
   assert.deepEqual(view.webContents.loads, [KONZEPT_URL]);
   assert.deepEqual(e.win.attached, [leiste, view]);
-  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte', notiz: false, video: false }], 'ohne Kasten kein Notiz-Knopf');
+  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte', notiz: false, video: false, eingepasst: false }], 'ohne Kasten kein Notiz-Knopf');
   assert.equal(k.pfad, 'knowledge/Konzepte/Quitte.html');
   k.setBounds({ x: 0, y: 75, width: 1200, height: 725 });
   assert.deepEqual(leiste.bounds, { x: 0, y: 75, width: 1200, height: 28 });
@@ -367,7 +367,7 @@ function rowboatHarness({ connected = true } = {}) {
     async zeigen(a) { if (this.fehler) throw this.fehler; this.gezeigt.push(a); this.istOffen = true; return { gezeigt: true }; },
     async schliessen() { this.geschlossen += 1; this.istOffen = false; },
     async destroy() { this.istOffen = false; },
-    offen() { return this.istOffen; },
+    offen() { return this.istOffen; }, verbergen() {},
     setBounds(b) { this.bounds = b; },
   };
   const r = new RowboatManager(mainWindow, { BrowserView: FakeBrowserView, shell: { openExternal: async () => {} }, dialog: {}, client, konzeptAnsicht: konzept, overlayDeps: { logger: ruhig } });
@@ -390,9 +390,9 @@ test('Rowboat: Gezeichnet liest die Datei ueber den Zugang und zeigt sie ueber d
   assert.deepEqual(h.konzept.bounds, { x: 0, y: 75, width: 1200, height: 725 }, 'dieselbe Flaeche wie der Reiter');
 });
 
-test('Rowboat: Reiter verborgen, Datei nicht lesbar oder Ansicht scheitert – Fehler an die Lesefassung', async () => {
+test('Rowboat: Reiter verborgen wartet; Datei nicht lesbar oder Ansicht scheitert – Fehler an die Lesefassung', async () => {
   const h = rowboatHarness();
-  await assert.rejects(h.r.konzeptZeigen('knowledge/a.html'), /nicht sichtbar/);
+  assert.deepEqual(await h.r.konzeptZeigen('knowledge/a.html'), { gezeigt: false });
   assert.deepEqual(h.client.calls, [], 'verborgen: nichts gelesen');
   h.r.show();
   h.client.datei = null;

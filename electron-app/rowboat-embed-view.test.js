@@ -30,7 +30,7 @@ test('jeder Kanal bekommt einen Handler auf genau dieser Ansicht, Aufrufe gehen 
   const wc = fakeWebContents();
   const client = fakeClient();
   attachEmbedIpc(wc, client, ['workspace:exists', 'runs:list']);
-  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_ZEIGEN_KANAL, 'workspace:exists', 'runs:list']);
+  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_ZEIGEN_KANAL, 'konzept:gezeichnetLage', 'workspace:exists', 'runs:list']);
   assert.deepEqual(await wc.handlers.get('workspace:exists')({}, { path: 'a' }), { ok: true, ch: 'workspace:exists' });
   assert.deepEqual(client.calls, [['workspace:exists', { path: 'a' }]]);
 });

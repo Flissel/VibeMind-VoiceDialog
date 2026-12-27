@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('konzeptLeiste', {
       titel: stand && typeof stand.titel === 'string' ? stand.titel.slice(0, 120) : 'Konzept',
       notiz: Boolean(stand && stand.notiz === true),
       video: Boolean(stand && stand.video === true),
+      eingepasst: Boolean(stand && stand.eingepasst === true),
     }));
   },
 });

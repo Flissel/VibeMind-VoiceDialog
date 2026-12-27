@@ -79,7 +79,7 @@ const ABGELEHNT = Object.freeze([
   'integrations:abmelden', 'integrations:add', 'integrations:anmelden', 'integrations:entfernen',
   'integrations:freigabenOeffnen', 'integrations:neuVerbinden', 'integrations:schluessel', 'integrations:status',
   // konzept: beantwortet attachEmbedIpc (rowboat-embed-view.js) vor dem Router; hier nur, falls er doch ankommt
-  'konzept:gezeichnetZeigen',
+  'konzept:gezeichnetLage', 'konzept:gezeichnetZeigen',
   // meeting-prep, meeting, meetingDetect (Meeting-Erkennung faellt weg)
   'meeting-prep:resolve',
   'meeting:checkScreenPermission', 'meeting:notifyNotesReady', 'meeting:openScreenRecordingSettings', 'meeting:setRecordingState',

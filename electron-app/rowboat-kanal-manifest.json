@@ -165,6 +165,7 @@
     "knowledge:restore",
     "knowledgeSources:getConfig",
     "knowledgeSources:upsert",
+    "konzept:gezeichnetLage",
     "konzept:gezeichnetZeigen",
     "live-note:delete",
     "live-note:get",

@@ -12,5 +12,8 @@
     document.getElementById('titel').textContent = stand.titel;
     notiz.hidden = stand.notiz !== true;
     video.hidden = stand.video !== true;
+    // Neben Rowboats Liste stehen Titel und „Im Graphen zeigen“ schon in Rowboats Zeile darueber.
+    document.getElementById('kopf').hidden = stand.eingepasst === true;
+    document.getElementById('graph').hidden = stand.eingepasst === true;
   });
 })();

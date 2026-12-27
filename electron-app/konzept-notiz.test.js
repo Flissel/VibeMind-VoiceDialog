@@ -111,7 +111,7 @@ test('Ansicht: Leiste erfaehrt nur ja/nein, nie den Pfad; notiz geht mit dem gep
   const k = new KonzeptAnsicht({ BrowserView: e.FakeBrowserView, session: e.session, logger: ruhig, onAktion: (...a) => aktionen.push(a) });
   await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/Quitte.html', html: seite(kasten('knowledge/Konzepte/Quitte \u2013 Video.md')) });
   const leiste = e.views[0];
-  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: false }]);
+  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'Quitte', notiz: true, video: false, eingepasst: false }]);
   assert.ok(!JSON.stringify(leiste.webContents.sent).includes('Video.md'), 'kein Pfad an die Leiste');
   const kanal = leiste.webContents.ipcOn.get(LEISTE_KANAL);
   kanal({}, 'notiz');
@@ -126,7 +126,7 @@ test('Ansicht: ohne Kasten kein Knopf, und notiz wird ignoriert; neues Konzept o
   await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/A.html', html: seite(kasten('knowledge/Konzepte/A \u2013 Video.md')) });
   await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/B.html', html: seite('<p>B</p>') });
   const leiste = e.views[0];
-  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'B', notiz: false, video: false }]);
+  assert.deepEqual(leiste.webContents.sent.at(-1), [LEISTE_STAND, { titel: 'B', notiz: false, video: false, eingepasst: false }]);
   leiste.webContents.ipcOn.get(LEISTE_KANAL)({}, 'notiz');
   assert.deepEqual(aktionen, []);
   await k.schliessen();
@@ -174,14 +174,14 @@ test('Preload der Leiste: notiz schickt nur das Wort; der Stand gibt nur ja/nein
   fn({}, { titel: 'Q', notiz: true });
   fn({}, { titel: 'Q', notiz: 'knowledge/x.md' });
   fn({}, null);
-  assert.deepEqual(staende, [{ titel: 'Q', notiz: true, video: false }, { titel: 'Q', notiz: false, video: false }, { titel: 'Konzept', notiz: false, video: false }]);
+  assert.deepEqual(staende, [{ titel: 'Q', notiz: true, video: false, eingepasst: false }, { titel: 'Q', notiz: false, video: false, eingepasst: false }, { titel: 'Konzept', notiz: false, video: false, eingepasst: false }]);
 });
 
 test('Seite der Leiste: Knopf versteckt, bis der Stand ja sagt; Klick ruft notiz()', () => {
   const html = fs.readFileSync(path.join(__dirname, 'konzept-leiste.html'), 'utf8');
   assert.match(html, /<button type="button" id="notiz"[^>]*\bhidden\b[^>]*>Notiz zum Video öffnen<\/button>/);
   const el = {};
-  for (const id of ['lesefassung', 'graph', 'notiz', 'video', 'titel']) {
+  for (const id of ['lesefassung', 'graph', 'notiz', 'video', 'titel', 'kopf']) {
     el[id] = { hidden: id === 'notiz', textContent: '', klick: null, addEventListener(ev, fn) { if (ev === 'click') this.klick = fn; } };
   }
   const aufrufe = [];
@@ -245,7 +245,7 @@ function rowboatHarness() {
     geschlossen: 0, istOffen: false, onAktion: null,
     async zeigen() { this.istOffen = true; return { gezeigt: true }; },
     async schliessen() { this.geschlossen += 1; this.istOffen = false; },
-    async destroy() {}, offen() { return this.istOffen; }, setBounds() {},
+    async destroy() {}, offen() { return this.istOffen; }, setBounds() {}, verbergen() {},
   };
   const logs = [];
   const r = new RowboatManager(mainWindow, { BrowserView: FakeBrowserView, shell: { openExternal: async () => {} }, dialog: {}, client, konzeptAnsicht: konzept, overlayDeps: { logger: ruhig } });

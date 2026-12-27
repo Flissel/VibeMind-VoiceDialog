@@ -12,6 +12,7 @@
   .titel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
   .titel b { font-weight: 600; }
   .gruppe { display: inline-flex; margin-left: 8px; }
+  #kopf[hidden] + .gruppe { margin-left: 0; }
   button { height: 22px; padding: 0 12px; cursor: pointer; font: inherit; color: #dde3f0;
     border: 1px solid rgba(255, 51, 102, 0.35); background: rgba(255, 51, 102, 0.08); border-radius: 6px; }
   .gruppe button:first-child { border-radius: 6px 0 0 6px; }
@@ -25,7 +26,7 @@
 </style>
 </head>
 <body>
-  <span class="titel">Konzept: <b id="titel">…</b></span>
+  <span class="titel" id="kopf">Konzept: <b id="titel">…</b></span>
   <span class="gruppe" role="group" aria-label="Ansicht">
     <button type="button" id="gezeichnet" aria-pressed="true">Gezeichnet</button>
     <button type="button" id="lesefassung" aria-pressed="false" title="Zurück zur Lesefassung in Rowboat">Lesefassung</button>
