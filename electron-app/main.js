@@ -935,10 +935,12 @@ function showExternalSpaceExclusive(id) {
  * bringRowboatToFront: wechselt der Space, ziehen Szene und Leiste ueber space_changed mit, der Renderer
  * blendet beim Abflug Rowboat aus und zeigt bei der Ankunft den Reiter (show-external-space). Ist main schon
  * in diesem Space (kein space_changed), wird der Reiter direkt gezeigt. false: der Link geht in den Browser.
+ * `kalender`: ein Sprung aus dem Kalenderblatt, den goTo nach dessen eigener Regel prueft; false: verworfen.
  */
-function bringExternalSpaceToFront(id, pfad) {
+function bringExternalSpaceToFront(id, pfad, { kalender = false } = {}) {
     if (!externalSpaces || !externalSpaces.has(id)) return false;
-    if (!externalSpaces.goTo(id, pfad, { query: true })) return false;
+    const da = kalender ? externalSpaces.goTo(id, pfad, { kalender: true }) : externalSpaces.goTo(id, pfad, { query: true });
+    if (!da) return false;
     if (currentSpace === id) showExternalSpaceExclusive(id);
     else handleSpaceNavigation({ target_space: id });
     return true;
@@ -3287,6 +3289,11 @@ app.whenReady().then(async () => {
                     zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
                     // steht /kalender nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
                     reiter: async () => bringExternalSpaceToFront('sales', '/kalender') || ERGEBNIS_WEGE.space('sales'),
+                    // Links des Kalenderblatts: kodierte Zeichen im Pfad sind erlaubt (Termin-Seite), sonst wie spaceLink
+                    link: {
+                        finden: (url) => (externalSpaces ? externalSpaces.reiterFuerKalender(url) : null),
+                        oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad, { kalender: true }),
+                    },
                 },
             } : {}),
             ...(rowboatStapel.modus === 'direkt'

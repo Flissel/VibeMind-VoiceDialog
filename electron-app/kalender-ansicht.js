@@ -31,7 +31,7 @@ const LEERE_SEITE = 'about:blank';
 const SEITE_PFAD = '/kalender';
 const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
 // Punkt, Schraegstrich, Gegenschraegstrich, Prozent und Steuerzeichen, kodiert: der Dienst koennte daraus einen
-// anderen Pfad lesen als der, der hier geprueft wird.
+// anderen Pfad lesen als der, der hier geprueft wird. Gilt auch fuer Spruenge in den Reiter (external-spaces.js).
 const KODIERTER_PFAD = /%(?:2e|2f|5c|25|7f|[01])/i;
 const GRUND_KOPF = 'x-vibemind-grund';
 const GRUENDE = new Map([
@@ -363,6 +363,6 @@ class KalenderAnsicht {
 }
 
 module.exports = {
-  KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KalenderAnsicht, LADE_FRIST_MS,
+  KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KODIERTER_PFAD, KalenderAnsicht, LADE_FRIST_MS,
   kalenderAdresse, kalenderAn, seiteErlaubt, standAusAntwort, teilErlaubt,
 };

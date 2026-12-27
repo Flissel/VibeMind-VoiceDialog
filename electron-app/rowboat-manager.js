@@ -18,9 +18,10 @@
  * dependencies.spaceLink (beide Modi): ein Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter
  * oeffnet diesen Reiter statt des System-Browsers (_zumSpaceReiter).
  *
- * dependencies.kalender (beide Modi) = { ansicht: KalenderAnsicht, zugang() -> Zugang | { stand }, reiter() -> boolean }:
+ * dependencies.kalender (beide Modi) = { ansicht: KalenderAnsicht, zugang() -> Zugang | { stand }, reiter() -> boolean, link }:
  * das Kalenderblatt von Sales in Rowboats Bereich „Kalender“ (kalender-ansicht.js). Rowboat meldet, wo es liegen soll,
- * und bekommt den Zustand als Push kalender:stand. Ohne: kein Startargument, keine Ansicht.
+ * und bekommt den Zustand als Push kalender:stand. link wie spaceLink, mit eigener Pruefung fuer die Spruenge des
+ * Kalenders (ohne: spaceLink). Ohne kalender: kein Startargument, keine Ansicht.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { APP_PARTITION, BROWSER_PANE_NOTE, KALENDER_STAND_KANAL, attachEmbedIpc } = require('./rowboat-embed-view');
@@ -266,16 +267,17 @@ class RowboatManager {
    * Link auf eine erlaubte Seite eines Spaces mit eigenem Reiter (spaceLink.finden, z. B. die Werkbank von
    * Sales): ueber spaceLink.oeffnen in diesen Reiter statt in den System-Browser. true = erledigt; false
    * (kein spaceLink, kein Treffer, Rueckruf lehnt ab oder wirft) = der Aufrufer macht weiter wie bisher.
-   * `nurReiter` laesst nur diesen einen Reiter zu. Das Log nennt nur den Reiter, nie die Adresse.
+   * `nurReiter` laesst nur diesen einen Reiter zu, `link` prueft und oeffnet statt spaceLink (Kalender).
+   * Das Log nennt nur den Reiter, nie die Adresse.
    */
-  _zumSpaceReiter(url, nurReiter = null) {
-    if (!this._spaceLink) return false;
+  _zumSpaceReiter(url, nurReiter = null, link = this._spaceLink) {
+    if (!link) return false;
     let ziel = null;
-    try { ziel = this._spaceLink.finden(url); } catch (err) { _rbLog(`Space-Link nicht geprueft – ${err.message}`); return false; }
+    try { ziel = link.finden(url); } catch (err) { _rbLog(`Space-Link nicht geprueft – ${err.message}`); return false; }
     if (!ziel || typeof ziel.id !== 'string' || typeof ziel.pfad !== 'string') return false;
     if (nurReiter !== null && ziel.id !== nurReiter) return false;
     try {
-      if (this._spaceLink.oeffnen(ziel.id, ziel.pfad) === false) return false;
+      if (link.oeffnen(ziel.id, ziel.pfad) === false) return false;
     } catch (err) {
       _rbLog(`Reiter ${ziel.id} nicht geoeffnet – ${err.message}`);
       return false;
@@ -621,7 +623,7 @@ class RowboatManager {
       zugang,
       melden: (stand) => { if (this._kalenderLauf === lauf) this._kalenderMelden(stand); },
       // Nur eine bekannte Seite von Sales, in ihrem Reiter; alles andere wird verworfen und geht nie in den System-Browser.
-      sprung: (url) => { if (!this._zumSpaceReiter(url, 'sales')) _rbLog('Sprung aus dem Kalender verworfen'); },
+      sprung: (url) => { if (!this._zumSpaceReiter(url, 'sales', this.kalender.link)) _rbLog('Sprung aus dem Kalender verworfen'); },
       legen: () => this._kalenderLegen(),
     });
   }
