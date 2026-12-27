@@ -22,6 +22,7 @@ const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
 const { SALES_SCHALTER, markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
+const { KODIERTER_PFAD } = require('./kalender-ansicht');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -555,6 +556,54 @@ function reiterFuerLink(text, spaces) {
   return null;
 }
 
+/** The space whose calendar shows as a second view (kalender-ansicht.js); its jumps go to the tab of this space only. */
+const KALENDER_SPACE = 'sales';
+// what encodeURIComponent leaves as it is, "/" between the parts and whole escapes; no "?" and no "#"
+const KALENDER_PFAD = /^\/(?!\/)(?:[A-Za-z0-9\-_.!~*'()\/]|%[0-9A-Fa-f]{2})+$/;
+
+/**
+ * The address of a jump from the calendar inside its space, or ''. Unlike pathTarget (links and paths an agent
+ * wrote) the path may carry escapes: the page of an appointment is /termine/<encodeURIComponent(uid)>, and a uid
+ * has an "@", often a "#" or ":". Refused stay an encoded ".", "/", "\" or "%" (KODIERTER_PFAD: the service would
+ * read another path than the one checked here), control characters and escapes that are no UTF-8. Only the pages
+ * listed for the space. No query and no fragment: the links of the calendar (contact, approvals, appointment)
+ * have none.
+ */
+function kalenderZiel(spaceUrl, pfad, allowed) {
+  if (!spaceUrl || !Array.isArray(allowed) || typeof pfad !== 'string' || pfad.length > 2048) return '';
+  if (!KALENDER_PFAD.test(pfad) || KODIERTER_PFAD.test(pfad)) return '';
+  if (!allowed.some((entry) => pfad === entry || (entry !== '/' && pfad.startsWith(`${entry}/`)))) return '';
+  try {
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(decodeURIComponent(pfad))) return '';
+    const base = new URL(spaceUrl);
+    const target = new URL(pfad, base);
+    // the parser resolves "." and "..": what is loaded has to be the path that was checked
+    return target.origin === base.origin && target.pathname === pfad ? target.href : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * { id, pfad } when `text` is the full address of a page of `space` its calendar may jump to (kalenderZiel), else
+ * null. Only in the form the browser itself gives it, on the origin of the space as in reiterFuerLink; an address
+ * with a user in it or another scheme (blob:) does not begin with that origin.
+ */
+function reiterFuerKalender(text, space) {
+  if (typeof text !== 'string' || !space || !space.url) return null;
+  let link;
+  let origins;
+  try {
+    link = new URL(text);
+    origins = ownOrigins(space.url).origins;
+  } catch (_) {
+    return null;
+  }
+  if (link.href !== text || !origins.includes(link.origin) || !text.startsWith(`${link.origin}/`)) return null;
+  const pfad = text.slice(link.origin.length);
+  return kalenderZiel(space.url, pfad, space.paths) ? { id: space.id, pfad } : null;
+}
+
 /** Height of the bar with "Zurück" and "Start" above an embedded page (renderer/space-bar.js). */
 const BAR_HEIGHT = 28;
 
@@ -904,6 +953,37 @@ class ExternalSpaceManager {
     return authFor(space, this._env, this._bearer, this._log, { marke: this._marke, markenfaehig: this._markenfaehig });
   }
 
+  /** The session of a space: each space keeps its own sign-in. */
+  _partition(id) { return `persist:space-${id}`; }
+
+  /**
+   * Sets the header hook of a space (`auth` of authFor) on its session. A session has one such hook: a later
+   * call replaces the earlier one, with the same rule.
+   */
+  _koepfeSetzen(session, auth) {
+    // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
+    // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
+    session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
+      callback({ requestHeaders: headersFor(details, auth) });
+    });
+  }
+
+  /**
+   * What a second view of a space needs to run in the session of its tab, also while there is no tab yet:
+   * { url, origins, partition, koepfe(session) }; koepfe sets the same header hook as the tab.
+   * Else { stand }: 'kein-zugang' (no such space, or not for this person), 'nicht-erreichbar' (the space does
+   * not get the sign-in of the app, see mitAppAnmeldung), 'andere-marke' (no active brand would go along: the
+   * service would fall back to its home brand).
+   */
+  zweiteAnsicht(id) {
+    if (!this.has(id)) return { stand: 'kein-zugang' };
+    const space = this.spaces.get(id);
+    const auth = this._auth(space);
+    if (!mitAppAnmeldung(space, auth)) return { stand: 'nicht-erreichbar' };
+    if (!auth.kopfOrganisation || !auth.kopfOrganisation()) return { stand: 'andere-marke' };
+    return { url: space.url, origins: auth.origins, partition: this._partition(id), koepfe: (session) => this._koepfeSetzen(session, auth) };
+  }
+
   /** The slug of the active brand, '' when there is none (or the sign-in is off). */
   _slug() {
     const slug = this._marke ? this._marke() : '';
@@ -952,7 +1032,7 @@ class ExternalSpaceManager {
     const auth = this._auth(space);
     const appAnmeldung = mitAppAnmeldung(space, auth);
     const webPreferences = {
-      partition: `persist:space-${id}`, // each space keeps its own sign-in
+      partition: this._partition(id),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -972,11 +1052,7 @@ class ExternalSpaceManager {
         logger: { warn: (m) => this._log.log(m) } });
     }
     if (auth) {
-      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
-      // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
-      view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        callback({ requestHeaders: headersFor(details, auth) });
-      });
+      this._koepfeSetzen(view.webContents.session, auth);
       this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
     }
     // The entry address gets the sign-in, and only the page load to exactly that address (no query
@@ -1245,10 +1321,13 @@ class ExternalSpaceManager {
    * Sends the page of a space to one of its own paths, in the same session (the sign-in stays).
    * A space that is not open yet goes there when it is opened next. Returns whether the path was taken.
    * { query: true } only for a clicked link (reiterFuerLink): then a narrowly checked query may come along.
+   * { kalender: true } only for a jump from the calendar (reiterFuerKalender): checked by kalenderZiel instead.
    */
-  goTo(id, pathText, { query = false } = {}) {
+  goTo(id, pathText, { query = false, kalender = false } = {}) {
     const space = this.spaces.get(id);
-    const target = space ? pathTarget(space.url, pathText, space.paths, { query: query === true }) : '';
+    let target = '';
+    if (space && kalender === true) target = id === KALENDER_SPACE ? kalenderZiel(space.url, pathText, space.paths) : '';
+    else if (space) target = pathTarget(space.url, pathText, space.paths, { query: query === true });
     if (!target) return false;
     const entry = this.views.get(id);
     if (!entry) {
@@ -1274,6 +1353,12 @@ class ExternalSpaceManager {
   reiterFuerLink(url) {
     const off = new Set(hiddenSpaces(this._env));
     return reiterFuerLink(url, [...this.spaces.values()].filter((space) => !off.has(space.id) && this._allowed(space.id)));
+  }
+
+  /** The page of the Sales tab a jump from the calendar goes to; the same rights as for reiterFuerLink, null for any other. */
+  reiterFuerKalender(url) {
+    if (!this.has(KALENDER_SPACE) || hiddenSpaces(this._env).includes(KALENDER_SPACE)) return null;
+    return reiterFuerKalender(url, this.spaces.get(KALENDER_SPACE));
   }
 
   /**

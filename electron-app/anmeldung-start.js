@@ -106,11 +106,12 @@ function markeVon(bild) {
  * (organisationWechseln): its spaces replace the list, wider ones too, an open custom space of the old
  * brand closes, the brand-aware pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
  * "Aus dem Marketing" of the Video Studio (`video`, video-quellen.js) load again, and the main window is told;
- * the app does not start again. The hidden spaces go by the brand of the picture (zugang-bereiche.js: a custom
- * space only on its own). A failed switch keeps the old brand in the picture (zugang-sitzung.js), so nothing
- * happens here.
+ * the app does not start again. The calendar in Rowboat (`rowboat`, rowboat-manager.js) loads again with the
+ * brand; when only spaces fell away or a picture names no brand, it checks whether it may stay. The hidden
+ * spaces go by the brand of the picture (zugang-bereiche.js: a custom space only on its own). A failed switch
+ * keeps the old brand in the picture (zugang-sitzung.js), so nothing happens here.
  */
-function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, video = () => null, env = process.env, alle = () => [] }) {
+function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => null, externe = () => null, coding = () => null, video = () => null, rowboat = () => null, env = process.env, alle = () => [] }) {
   // the brand of the last picture; null until one is known (the first picture only notes it)
   const anfang = typeof sitzung.zustand === 'function' ? sitzung.zustand() : null;
   let letzteMarke = anfang && anfang.stufe === 'angemeldet' ? markeVon(anfang) : null;
@@ -122,6 +123,11 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     const ids = alle();
     const hidden = verborgeneBereiche(env, grenze.liste(), ids, marke);
     senden({ type: 'space_switches_changed', hidden, start: startBereich(ids, hidden) });
+  };
+  // after the new spaces are set: the calendar asks for its access anew
+  const kalenderPruefen = (wie) => {
+    const ansicht = rowboat();
+    if (ansicht) ansicht.kalenderNeuPruefen(wie);
   };
   return sitzung.beobachten((bild) => {
     if (bild.stufe !== 'angemeldet') {
@@ -137,6 +143,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
         const manager = externe();
         if (manager) manager.closeDisallowed();
       }
+      kalenderPruefen(); // also with the same spaces: without a brand the calendar has no access (zweiteAnsicht)
       return;
     }
     if (letzteMarke === null || marke === letzteMarke) {
@@ -145,6 +152,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
       schalterMelden(marke);
       const manager = externe();
       if (manager) manager.closeDisallowed();
+      kalenderPruefen();
       return;
     }
     letzteMarke = marke;
@@ -155,6 +163,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
       manager.closeDisallowed();
       manager.neuLadenMarkenfaehig();
     }
+    kalenderPruefen({ marke: true });
     const seite = coding();
     if (seite) seite.neuLadenMarke();
     const quellen = video();
@@ -257,9 +266,9 @@ function einrichten({ env = process.env, app, BrowserWindow, ipcMain, safeStorag
     nachDemFenster: () => nachDemFenster({ fenster }),
     /** The spaces the signed-in person may use right now, or null while the sign-in is off. */
     erlaubt: () => grenze.liste(),
-    folgen({ hauptfenster, externe, coding, video, alle } = {}) {
+    folgen({ hauptfenster, externe, coding, video, rowboat, alle } = {}) {
       if (!mitDienst) return () => {};
-      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, coding, video, env, alle });
+      return beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster, externe, coding, video, rowboat, env, alle });
     },
     /** For the account button of the main window: names only. */
     konto() {

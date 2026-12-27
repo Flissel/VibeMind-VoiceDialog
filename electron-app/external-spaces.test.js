@@ -921,6 +921,52 @@ test('neuLadenMarkenfaehig laedt Sales nur mit Schalter; eine eigene Liste bleib
     assert.equal(eigene.kopfOrganisation, undefined, 'a list handed in without Sales: no brand');
 });
 
+const fakeSitzung = () => {
+    const s = { gesetzt: [], webRequest: { onBeforeSendHeaders: (filter, handler) => s.gesetzt.push({ filter, handler }) } };
+    return s;
+};
+
+test('Sales: eine zweite Ansicht bekommt Anmeldung und Marke, bevor es den Reiter gibt', () => {
+    let wert = 'a1';
+    const { electron, manager, state } = salesAnmeldungManager({ bearer: () => wert });
+    const zugang = manager.zweiteAnsicht('sales');
+    assert.equal(electron.made.length, 0, 'the tab is not made for it');
+    assert.equal(zugang.url, 'https://sales.example.test/');
+    assert.deepEqual(zugang.origins, ['https://sales.example.test']);
+
+    const sitzung = fakeSitzung();
+    zugang.koepfe(sitzung);
+    manager.show('sales');
+    assert.equal(electron.made[0].options.webPreferences.partition, zugang.partition, 'one session for both');
+    const vomReiter = electron.made[0].hooks[0];
+    assert.equal(electron.made[0].hooks.length, 1);
+    assert.deepEqual(sitzung.gesetzt[0].filter, vomReiter.filter);
+
+    const senden = (hook, details) => { let r; hook.handler({ requestHeaders: {}, ...details }, (x) => { r = x; }); return r.requestHeaders; };
+    const eigene = { resourceType: 'xhr', webContents: { getURL: () => 'https://sales.example.test/kalender?rahmen=ohne' } };
+    const erste = { resourceType: 'mainFrame', webContents: { getURL: () => '' } };
+    const fremde = { resourceType: 'xhr', webContents: { getURL: () => 'https://fremd.example.test/' } };
+    for (const [bearer, slug] of [['a1', 'markeb'], ['a2', 'markec']]) {
+        wert = bearer;
+        state.slug = slug;
+        for (const details of [eigene, erste, fremde]) assert.deepEqual(senden(sitzung.gesetzt[0], details), senden(vomReiter, details));
+        assert.deepEqual(senden(sitzung.gesetzt[0], erste), { Authorization: `Bearer ${bearer}`, 'X-VibeMind-Organisation': slug });
+    }
+});
+
+test('Sales: ohne Recht, ohne Anmeldung der App oder ohne Marke gibt es keine zweite Ansicht', () => {
+    const stand = (o) => salesAnmeldungManager(o).manager.zweiteAnsicht('sales');
+    assert.deepEqual(stand({ slug: '' }), { stand: 'andere-marke' }, 'no brand: never the home brand by accident');
+    assert.deepEqual(stand({ env: { ...SALES_ENV, SALES_ANMELDUNG: 'aus' } }), { stand: 'nicht-erreichbar' });
+    assert.deepEqual(stand({ env: { ...SALES_ENV, SALES_UI_URL: '' } }), { stand: 'nicht-erreichbar' });
+    assert.deepEqual(stand({ env: { ...SALES_ENV, SALES_UI_URL: 'http://sales.example.test/' } }), { stand: 'nicht-erreichbar' }, 'never unencrypted');
+    assert.deepEqual(stand({ bearer: null }), { stand: 'nicht-erreichbar' });
+
+    const { manager } = markenManager({ liste: ['sales'], slug: 'markeb', erlaubt: ['marketing'] });
+    assert.deepEqual(manager.zweiteAnsicht('sales'), { stand: 'kein-zugang' });
+    assert.deepEqual(manager.zweiteAnsicht('gibt-es-nicht'), { stand: 'kein-zugang' });
+});
+
 test('hinweisErlaubt gilt nur fuer einen Space mit eigenem Schalter, nicht fuer Marketing', () => {
     const { manager, state } = salesAnmeldungManager({ env: { ...SALES_ENV, MARKETING_UI_URL: 'https://marketing.example.test/mockup/' } });
     manager.show('marketing');

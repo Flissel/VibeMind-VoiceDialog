@@ -7,6 +7,10 @@
  *   VIBEMIND_ROWBOAT_RENDERER_DIST / --dist=   absoluter Pfad zum Renderer-Build
  *   ROWBOAT_E2E_BILD / --bild=       Ziel des Bildschirmfotos (optional)
  *   ELECTRON_BIN, NODE_PATH          wie beim Beweis (Electron-Programm, Ort von `ws`)
+ *   --beweis=kalender                statt dessen kalender-beweis.js (Kalenderblatt aus Sales in Rowboat). Nur dann gelten
+ *     --bilder=<Ordner>              Ziel der zwei Aufnahmen (Vorgabe: neuer Ordner unter os.tmpdir(), bleibt liegen)
+ *     --preload=<Datei>              Preload der Einbettung (Vorgabe: ../preload/dist/preload.js neben dem Server)
+ *     und vor dem Start muessen 6 GB frei sein
  *
  * Der Kern:
  *   - frisches Workdir unter os.tmpdir() (ROWBOAT_WORKDIR), nach dem Lauf geloescht
@@ -35,6 +39,7 @@ const path = require('node:path');
 const LAUFPRUEFUNG = require(path.join(__dirname, '..', 'rowboat-direkt-laufpruefung'));
 
 const MIN_FREI_BYTES = 3.5 * 1024 ** 3;
+const MIN_FREI_KALENDER_BYTES = 6 * 1024 ** 3;
 const KERN_START_MS = 90_000;
 
 function eingabe(name, envName) {
@@ -48,6 +53,9 @@ function eingabe(name, envName) {
 const SERVER = eingabe('server', 'ROWBOAT_E2E_SERVER');
 const DIST = eingabe('dist', 'VIBEMIND_ROWBOAT_RENDERER_DIST');
 const BILD = eingabe('bild', 'ROWBOAT_E2E_BILD');
+/** Nur als Argument: eine vergessene Umgebungsvariable soll den Lauf nicht umlenken. */
+const argument = (name) => eingabe(name, '');
+const BEWEIS = argument('beweis');
 
 let token = null;
 function zeile(text) {
@@ -125,6 +133,16 @@ async function main() {
     return 1;
   }
 
+  if (BEWEIS !== null && BEWEIS !== 'kalender') {
+    zeile(`FEHLER: --beweis=${BEWEIS} gibt es nicht (nur kalender)`);
+    return 1;
+  }
+  const freiVorher = os.freemem();
+  if (BEWEIS === 'kalender' && freiVorher < MIN_FREI_KALENDER_BYTES) {
+    zeile(`ABBRUCH: ${(freiVorher / 1024 ** 3).toFixed(2)} GB frei, der Kalender-Beweis braucht 6 GB`);
+    return 1;
+  }
+
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-rowboat-e2e-kern-'));
   fs.mkdirSync(path.join(workdir, 'config'), { recursive: true });
   fs.writeFileSync(path.join(workdir, 'config', 'server.json'), `${JSON.stringify({ lanEnabled: false })}\n`);
@@ -178,7 +196,7 @@ async function main() {
       return 1;
     }
 
-    const beweis = path.join(__dirname, 'rowboat-direkt-e2e.js');
+    const beweis = path.join(__dirname, BEWEIS === 'kalender' ? 'kalender-beweis.js' : 'rowboat-direkt-e2e.js');
     const kindEnv = {
       ...process.env,
       ELECTRON_BIN: wahl.programm,
@@ -186,6 +204,10 @@ async function main() {
       ROWBOAT_E2E_TOKEN_DATEI: tokenDatei,
       VIBEMIND_ROWBOAT_RENDERER_DIST: path.resolve(DIST),
       ...(BILD ? { ROWBOAT_E2E_BILD: BILD } : {}),
+      ...(BEWEIS === 'kalender' ? {
+        KALENDER_BEWEIS_BILDER: path.resolve(argument('bilder') || fs.mkdtempSync(path.join(os.tmpdir(), 'vm-kalender-bilder-'))),
+        KALENDER_BEWEIS_PRELOAD: path.resolve(argument('preload') || path.join(SERVER, '..', 'preload', 'dist', 'preload.js')),
+      } : {}),
     };
     delete kindEnv.ELECTRON_RUN_AS_NODE;
     const kind = spawn(process.execPath, [beweis], { env: kindEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });

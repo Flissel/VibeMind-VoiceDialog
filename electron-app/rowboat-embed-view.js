@@ -14,6 +14,12 @@ const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
 const KONZEPT_ZEIGEN_KANAL = 'konzept:gezeichnetZeigen';
 /** Wo es liegen soll (sichtbar mit Flaeche, verdeckt, weg): ebenfalls nur fuer voice. */
 const KONZEPT_LAGE_KANAL = 'konzept:gezeichnetLage';
+/** Wo das Kalenderblatt liegen soll und was die Person im Hinweis gewaehlt hat: ebenfalls nur fuer voice. */
+const KALENDER_LAGE_KANAL = 'kalender:lage';
+const KALENDER_AKTION_KANAL = 'kalender:aktion';
+/** Push von voice an Rowboat: { stand }, ein Wort aus KALENDER_STAENDE (kalender-ansicht.js). */
+const KALENDER_STAND_KANAL = 'kalender:stand';
+const KALENDER_AKTIONEN = ['in-sales', 'erneut'];
 
 /**
  * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und laesst ihn gezeichnet zeigen
@@ -34,6 +40,20 @@ function konzeptGezeichnetLage(args, onKonzeptLage) {
   return { ok: meldung !== null && onKonzeptLage(pfad, meldung.lage, meldung.flaeche) === true };
 }
 
+/** Lage-Meldung des Kalenders pruefen und weitergeben; Unbrauchbares aendert nichts (ok false). */
+function kalenderLage(args, onKalenderLage) {
+  const meldung = lagePruefen(args);
+  if (meldung === null || typeof onKalenderLage !== 'function') return { ok: false };
+  return { ok: onKalenderLage(meldung.lage, meldung.flaeche) === true };
+}
+
+/** „In Sales oeffnen“ oder „Erneut versuchen“; nur diese zwei Woerter, nie eine Adresse. */
+async function kalenderAktion(args, onKalenderAktion) {
+  const aktion = args && typeof args === 'object' ? args.aktion : undefined;
+  if (!KALENDER_AKTIONEN.includes(aktion) || typeof onKalenderAktion !== 'function') return { ok: false };
+  return { ok: (await onKalenderAktion(aktion)) === true };
+}
+
 const APP_PARTITION = 'persist:rowboat-embed';
 const APP_SCHEME_PRIVILEGES = {
   scheme: 'app',
@@ -41,11 +61,15 @@ const APP_SCHEME_PRIVILEGES = {
 };
 const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
-function attachEmbedIpc(webContents, client, channels, { onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage } = {}) {
-  // Die Konzept-Kanaele sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
-  const eigene = [KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL];
+function attachEmbedIpc(webContents, client, channels, {
+  onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage, onKalenderLage, onKalenderAktion,
+} = {}) {
+  // Konzept- und Kalender-Kanaele sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
+  const eigene = [KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL, KALENDER_LAGE_KANAL, KALENDER_AKTION_KANAL];
   webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetZeigen(args, onKonzeptZeigen)));
   webContents.ipc.handle(KONZEPT_LAGE_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetLage(args, onKonzeptLage)));
+  webContents.ipc.handle(KALENDER_LAGE_KANAL, nurHauptrahmen(webContents, (args) => kalenderLage(args, onKalenderLage)));
+  webContents.ipc.handle(KALENDER_AKTION_KANAL, nurHauptrahmen(webContents, (args) => kalenderAktion(args, onKalenderAktion)));
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {
@@ -117,6 +141,7 @@ function focusWindow(win) {
 }
 
 module.exports = {
+  KALENDER_AKTION_KANAL, KALENDER_LAGE_KANAL, KALENDER_STAND_KANAL,
   KONZEPT_LAGE_KANAL, KONZEPT_ZEIGEN_KANAL,
   konzeptGezeichnetLage, konzeptGezeichnetZeigen,
   APP_PARTITION, APP_SCHEME_PRIVILEGES, BROWSER_PANE_NOTE, EMBED_ALLOWED_PERMISSIONS,

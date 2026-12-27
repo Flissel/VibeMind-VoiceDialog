@@ -30,7 +30,7 @@ test('jeder Kanal bekommt einen Handler auf genau dieser Ansicht, Aufrufe gehen 
   const wc = fakeWebContents();
   const client = fakeClient();
   attachEmbedIpc(wc, client, ['workspace:exists', 'runs:list']);
-  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_ZEIGEN_KANAL, 'konzept:gezeichnetLage', 'workspace:exists', 'runs:list']);
+  assert.deepEqual([...wc.handlers.keys()], [KONZEPT_ZEIGEN_KANAL, 'konzept:gezeichnetLage', 'kalender:lage', 'kalender:aktion', 'workspace:exists', 'runs:list']);
   assert.deepEqual(await wc.handlers.get('workspace:exists')({}, { path: 'a' }), { ok: true, ch: 'workspace:exists' });
   assert.deepEqual(client.calls, [['workspace:exists', { path: 'a' }]]);
 });
@@ -83,6 +83,34 @@ test('Gezeichnet: nur aus Rowboats Hauptrahmen; ein Unterrahmen oder ein Aufruf 
   await assert.rejects(async () => h({}, { path: 'knowledge/a.html' }), /Rowboats Oberflaeche/);
   await assert.rejects(async () => h(null, { path: 'knowledge/a.html' }), /Rowboats Oberflaeche/);
   assert.deepEqual(gezeigt, []);
+});
+
+test('Kalender: die App beantwortet Lage und Aktion selbst, geprüft und nur aus dem Hauptrahmen', async () => {
+  const wc = fakeWebContents();
+  const client = fakeClient();
+  const an = [];
+  attachEmbedIpc(wc, client, ['kalender:lage', 'kalender:aktion', 'workspace:exists'], {
+    onKalenderLage: (...a) => { an.push(a); return true; },
+    onKalenderAktion: async (a) => { an.push([a]); return true; },
+  });
+  const ruf = (kanal, args, senderFrame = wc.mainFrame) => wc.handlers.get(kanal)({ senderFrame }, args);
+  const flaeche = { x: 1, y: 2, width: 3, height: 4 };
+  assert.deepEqual(await ruf('kalender:lage', { lage: 'sichtbar', flaeche }), { ok: true });
+  assert.deepEqual(await ruf('kalender:lage', { lage: 'weg' }), { ok: true });
+  assert.deepEqual(await ruf('kalender:aktion', { aktion: 'in-sales' }), { ok: true });
+  assert.deepEqual(await ruf('kalender:aktion', { aktion: 'erneut' }), { ok: true });
+  for (const args of [null, {}, { lage: 'sichtbar' }, { lage: 'gross' }]) assert.deepEqual(await ruf('kalender:lage', args), { ok: false });
+  for (const args of [null, {}, { aktion: 'https://example.test' }]) assert.deepEqual(await ruf('kalender:aktion', args), { ok: false });
+  assert.deepEqual(an, [['sichtbar', flaeche], ['weg', null], ['in-sales'], ['erneut']]);
+  assert.throws(() => ruf('kalender:lage', { lage: 'weg' }, { name: 'anderer' }));
+  assert.deepEqual(client.calls, [], 'geht nie an Rowboat');
+});
+
+test('Kalender: ohne Anschluss in der App ist die Antwort ok false', async () => {
+  const wc = fakeWebContents();
+  attachEmbedIpc(wc, fakeClient(), []);
+  assert.deepEqual(await wc.handlers.get('kalender:lage')({ senderFrame: wc.mainFrame }, { lage: 'weg' }), { ok: false });
+  assert.deepEqual(await wc.handlers.get('kalender:aktion')({ senderFrame: wc.mainFrame }, { aktion: 'erneut' }), { ok: false });
 });
 
 test('Push geht an die Ansicht, nach detach nicht mehr; Handler sind entfernt', () => {
