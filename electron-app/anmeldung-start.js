@@ -18,7 +18,7 @@
 const path = require('node:path');
 const einstellungenLesen = require('./zugang-einstellungen').lesen;
 const { verborgeneBereiche, startBereich, mitRolle } = require('./zugang-bereiche');
-const { MARKENFAEHIG } = require('./marken');
+const { markenfaehigeListe } = require('./marken');
 
 const KEIN_KONTO = Object.freeze({ an: false, mail: '', organisation: '' });
 const KEINE_MARKE = Object.freeze({ an: false, slug: '', name: '', liste: Object.freeze([]), anlegen: false });
@@ -192,8 +192,11 @@ function markeMenueVorlage({ zustand, tun = {} }) {
   return zeilen;
 }
 
-/** What the main window learns about the brand (marke:zustand): einrichten().marke() and the brand-aware spaces. */
-function markeFuerSeite(marke, markenfaehig = MARKENFAEHIG) {
+/**
+ * What the main window learns about the brand (marke:zustand): einrichten().marke() and the brand-aware spaces
+ * (marken.js markenfaehigeListe, the same list the spaces go by).
+ */
+function markeFuerSeite(marke, markenfaehig = markenfaehigeListe()) {
   const m = marke && marke.an ? marke : KEINE_MARKE;
   return {
     an: m.an === true,

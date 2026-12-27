@@ -21,7 +21,7 @@ const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } 
 const { adresseVon } = require('./zugang-einstellungen');
 const { erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
-const { MARKENFAEHIG, markenfaehig } = require('./marken');
+const { SALES_SCHALTER, markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -44,6 +44,15 @@ const EXTERNAL_SPACES = Object.freeze([
     // environment, like the address. The pages of a space are its own business and are not
     // written into this repository. Without the list no path is taken.
     pathsEnv: 'SALES_UI_PATHS',
+    // SALES_ANMELDUNG=an: the service takes the sign-in of the app (resolveSpaces makes it `anmeldung: true`)
+    // and follows the active brand (marken.js). Any other value: the tab keeps the sign-in of its own page.
+    anmeldungEnv: SALES_SCHALTER,
+    // The documents and pictures its pages link to in a new window (inDerAnsicht). They only read. A fixed
+    // list in the code, not a setting: it decides what a new window may load with the sign-in of the app.
+    fensterPfade: new RegExp('^/(?:medien/datei/[^/]+'
+      + '|termine/[^/]+/bild/[0-9a-f-]{36}\\.jpg'
+      + '|marketing/entwurf/[^/]+/vorschau'
+      + '|freigaben/bewerbung/[^/]+/(?:anschreiben|portal/bewerbung)\\.pdf)$'),
     agent: { name: 'Sales', slug: 'sales', role: 'Kontakte, Post, Termine' },
   },
   {
@@ -163,7 +172,8 @@ function addressOf(space, env) {
 
 /**
  * The spaces with their resolved address ('' when none is configured). A space with `urlPfad` gets
- * that page on the origin of its urlEnv (the address names a service, not the page). The custom
+ * that page on the origin of its urlEnv (the address names a service, not the page). A space with
+ * `anmeldungEnv` is marked `anmeldung` only while that switch says `an`. The custom
  * spaces of the extra file (custom-spaces.js) follow the listed ones; without the file nothing is added.
  */
 function resolveSpaces(env = process.env, logger = console) {
@@ -172,6 +182,7 @@ function resolveSpaces(env = process.env, logger = console) {
     url: addressOf(space, env),
     file: space.localPage ? path.join(__dirname, space.localPage) : '', // a page shipped with the app
     paths: space.pathsEnv ? parsePaths(env[space.pathsEnv]) : [],
+    ...(space.anmeldungEnv && schalterAn(env, space.anmeldungEnv) ? { anmeldung: true } : {}),
   }));
   if (!customCache.has(env)) customCache.set(env, readCustom(env, logger));
   return [...listed, ...structuredClone(customCache.get(env))];
@@ -316,10 +327,11 @@ const OWN_MACHINE = ['127.0.0.1', 'localhost', '[::1]'];
  * Every other space keeps its key as before (art 'schluessel').
  *
  * marke: () => the slug of the active brand ('' while there is none), or null. A space with the sign-in
- * that is brand-aware (marken.js, `markenfaehig` defaults to MARKENFAEHIG: Abrechnung, Portfolio, Coding, Marketing) also gets
+ * that is brand-aware (marken.js, `markenfaehig` defaults to markenfaehigeListe(env): Abrechnung, Portfolio, Coding,
+ * Marketing, and Sales with its switch) also gets
  * kopfOrganisation(): the slug for X-VibeMind-Organisation, read anew on every call. Never any other space.
  */
-function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = MARKENFAEHIG } = {}) {
+function authFor(space, env = process.env, bearer = null, logger = console, { marke = null, markenfaehig: liste = markenfaehigeListe(env) } = {}) {
   if (!space.url) return null;
   if (typeof bearer === 'function' && space.anmeldung) {
     const address = new URL(space.url);
@@ -501,6 +513,9 @@ function queryErlaubt(query) {
   return !QUERY_VERBOTEN.test(decoded);
 }
 
+/** An encoded ".", "/" or "\" in a path: a service that decodes it sees another path than the one checked here. */
+const KODIERTE_TRENNER = /%2e|%2f|%5c/i;
+
 /**
  * The tab a link belongs to: { id, pfad } when `text` is a full address of a page listed for one of
  * `spaces` (each { id, url, paths }), else null. A link clicked in the embedded Rowboat view then opens
@@ -526,7 +541,7 @@ function reiterFuerLink(text, spaces) {
   if (parts.length > 2) return null;
   const [rawUrl, query = null] = parts;
   if (query !== null && !queryErlaubt(query)) return null;
-  if (rawUrl.includes('\\') || /%2e|%2f|%5c/i.test(rawUrl)) return null;
+  if (rawUrl.includes('\\') || KODIERTE_TRENNER.test(rawUrl)) return null;
   const rawPath = rawUrl.replace(/^[a-z]+:\/\/[^/]*/i, '');
   if (rawPath.split('/').some((part) => part === '.' || part === '..')) return null;
   const pfad = `${link.pathname}${query !== null ? `?${query}` : ''}${link.hash}`;
@@ -634,6 +649,41 @@ function mitOrganisation(address, slug) {
   return url.href;
 }
 
+/**
+ * How long the check before loading waits for a space switched to the sign-in of the app (mitAppAnmeldung):
+ * its answer is a whole page, or a notice after its own wait for the access service. Others keep the 2 s.
+ */
+const PRUEFUNG_MIT_ANMELDUNG_MS = 15000;
+
+/** True for a space with a switch of its own (anmeldungEnv) that really gets the sign-in of the app (`auth` of authFor). */
+function mitAppAnmeldung(space, auth) {
+  return Boolean(space.anmeldungEnv && auth && auth.art === 'anmeldung');
+}
+
+/** An encoded control character, or an encoded "%" (a second decoding would give yet another path). */
+const KODIERTE_STEUERZEICHEN = /%[01]|%7f|%25/i;
+
+/**
+ * True when a new window (`details` of setWindowOpenHandler) opens in the view itself, with the sign-in of the
+ * app: a document or picture of the space (fensterPfade) on its own origin, asked for by a plain link. Electron
+ * does not say which frame asked. A foreign frame inside the page could ask too, so a referrer that is there
+ * must be the space's own. Sales sends none (Referrer-Policy: no-referrer), and neither does a sandboxed frame:
+ * then only the list decides, so nothing may stand there that does more than read.
+ */
+function inDerAnsicht({ url, referrer, postBody }, space, auth) {
+  if (!space.fensterPfade || postBody) return false;
+  try {
+    const target = new URL(url);
+    if (!/^https?:$/.test(target.protocol) || !auth.origins.includes(target.origin)) return false;
+    if (referrer && referrer.url && !auth.origins.includes(new URL(referrer.url).origin)) return false;
+    // The service decodes the path before it picks the page. A name that needs one of these goes to the browser.
+    if (KODIERTE_TRENNER.test(target.pathname) || KODIERTE_STEUERZEICHEN.test(target.pathname)) return false;
+    return space.fensterPfade.test(target.pathname);
+  } catch (_) {
+    return false;
+  }
+}
+
 class ExternalSpaceManager {
   constructor(mainWindow, dependencies = {}) {
     const { BrowserView, shell } = resolveElectronParts(dependencies, ['BrowserView', 'shell']);
@@ -662,7 +712,7 @@ class ExternalSpaceManager {
     // () => the slug of the active brand ('' while there is none), or null when the sign-in is off
     this._marke = typeof dependencies.marke === 'function' ? dependencies.marke : null;
     // the brand-aware spaces (marken.js); a list of its own only in tests
-    this._markenfaehig = Array.isArray(dependencies.markenfaehig) ? dependencies.markenfaehig : MARKENFAEHIG;
+    this._markenfaehig = Array.isArray(dependencies.markenfaehig) ? dependencies.markenfaehig : markenfaehigeListe(this._env);
     this.spaces = new Map(resolveSpaces(this._env, this._log).map((space) => [space.id, space]));
     this.views = new Map();   // id -> { view, result }
     this.visibleId = null;
@@ -797,7 +847,16 @@ class ExternalSpaceManager {
     const space = this.spaces.get(id);
     const entry = this.views.get(id);
     entry.result = null;
-    return loadOverlay(entry.view.webContents, { space: space.label, targets: this._targets(space), logName: space.custom ? space.id : undefined, hint: space.hint },
+    // An older check may end after a newer load (a brand switch, "Start"): it finds its view gone, so it
+    // neither reports a result nor puts its page or status card over the newer one.
+    const lauf = entry.lauf = (entry.lauf || 0) + 1;
+    const contents = entry.view.webContents;
+    const ansicht = {
+      isDestroyed: () => entry.lauf !== lauf || Boolean(contents.isDestroyed && contents.isDestroyed()),
+      loadURL: (url) => contents.loadURL(url),
+      loadFile: (file) => contents.loadFile(file),
+    };
+    return loadOverlay(ansicht, { space: space.label, targets: this._targets(space), logName: space.custom ? space.id : undefined, hint: space.hint },
       { ...this._overlayDeps, onResult: (result) => { entry.result = result; } });
   }
 
@@ -829,6 +888,14 @@ class ExternalSpaceManager {
     // The brand goes as the view sends it (mainHeaders): whenever one is active, with or without a sign-in value.
     const slug = ownOrigin && auth.kopfOrganisation ? auth.kopfOrganisation() : '';
     if (slug) target.headers = { ...(target.headers || {}), [KOPF_ORGANISATION]: slug };
+    // A space switched to the sign-in of the app explains a refusal on a page of its own (checkOverlayTarget).
+    if (space.anmeldungEnv && space.anmeldung) target.hinweisErlaubt = true;
+    // With the sign-in the check builds the whole start page there and asks the access service: give it longer.
+    if (mitAppAnmeldung(space, auth)) {
+      target.timeoutMs = PRUEFUNG_MIT_ANMELDUNG_MS;
+      const landing = this._landing.get(space.id);
+      if (landing) landing.wartet = true; // counts from the first page that arrives (_remember), not from here
+    }
     return [target];
   }
 
@@ -882,11 +949,15 @@ class ExternalSpaceManager {
 
   _create(id) {
     const space = this.spaces.get(id);
+    const auth = this._auth(space);
+    const appAnmeldung = mitAppAnmeldung(space, auth);
     const webPreferences = {
       partition: `persist:space-${id}`, // each space keeps its own sign-in
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // its new windows open in this view (setWindowOpenHandler below): a PDF needs the viewer of the browser
+      ...(appAnmeldung ? { plugins: true } : {}),
     };
     // Only a page shipped with the app gets a bridge; a remote page never does.
     if (space.file && space.preload) webPreferences.preload = path.join(__dirname, space.preload);
@@ -900,7 +971,6 @@ class ExternalSpaceManager {
       applyVibeMindLook(view.webContents, space.id, { extraCss: space.look, accentRgb: rgbOf(space.color),
         logger: { warn: (m) => this._log.log(m) } });
     }
-    const auth = this._auth(space);
     if (auth) {
       // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
       // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
@@ -930,14 +1000,27 @@ class ExternalSpaceManager {
         if (stayOn.includes(target.origin)) return;
         event.preventDefault();
         if (target.protocol === 'http:' || target.protocol === 'https:') this.shell.openExternal(url);
+        // a mail link of a space switched to the sign-in of the app: to the mail program, as without the switch
+        else if (appAnmeldung && target.protocol === 'mailto:') Promise.resolve(this.shell.openExternal(url)).catch(() => {});
       };
       view.webContents.on('will-navigate', stay);
       view.webContents.on('will-redirect', stay); // a server redirect is a navigation too
     }
-    view.webContents.setWindowOpenHandler(({ url }) => {
+    view.webContents.setWindowOpenHandler((details) => {
+      const { url, referrer } = details;
       // only a web address goes to the browser; file:, javascript:, protocol handlers are denied unopened
       let target = null;
       try { target = new URL(url); } catch (_) { /* not an address */ }
+      // A PDF or picture of its own needs the sign-in of the app, which the browser does not have. It opens in
+      // this view; "Zurück" in the bar leads back. A download ends the load with an error.
+      if (appAnmeldung && inDerAnsicht(details, space, auth)) {
+        const options = referrer && referrer.url ? { httpReferrer: referrer } : undefined;
+        // The person asked for it: no landing of the page by itself, so the bar with "Zurück" shows at once.
+        const landing = this._landing.get(id);
+        if (landing) Object.assign(landing, { until: -Infinity, wartet: false });
+        Promise.resolve(view.webContents.loadURL(url, options)).catch(() => {});
+        return { action: 'deny' };
+      }
       if (target && (target.protocol === 'http:' || target.protocol === 'https:')) this.shell.openExternal(url);
       return { action: 'deny' };
     });
@@ -952,7 +1035,15 @@ class ExternalSpaceManager {
         });
       }
     });
-    view.webContents.on('did-navigate', (_event, url) => { if (!current()) return; this._remember(id); this._navigated(id, url); this._reportBar(id); });
+    view.webContents.on('did-navigate', (_event, url, code) => {
+      if (!current()) return;
+      const entry = this.views.get(id);
+      // after a notice the page itself came through (Ctrl+R, a link in the notice): no longer a notice
+      if (entry.result && entry.result.hinweis && code >= 200 && code < 400) entry.result = { ok: true, target: entry.result.target };
+      this._remember(id);
+      this._navigated(id, url);
+      this._reportBar(id);
+    });
     view.webContents.on('did-navigate-in-page', () => { if (!current()) return; this._remember(id); this._reportBar(id); });
     // A page that broke after it had loaded (its process gone, or a later main-frame load failed)
     // is loaded afresh on the next show or reload (entry.broken; entry.result stays what the last
@@ -1013,8 +1104,8 @@ class ExternalSpaceManager {
       // The Events cookie lasts 12 hours: on opening after that, sign in again, then load.
       this._issued.delete(id);
       this._ready.set(id, this._signIn(space, entry.view).then(() => { this._startLoad(id); }));
-    } else if ((entry.result && !entry.result.ok) || entry.broken || this._pathOnOpen.has(id)) {
-      this._startLoad(id); // a status card: look again, the service may be up now; or a path is waiting
+    } else if ((entry.result && (!entry.result.ok || entry.result.hinweis)) || entry.broken || this._pathOnOpen.has(id)) {
+      this._startLoad(id); // a status card or a notice of the service: look again, it may be up now; or a path is waiting
     }
     this.mainWindow.setBrowserView(entry.view);
     // The chat column goes on top of the page, on the right (a window that holds one view only gets none).
@@ -1062,6 +1153,10 @@ class ExternalSpaceManager {
     const entry = this.views.get(id);
     const contents = entry && entry.view.webContents;
     const landing = this._landing.get(id);
+    if (landing && landing.wartet && entry && entry.result) { // the check is over: this page is its first
+      landing.wartet = false;
+      landing.until = this._now() + LANDING_MS;
+    }
     if (landing && contents && typeof contents.getURL === 'function' && this._now() <= landing.until) {
       const place = placeOf(contents.getURL());
       if (place && !landing.places.includes(place)) landing.places.push(place);
@@ -1160,10 +1255,11 @@ class ExternalSpaceManager {
       this._pathOnOpen.set(id, target);
       return true;
     }
-    // A status card means the service is not there; the next opening tries the path again.
-    if (entry.result && !entry.result.ok) {
+    // A status card means the service is not there, a notice that it refuses; the next opening tries the path again.
+    if (entry.result && (!entry.result.ok || entry.result.hinweis)) {
       this._pathOnOpen.set(id, target);
     } else {
+      this._pathOnOpen.delete(id); // an older path that waited must not replace this one on the next opening
       this._wanted.set(id, { target, detour: '' });
       entry.broken = false; // a new load of the page; if it fails, did-fail-load marks it again
       entry.view.webContents.loadURL(target);

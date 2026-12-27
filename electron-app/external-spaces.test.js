@@ -839,6 +839,392 @@ test('authFor: Abrechnung, Portfolio and the Coding page get the active brand on
     assert.equal(authFor(spaces.find((s) => s.id === 'abrechnung'), env, null, { log() {} }, { marke }), null, 'sign-in off: nothing at all');
 });
 
+// ---- Sales: the sign-in of the app and the active brand, only with SALES_ANMELDUNG=an ----
+
+const SALES_ENV = { SALES_UI_URL: 'https://sales.example.test/', SALES_ANMELDUNG: 'an' };
+const salesOf = (env) => resolveSpaces(env).find((s) => s.id === 'sales');
+
+function salesAnmeldungManager({ env = SALES_ENV, bearer = () => 'a1', slug = 'markeb' } = {}) {
+    const electron = fakeElectron();
+    const log = lines();
+    const state = { slug, loads: [] };
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: log, env, bearer, marke: () => state.slug,
+    });
+    manager._load = (id) => { state.loads.push([id, manager._targets(manager.spaces.get(id))[0]]); manager.views.get(id).result = { ok: true }; };
+    return { electron, log, manager, state };
+}
+
+test('Sales ohne Schalter: keine Anmeldung, keine Marke, kein Hinweis, die Ansicht bleibt frei', () => {
+    for (const wert of [undefined, '', 'aus', 'ja', '1']) {
+        const env = { ...SALES_ENV, SALES_ANMELDUNG: wert };
+        assert.equal(salesOf(env).anmeldung, undefined, String(wert));
+        assert.equal(authFor(salesOf(env), env, () => 'a1', { log() {} }, { marke: () => 'markeb' }), null, String(wert));
+        const { electron, log, manager, state } = salesAnmeldungManager({ env });
+        manager.show('sales');
+        assert.equal(electron.made[0].hooks.length, 0, 'no header hook');
+        assert.equal(electron.made[0].webContents.handlers['will-navigate'], undefined, 'no rule to stay on the origin');
+        assert.equal(electron.made[0].webContents.handlers['will-redirect'], undefined);
+        assert.deepEqual(state.loads, [['sales', { kind: 'url', url: 'https://sales.example.test/', expectTitle: undefined }]]);
+        assert.deepEqual(manager.neuLadenMarkenfaehig(), [], 'a brand switch does not touch it');
+        assert.doesNotMatch(log.list.join(' '), /mitgegeben/);
+    }
+});
+
+test('Sales mit Schalter: Anmeldung und Marke an den eigenen Ursprung, je Anfrage frisch, auch in der Vorpruefung', () => {
+    let wert = 'a1';
+    const { electron, log, manager, state } = salesAnmeldungManager({ env: { ...SALES_ENV, SALES_ANMELDUNG: ' AN ' }, bearer: () => wert });
+    const own = 'https://sales.example.test/kontakte';
+    manager.show('sales');
+    const view = electron.made[0];
+    const send = (details) => { let sent; view.hooks[0].handler({ resourceType: 'xhr', requestHeaders: {}, ...details }, (r) => { sent = r; }); return sent.requestHeaders; };
+    const vonDort = { webContents: { getURL: () => own }, frame: { url: own } };
+
+    assert.deepEqual(state.loads[0][1].headers, { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' }, 'the check before loading carries both');
+    assert.equal(state.loads[0][1].hinweisErlaubt, true);
+    assert.equal(view.hooks.length, 1);
+    assert.ok(view.hooks[0].filter.urls.every((url) => /^(https|wss):\/\/sales\.example\.test\//.test(url)), 'only the own origin is hooked');
+    assert.deepEqual(send(vonDort), { Authorization: 'Bearer a1', 'X-VibeMind-Organisation': 'markeb' });
+    wert = 'a2';
+    state.slug = 'markec';
+    assert.deepEqual(send(vonDort), { Authorization: 'Bearer a2', 'X-VibeMind-Organisation': 'markec' }, 'read anew on every request');
+    assert.deepEqual(send({ webContents: { getURL: () => 'https://fremd.example.test/' } }), {}, 'a foreign page gets nothing');
+
+    let stopped = false;
+    view.webContents.handlers['will-navigate']({ preventDefault: () => { stopped = true; } }, 'https://fremd.example.test/');
+    assert.equal(stopped, true, 'a view with the sign-in stays on its origin');
+    assert.doesNotMatch(log.list.join(' '), /a1|a2|example\.test/);
+});
+
+test('Sales mit Schalter: nicht ueber http an einen anderen Rechner, und nichts bei ausgeschalteter Anmeldung', () => {
+    const log = lines();
+    const offen = { SALES_UI_URL: 'http://sales.example.test/', SALES_ANMELDUNG: 'an' };
+    assert.equal(authFor(salesOf(offen), offen, () => 'a1', log, { marke: () => 'markeb' }), null);
+    assert.equal(log.list.length, 1, 'one line in the log');
+    assert.match(log.list[0], /Sales/);
+    assert.doesNotMatch(log.list[0], /example\.test|:\/\/|a1|markeb/, 'no address, no value');
+
+    const { electron, manager, state } = salesAnmeldungManager({ bearer: null });
+    manager.show('sales');
+    assert.equal(electron.made[0].hooks.length, 0, 'sign-in of the app off: no hook');
+    assert.equal(state.loads[0][1].headers, undefined, 'and the check sends nothing');
+});
+
+test('neuLadenMarkenfaehig laedt Sales nur mit Schalter; eine eigene Liste bleibt', () => {
+    const { manager, state } = salesAnmeldungManager();
+    manager.show('sales');
+    state.slug = 'markec';
+    assert.deepEqual(manager.neuLadenMarkenfaehig(), ['sales']);
+    assert.equal(state.loads.at(-1)[1].headers['X-VibeMind-Organisation'], 'markec');
+
+    const eigene = authFor(salesOf(SALES_ENV), SALES_ENV, () => 'a1', { log() {} }, { marke: () => 'markeb', markenfaehig: ['marketing'] });
+    assert.equal(eigene.kopfOrganisation, undefined, 'a list handed in without Sales: no brand');
+});
+
+test('hinweisErlaubt gilt nur fuer einen Space mit eigenem Schalter, nicht fuer Marketing', () => {
+    const { manager, state } = salesAnmeldungManager({ env: { ...SALES_ENV, MARKETING_UI_URL: 'https://marketing.example.test/mockup/' } });
+    manager.show('marketing');
+    assert.equal(state.loads[0][1].hinweisErlaubt, undefined);
+});
+
+/**
+ * Sales with the real check before loading; `dienst.status` is what the service answers (not 200: with its notice).
+ * `dienst.nach`: how long it takes, on `dienst.uhr`; with a mocked AbortSignal.timeout (uhrStattZeit) no real time passes.
+ */
+function salesMitDienst(status, { env = {}, bearer = () => 'a1' } = {}) {
+    const electron = fakeElectron();
+    const dienst = { status, nach: 0, uhr: 0 };
+    const meldungen = [];
+    const geladen = [];
+    electron.window.webContents.send = (_kanal, nachricht) => meldungen.push(nachricht);
+    const manager = new ExternalSpaceManager(electron.window, {
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, bearer, marke: () => 'markeb', now: () => dienst.uhr,
+        env: { ...SALES_ENV, SALES_UI_PATHS: '/kontakte', ...env },
+        overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: async (url, { signal }) => {
+            dienst.uhr += Math.min(dienst.nach, signal.grenze || Infinity);
+            if (signal.grenze <= dienst.nach) throw new DOMException('zu spaet', 'TimeoutError');
+            return { ok: dienst.status === 200, status: dienst.status, url, headers: new Headers(dienst.status === 200 ? {} : { 'X-VibeMind-Hinweis': '1' }) };
+        } },
+    });
+    let laden = null;
+    const original = manager._load.bind(manager);
+    manager._load = (id) => { manager.views.get(id).view.webContents.loadURL = async (url) => { geladen.push(url); }; laden = original(id); return laden; };
+    const zeigen = async () => { manager.show('sales'); await laden; };
+    return { manager, electron, dienst, meldungen, geladen, zeigen, ergebnis: () => manager.views.get('sales').result, handlers: () => electron.made[0].webContents.handlers };
+}
+
+/** The limit of the check becomes a plain number on the signal: salesMitDienst compares it with its own clock. */
+const uhrStattZeit = (t) => t.mock.method(AbortSignal, 'timeout', (ms) => ({ grenze: ms }));
+
+test('Sales: ein Hinweis des Dienstes bleibt auf dem Schirm und wird keine Karte', async () => {
+    const { manager, meldungen, geladen, zeigen, handlers } = salesMitDienst(403);
+    await zeigen();
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 403);
+    handlers()['did-finish-load']();
+    assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL], 'the page of the service, no card');
+    assert.equal(manager.views.get('sales').broken, false);
+    assert.equal(meldungen.find((m) => m.type === 'external_space_status').status, 'ready');
+});
+
+test('Sales: nach einem Hinweis fragt das erneute Oeffnen den Dienst wieder, eine gute Seite bleibt stehen', async () => {
+    const { dienst, geladen, zeigen, ergebnis, handlers } = salesMitDienst(503);
+    const start = SALES_ENV.SALES_UI_URL;
+    await zeigen();
+    handlers()['did-navigate']({}, start, 503);
+    assert.equal(ergebnis().hinweis, true);
+    await zeigen();
+    assert.deepEqual(geladen, [start, start], 'still refused: asked again');
+    assert.equal(ergebnis().hinweis, true);
+
+    dienst.status = 200;
+    await zeigen();
+    assert.deepEqual(geladen, [start, start, start], 'the service is back: loaded again');
+    assert.deepEqual(ergebnis(), { ok: true, target: start }, 'the marker is gone');
+    await zeigen();
+    assert.equal(geladen.length, 3, 'a good page is not loaded again');
+});
+
+test('Sales: kommt die Seite nach einem Hinweis von selbst wieder (Strg+R), bleibt sie beim erneuten Oeffnen stehen', async () => {
+    const { geladen, zeigen, ergebnis, handlers } = salesMitDienst(503);
+    await zeigen();
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 503);
+    handlers()['did-navigate']({}, SALES_ENV.SALES_UI_URL, 200);
+    assert.deepEqual(ergebnis(), { ok: true, target: SALES_ENV.SALES_UI_URL });
+    await zeigen();
+    assert.equal(geladen.length, 1);
+});
+
+test('Sales: ein Pfad waehrend eines Hinweises wird beim naechsten Oeffnen geladen, geprueft wie bei einer Karte', async () => {
+    const { manager, dienst, geladen, zeigen } = salesMitDienst(503);
+    await zeigen();
+    dienst.status = 200;
+    assert.equal(manager.goTo('sales', '/kontakte'), true);
+    assert.equal(geladen.length, 1, 'not past the check');
+    await zeigen();
+    assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL, 'https://sales.example.test/kontakte']);
+});
+
+test('Sales: ein Hinweis nach 3 s wird mit Schalter noch angenommen, sonst bleiben es 2 s', async (t) => {
+    uhrStattZeit(t);
+    const mit = salesMitDienst(503);
+    mit.dienst.nach = 3000;
+    await mit.zeigen();
+    assert.equal(mit.ergebnis().hinweis, true);
+    assert.deepEqual(mit.geladen, [SALES_ENV.SALES_UI_URL], 'the notice, no card');
+
+    mit.dienst.nach = 15000;
+    await mit.zeigen();
+    assert.equal(mit.ergebnis().reason, 'keine Antwort in 15000 ms', 'the wait has an end');
+
+    const alt = [
+        ['switch off', { env: { SALES_ANMELDUNG: '' } }],
+        ['sign-in of the app off', { bearer: null }],
+        ['no sign-in over http to another machine', { env: { SALES_UI_URL: 'http://sales.example.test/' } }],
+    ];
+    for (const [fall, optionen] of alt) {
+        const ohne = salesMitDienst(200, optionen);
+        ohne.dienst.nach = 3000;
+        await ohne.zeigen();
+        assert.equal(ohne.ergebnis().reason, 'keine Antwort in 2000 ms', fall);
+    }
+});
+
+test('Sales: die laengere Pruefung verkuerzt das Ankommen nicht; ohne Schalter zaehlt es ab dem Start', async (t) => {
+    uhrStattZeit(t);
+    const start = SALES_ENV.SALES_UI_URL;
+    const s = salesMitDienst(200);
+    s.dienst.nach = 8000;
+    await s.zeigen();
+    let hier = `${start}kalender`;
+    s.electron.made[0].webContents.getURL = () => hier;
+    const leiste = () => s.meldungen.filter((m) => m.type === 'external_space_nav').at(-1).verlassen;
+    s.dienst.uhr += 7000;       // the page itself is as slow as its check
+    s.handlers()['did-navigate']({}, hier, 200);
+    assert.equal(leiste(), false, 'sent on to its start page by the service: no bar');
+    s.dienst.uhr += 5001;
+    hier = `${start}kontakte`;
+    s.handlers()['did-navigate']({}, hier, 200);
+    assert.equal(leiste(), true, 'a page the person opened later');
+
+    const ohne = salesMitDienst(200, { env: { SALES_ANMELDUNG: '' } });
+    await ohne.zeigen();
+    ohne.electron.made[0].webContents.getURL = () => `${start}kalender`;
+    ohne.dienst.uhr += 5001;
+    ohne.handlers()['did-navigate']({}, `${start}kalender`, 200);
+    assert.equal(ohne.meldungen.filter((m) => m.type === 'external_space_nav').at(-1).verlassen, true, 'as before');
+});
+
+test('Sales: ein Dokument kurz nach dem Laden zaehlt nicht als Ankommen, Zurueck fuehrt zur Seite', async (t) => {
+    uhrStattZeit(t);
+    const start = SALES_ENV.SALES_UI_URL;
+    const s = salesMitDienst(200);
+    await s.zeigen();
+    const view = s.electron.made[0];
+    const verlauf = [start];
+    let stelle = 0;
+    Object.assign(view.webContents, { getURL: () => verlauf[stelle], getActiveIndex: () => stelle, canGoBack: () => stelle > 0, goToIndex: (i) => { stelle = i; } });
+    s.handlers()['did-navigate']({}, start, 200);
+    const leiste = () => { const { verlassen, zurueck } = s.meldungen.filter((m) => m.type === 'external_space_nav').at(-1); return { verlassen, zurueck }; };
+    assert.deepEqual(leiste(), { verlassen: false, zurueck: false });
+
+    s.dienst.uhr += 2000;
+    const pdf = `${start}medien/datei/a.pdf`;
+    view.windowOpen({ url: pdf, referrer: { url: '' } });
+    assert.equal(s.geladen.at(-1), pdf);
+    verlauf.push(pdf);
+    stelle = 1;
+    s.handlers()['did-navigate']({}, pdf, 200);
+    assert.deepEqual(leiste(), { verlassen: true, zurueck: true });
+    assert.equal(s.manager.back('sales'), true);
+    assert.equal(view.webContents.getURL(), start);
+});
+
+test('eine alte Pruefung, die spaet scheitert, ersetzt die Seite eines neueren Ladens nicht', async () => {
+    for (const SALES_ANMELDUNG of ['an', '']) {
+        const electron = fakeElectron();
+        const pruefungen = [];
+        const geladen = [];
+        const manager = new ExternalSpaceManager(electron.window, {
+            BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, bearer: () => 'a1', marke: () => 'markeb',
+            env: { ...SALES_ENV, SALES_ANMELDUNG },
+            overlayDeps: { logger: { warn() {}, log() {} }, fetchImpl: () => new Promise((resolve, reject) => { pruefungen.push({ resolve, reject }); }) },
+        });
+        const laeufe = [];
+        const original = manager._load.bind(manager);
+        manager._load = (id) => { manager.views.get(id).view.webContents.loadURL = async (url) => { geladen.push(url); }; laeufe.push(original(id)); };
+        manager.show('sales');
+        manager.home('sales');
+        pruefungen[1].resolve({ ok: true, status: 200, url: SALES_ENV.SALES_UI_URL, headers: new Headers() });
+        await laeufe[1];
+        pruefungen[0].reject(new DOMException('zu spaet', 'TimeoutError'));
+        await laeufe[0];
+        assert.deepEqual(geladen, [SALES_ENV.SALES_UI_URL], 'no status card over the page');
+        assert.equal(manager.views.get('sales').result.ok, true);
+    }
+});
+
+test('Sales: ein wartender Weg ueberschreibt nach einem Hinweis keinen neueren', async () => {
+    const { manager, dienst, geladen, zeigen, ergebnis, handlers } = salesMitDienst(503, { env: { SALES_UI_PATHS: '/kontakte,/kalender' } });
+    const start = SALES_ENV.SALES_UI_URL;
+    await zeigen();
+    manager.goTo('sales', '/kontakte');              // waits: a notice is on screen
+    dienst.status = 200;
+    handlers()['did-navigate']({}, start, 200);      // the page came back by itself (Ctrl+R)
+    assert.deepEqual(ergebnis(), { ok: true, target: start });
+    manager.goTo('sales', '/kalender');
+    await zeigen();
+    assert.deepEqual(geladen, [start, `${start}kalender`], 'the newer path stays on screen');
+});
+
+/** Opens a space and gives what its view does with a new window and a navigation. */
+function salesFenster({ env = SALES_ENV, bearer, id = 'sales' } = {}) {
+    const { electron, manager } = salesAnmeldungManager({ env, ...(bearer === undefined ? {} : { bearer }) });
+    const geoeffnet = [];
+    const geladen = [];
+    manager.shell = { openExternal: async (url) => { geoeffnet.push(url); if (url.startsWith('mailto:')) throw new Error('kein Mailprogramm'); } };
+    manager.show(id);
+    const view = electron.made[0];
+    const optionen = [];
+    view.webContents.loadURL = async (url, option) => { geladen.push(url); optionen.push(option); throw new Error('ERR_ABORTED'); };   // a download ends a load this way
+    const gehen = (url) => { let gehalten = false; view.webContents.handlers['will-navigate']({ preventDefault: () => { gehalten = true; } }, url); return gehalten; };
+    return { view, geoeffnet, geladen, optionen, gehen, plugins: view.options.webPreferences.plugins };
+}
+
+test('Sales mit Schalter: ein neues Fenster auf der eigenen Adresse oeffnet in derselben Ansicht, fremde im Browser', async () => {
+    const { view, geoeffnet, geladen, plugins } = salesFenster();
+    assert.equal(plugins, true, 'the PDF viewer of the view');
+    const eigen = [
+        'https://sales.example.test/medien/datei/a%20b.pdf',
+        'https://sales.example.test/termine/uid%40kalender/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg',
+        'https://sales.example.test/marketing/entwurf/i1/vorschau?fassung=2&format=pdf',
+        'https://sales.example.test/freigaben/bewerbung/b1/anschreiben.pdf?fassung=1',
+        'https://sales.example.test/freigaben/bewerbung/b1/portal/bewerbung.pdf?lauf=l1',
+    ];
+    // Sales sends no referrer (Referrer-Policy: no-referrer): Electron then gives an empty one
+    for (const url of eigen) assert.deepEqual(view.windowOpen({ url, referrer: { url: '', policy: 'no-referrer' } }), { action: 'deny' }, url);
+    assert.deepEqual(geladen, eigen);
+    const fremd = ['https://fremd.example.test/', 'http://sales.example.test/', 'https://sales.example.test:8445/'];
+    for (const url of fremd) assert.deepEqual(view.windowOpen({ url }), { action: 'deny' }, url);
+    assert.deepEqual(geladen, eigen, 'another origin never loads here');
+    assert.deepEqual(geoeffnet, fremd);
+    for (const url of ['file:///C:/x.html', 'javascript:1', 'data:text/html,x', 'mailto:a@example.test', 'blob:https://sales.example.test/1', '']) {
+        assert.deepEqual(view.windowOpen({ url }), { action: 'deny' }, url);
+    }
+    assert.deepEqual([geladen, geoeffnet], [eigen, fremd], 'nothing else opens');
+    await new Promise((resolve) => setImmediate(resolve));     // the refused promises above are caught
+});
+
+test('Sales mit Schalter: nur Dokumente und Bilder oeffnen in der Ansicht, nie fuer einen fremden Verweisgeber', () => {
+    const pdf = 'https://sales.example.test/medien/datei/a.pdf';
+    // Without a referrer nobody can tell a frame from the page: every other own address stays with the browser.
+    const andere = ['/', '/freigaben', '/logout', '/post/mail/7', '/medien', '/medien/datei/', '/medien/datei/a/loeschen', '/termine/u1',
+        '/termine/u1/bild/x.jpg', '/marketing/entwurf/i1', '/marketing/entwurf/i1/vorschau/x', '/freigaben/bewerbung/b1/freigeben',
+        '/x/medien/datei/a.pdf', '/medien/datei/../../logout', '/weiter?ziel=/medien/datei/a.pdf'].map((p) => `https://sales.example.test${p}`);
+    const { view, geoeffnet, geladen, optionen } = salesFenster();
+    for (const url of andere) assert.deepEqual(view.windowOpen({ url, referrer: { url: '' } }), { action: 'deny' }, url);
+    assert.deepEqual([geladen, geoeffnet], [[], andere]);
+
+    geoeffnet.length = 0;
+    for (const url of ['https://fremd.example.test/', 'https://sales.example.test:8445/', 'about:srcdoc', 'kein url']) {
+        view.windowOpen({ url: pdf, referrer: { url, policy: 'origin' } });
+    }
+    view.windowOpen({ url: pdf, postBody: { data: [] } });
+    assert.deepEqual([geladen, geoeffnet], [[], Array(5).fill(pdf)], 'a foreign opener or a form: to the browser as before');
+
+    const referrer = { url: 'https://sales.example.test/medien', policy: 'origin' };
+    view.windowOpen({ url: pdf, referrer });
+    view.windowOpen({ url: pdf });
+    assert.deepEqual(geladen, [pdf, pdf], 'the own page, with and without a referrer');
+    assert.deepEqual(optionen, [{ httpReferrer: referrer }, undefined], 'a referrer goes along');
+});
+
+test('Sales mit Schalter: kodierte Trenner, Punkte, Steuerzeichen und doppelte Kodierung oeffnen nie in der Ansicht', () => {
+    // the service decodes the path before it picks its page: these could mean another one than the list
+    const { view, geoeffnet, geladen } = salesFenster();
+    const an = (pfad) => view.windowOpen({ url: `https://sales.example.test${pfad}`, referrer: { url: '' } });
+    const schlecht = ['/medien/datei/a%2Floeschen', '/medien/datei/a%2floeschen', '/medien/datei/a%2F..', '/medien/datei/..%2F..%2Flogout',
+        '/medien/datei/..%5c..%5Clogout', '/medien/datei/a%00.pdf', '/medien/datei/a.pdf%0A', '/medien/datei/a%1f', '/medien/datei/a%7F',
+        '/medien/datei/a%252Floeschen', '/medien/datei/100%25.pdf', '/medien/datei/a%2epdf', '/medien/datei/%2e%2e/%2e%2e/logout',
+        '/marketing/entwurf/i1%2Fx/vorschau', '/freigaben/bewerbung/b1%2Ffreigeben%2F/anschreiben.pdf',
+        '/termine/u%2F1/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg'];
+    schlecht.forEach(an);
+    assert.deepEqual(geladen, []);
+    assert.equal(geoeffnet.length, schlecht.length, 'to the browser as before');
+
+    const gut = ['/medien/datei/angebot-7.pdf', '/medien/datei/%C3%9Cbersicht%20M%C3%A4rz.pdf', '/medien/datei/Übersicht (2).pdf',
+        '/termine/uid%40kalender/bild/0f8fad5b-d9cb-469f-a165-70867728950e.jpg'];
+    gut.forEach(an);
+    assert.equal(geladen.length, gut.length, 'a plain name, an umlaut, a space');
+});
+
+test('ohne Anmeldung der App an Sales, und bei Marketing, bleiben neue Fenster und mailto wie bisher', () => {
+    const url = 'https://sales.example.test/medien/datei/a.pdf';
+    const marketing = 'https://marketing.example.test/bild.pdf';
+    const faelle = [
+        [{ env: { ...SALES_ENV, SALES_ANMELDUNG: 'aus' } }, url],
+        [{ bearer: null }, url],
+        [{ env: { ...SALES_ENV, MARKETING_UI_URL: 'https://marketing.example.test/mockup/' }, id: 'marketing' }, marketing],
+    ];
+    for (const [optionen, eigen] of faelle) {
+        const { view, geoeffnet, geladen, plugins, gehen } = salesFenster(optionen);
+        assert.equal(plugins, undefined);
+        view.windowOpen({ url: eigen });
+        assert.deepEqual([geoeffnet, geladen], [[eigen], []]);
+        if (optionen.id !== 'marketing') continue;
+        assert.equal(gehen('mailto:a@example.test'), true);
+        assert.equal(geoeffnet.length, 1, 'Marketing: a mailto link is held back as before');
+    }
+});
+
+test('Sales mit Schalter: ein mailto-Verweis geht an das Mailprogramm, sonst nichts Neues', async () => {
+    const { geoeffnet, gehen } = salesFenster();
+    assert.equal(gehen('mailto:a@example.test?subject=Hallo'), true);
+    assert.deepEqual(geoeffnet, ['mailto:a@example.test?subject=Hallo']);
+    for (const url of ['tel:+491', 'file:///C:/x.html', 'ms-msdt:x', 'kein url']) assert.equal(gehen(url), true, url);
+    assert.equal(geoeffnet.length, 1);
+    await new Promise((resolve) => setImmediate(resolve));
+});
+
 test('neuLadenMarkenfaehig forgets the places and the landing of the pages it loads again, only theirs', () => {
     const { manager, state } = markenManager({ liste: ['marketing'], slug: 'vibemind' });
     manager.show('marketing');

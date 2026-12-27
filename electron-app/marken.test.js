@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { MARKENFAEHIG, KURZNAME, markenfaehig, kurznameVorschlag } = require('./marken');
+const { MARKENFAEHIG, SALES_SCHALTER, KURZNAME, markenfaehig, markenfaehigeListe, kurznameVorschlag } = require('./marken');
 
 test('kurznameVorschlag: klein, Umlaute ausgeschrieben, nur a-z0-9, vorne keine Ziffer', () => {
     assert.equal(kurznameVorschlag('Marke Über 2'), 'markeueber2');
@@ -51,4 +51,18 @@ test('MARKENFAEHIG: genau Abrechnung, Portfolio, die Coding-Seite und Marketing,
     assert.equal(markenfaehig(undefined, ['marketing']), false);
     assert.equal(markenfaehig('marketing', null), false, 'no list: nothing is brand-aware');
     assert.equal(markenfaehig('marketing', ['abrechnung']), false, 'a list of its own without Marketing');
+});
+
+test('markenfaehigeListe: Sales nur beim Wert an von SALES_ANMELDUNG, sonst genau MARKENFAEHIG', () => {
+    const fest = ['abrechnung', 'portfolio', 'projects', 'marketing'];
+    assert.deepEqual([...markenfaehigeListe({})], fest);
+    for (const wert of ['ja', '1', 'true', 'aus', 'angemeldet', '', '   ', undefined]) {
+        assert.deepEqual([...markenfaehigeListe({ SALES_ANMELDUNG: wert })], fest, JSON.stringify(wert));
+    }
+    for (const wert of ['an', ' an ', 'AN', 'An\r']) {
+        assert.deepEqual([...markenfaehigeListe({ SALES_ANMELDUNG: wert })], [...fest, 'sales'], JSON.stringify(wert));
+    }
+    assert.deepEqual([...MARKENFAEHIG], fest, 'the fixed list stays as it is');
+    assert.equal(SALES_SCHALTER, 'SALES_ANMELDUNG');
+    assert.equal(require('./external-spaces').EXTERNAL_SPACES.find((s) => s.id === 'sales').anmeldungEnv, SALES_SCHALTER, 'one name for both');
 });
