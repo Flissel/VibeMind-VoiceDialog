@@ -904,6 +904,37 @@ class ExternalSpaceManager {
     return authFor(space, this._env, this._bearer, this._log, { marke: this._marke, markenfaehig: this._markenfaehig });
   }
 
+  /** The session of a space: each space keeps its own sign-in. */
+  _partition(id) { return `persist:space-${id}`; }
+
+  /**
+   * Sets the header hook of a space (`auth` of authFor) on its session. A session has one such hook: a later
+   * call replaces the earlier one, with the same rule.
+   */
+  _koepfeSetzen(session, auth) {
+    // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
+    // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
+    session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
+      callback({ requestHeaders: headersFor(details, auth) });
+    });
+  }
+
+  /**
+   * What a second view of a space needs to run in the session of its tab, also while there is no tab yet:
+   * { url, origins, partition, koepfe(session) }; koepfe sets the same header hook as the tab.
+   * Else { stand }: 'kein-zugang' (no such space, or not for this person), 'nicht-erreichbar' (the space does
+   * not get the sign-in of the app, see mitAppAnmeldung), 'andere-marke' (no active brand would go along: the
+   * service would fall back to its home brand).
+   */
+  zweiteAnsicht(id) {
+    if (!this.has(id)) return { stand: 'kein-zugang' };
+    const space = this.spaces.get(id);
+    const auth = this._auth(space);
+    if (!mitAppAnmeldung(space, auth)) return { stand: 'nicht-erreichbar' };
+    if (!auth.kopfOrganisation || !auth.kopfOrganisation()) return { stand: 'andere-marke' };
+    return { url: space.url, origins: auth.origins, partition: this._partition(id), koepfe: (session) => this._koepfeSetzen(session, auth) };
+  }
+
   /** The slug of the active brand, '' when there is none (or the sign-in is off). */
   _slug() {
     const slug = this._marke ? this._marke() : '';
@@ -952,7 +983,7 @@ class ExternalSpaceManager {
     const auth = this._auth(space);
     const appAnmeldung = mitAppAnmeldung(space, auth);
     const webPreferences = {
-      partition: `persist:space-${id}`, // each space keeps its own sign-in
+      partition: this._partition(id),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -972,11 +1003,7 @@ class ExternalSpaceManager {
         logger: { warn: (m) => this._log.log(m) } });
     }
     if (auth) {
-      // header() on every request: a renewed sign-in goes at once; '' (none right now) sets no header.
-      // A brand-aware space also gets the active brand (X-VibeMind-Organisation), read anew as well.
-      view.webContents.session.webRequest.onBeforeSendHeaders({ urls: auth.urls }, (details, callback) => {
-        callback({ requestHeaders: headersFor(details, auth) });
-      });
+      this._koepfeSetzen(view.webContents.session, auth);
       this._log.log(`[ExternalSpaces] ${space.label}: ${auth.art === 'anmeldung' ? 'Anmeldung' : `Schluessel aus ${space.bearerEnv}`} wird mitgegeben`);
     }
     // The entry address gets the sign-in, and only the page load to exactly that address (no query
