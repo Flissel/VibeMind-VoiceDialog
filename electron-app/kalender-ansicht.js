@@ -6,7 +6,9 @@
  *   Electron kennt je Sitzung nur einen davon, er wird hier nie selbst gesetzt und nie entfernt;
  * - Electron regelt Rechte, Anfragen und Downloads nur je Sitzung. Die Hoerer sitzen deshalb an der Sitzung und
  *   entscheiden nach der Nummer der Ansicht; fuer jede andere Ansicht antworten sie wie Electron ohne Hoerer. Sie
- *   bestehen nur, solange es eine Kalender-Ansicht gibt;
+ *   bestehen nur, solange es eine Kalender-Ansicht gibt. Grenze: Anfragen eines Shared oder Service Workers tragen keine
+ *   Nummer und sind von denen des Reiters nicht zu unterscheiden, der Filter laesst sie durch. Einen Worker koennten nur
+ *   Dateien von Sales selbst starten (die Seite erlaubt mit script-src 'self' keine anderen Skripte), und Sales nutzt keinen;
  * - als Seite nur /kalender mit genau einem rahmen=ohne, dazu ihre Bestandteile; keine Unterrahmen, keine Fenster;
  * - auf den Schirm kommt sie erst, wenn die Antwort 2xx war und die Seite sich als Fassung ohne Rahmen ausweist
  *   (<body class="ohne-rahmen">). Alles andere schliesst sie und wird als ein Wort gemeldet (KALENDER_STAENDE).
@@ -22,6 +24,9 @@ const KALENDER_ARG = '--vibemind-kalender';
 const KALENDER_SCHALTER = 'ROWBOAT_KALENDER';
 const KALENDER_STAENDE = Object.freeze(['laedt', 'da', 'andere-marke', 'kein-zugang', 'anmelden', 'nicht-erreichbar', 'veraltet']);
 const LADE_FRIST_MS = 15000;
+// Nur fuer eine haengende Seite; sonst dauert das Entladen wenige Millisekunden, und die Ansicht ist schon vom Fenster.
+// Haengt sie laenger, wird sie trotzdem geschlossen; was sie dann beim Verlassen schickt, sieht der Filter nicht mehr.
+const ENTLADE_FRIST_MS = 5000;
 const SEITE_PFAD = '/kalender';
 const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
 // Punkt, Schraegstrich, Gegenschraegstrich, Prozent und Steuerzeichen, kodiert: der Dienst koennte daraus einen
@@ -106,8 +111,8 @@ function grundAus(koepfe) {
   return name ? String([].concat(koepfe[name])[0]).trim() : '';
 }
 
-// Sitzung -> { ansichten: Nummer -> Ansicht, download }. Auch eine schon geschlossene Ansicht bleibt eingetragen, bis
-// ihr webContents wirklich weg ist: bis dahin darf sie nichts mehr laden.
+// Sitzung -> { ansichten: Nummer -> Ansicht, download }. Eine geschlossene Ansicht bleibt eingetragen, bis ihre Seite
+// entladen und ihr webContents weg ist: so lange bricht der Filter jede ihrer Anfragen ab.
 const SITZUNGEN = new WeakMap();
 
 /** Traegt die Ansicht ein; mit der ersten kommen die Hoerer an die Sitzung. */
@@ -305,8 +310,10 @@ class KalenderAnsicht {
   }
 
   /**
-   * Nimmt die Ansicht sofort ab und schliesst ihren webContents gleich danach (der Anlass kann ein Rueckruf der Sitzung
-   * sein, in dem Electron ihn noch braucht). Bis er wirklich weg ist, sperrt der Filter alles, was er noch laden will.
+   * Nimmt die Ansicht sofort ab; entladen und geschlossen wird sie danach (der Anlass kann ein Rueckruf der Sitzung sein,
+   * in dem Electron den webContents noch braucht). Was eine Seite beim Verlassen noch schickt (pagehide mit sendBeacon oder
+   * keepalive), kaeme nach close() ohne Nummer an und ginge mit Anmeldung und neuer Marke hinaus. Darum wird sie erst
+   * durch eine leere Seite abgeloest, solange der Filter die Ansicht noch kennt.
    */
   _schliessen(v) {
     this.v = null;
@@ -317,12 +324,23 @@ class KalenderAnsicht {
     this._haengen(v, false);
     const { wc, session, nummer } = v;
     if (!wc) return;
-    setImmediate(() => {
+    setImmediate(async () => {
       const austragen = () => sperrenAb(session, nummer);
+      wc.once('destroyed', austragen);
+      await this._entladen(wc);
       try { if (!wc.isDestroyed()) wc.close(); } catch { /* schon zu */ }
       if (wc.isDestroyed()) austragen();
-      else wc.once('destroyed', austragen);
     });
+  }
+
+  /** Loest die Seite durch eine leere ab und wartet darauf, hoechstens ENTLADE_FRIST_MS. */
+  async _entladen(wc) {
+    let wecker = null;
+    const frist = new Promise((fertig) => { wecker = this.uhr.setTimeout(fertig, ENTLADE_FRIST_MS); });
+    try {
+      await Promise.race([wc.loadURL('about:blank'), frist]);
+    } catch { /* schon weg oder abgebrochen: gleich schliessen */ }
+    this.uhr.clearTimeout(wecker);
   }
 }
 

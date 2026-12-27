@@ -257,3 +257,83 @@ test('das Modul enthält nichts, was die Sitzung leert', () => {
   const quelle = fs.readFileSync(path.join(__dirname, 'kalender-ansicht.js'), 'utf8');
   assert.doesNotMatch(quelle, /clearStorageData|clearCache|clearAuthCache|setProxy|cookies\.(remove|set)|openExternal/);
 });
+
+// ---- Ergänzungen nach der Prüfung ----
+
+test('Schließen entlädt die Seite, solange der Filter sie noch kennt; eine hängende Seite hält es nur bis zur Frist auf', async () => {
+  for (const haengt of [false, true]) {
+    const h = aufbau();
+    const wc = h.oeffnen();
+    await h.antwort(wc);
+    let fertig;
+    wc.loadURL = (url) => { wc.geladen.push(url); return new Promise((r) => { fertig = r; }); };
+    h.ansicht.schliessen();
+    assert.deepEqual([h.fenster.ansichten.length, h.ansicht.offen()], [0, false], 'sofort vom Schirm');
+    assert.deepEqual([wc.geladen.at(-1), wc.zu], [SEITE, false], 'noch im Rückruf wird nichts entladen oder geschlossen');
+    await takt();
+    assert.deepEqual([wc.geladen.at(-1), wc.zu], ['about:blank', false]);
+    for (const resourceType of ['ping', 'xhr']) {
+      let r;
+      h.sitzung.h.vor({ webContentsId: wc.id, resourceType, url: `${S}/kalender/termine.json` }, (x) => { r = x; });
+      assert.equal(r.cancel, true, `${resourceType} beim Verlassen, auch auf einem sonst erlaubten Weg`);
+    }
+    if (haengt) h.uhr.wecker.fn(); else fertig();
+    await takt();
+    assert.deepEqual([wc.zu, h.sitzung.h.vor, h.uhr.wecker], [true, null, null]);
+    assert.deepEqual(h.staende, ['laedt', 'da']);
+  }
+});
+
+test('Neuladen: sofort vom Schirm, neu geprüft; fällt die Prüfung durch, wird gemeldet und geschlossen', async () => {
+  const h = aufbau();
+  const wc = h.oeffnen();
+  await h.antwort(wc);
+  wc.emit('did-navigate', {}, SEITE, 200);
+  assert.deepEqual([h.fenster.ansichten.length, h.ansicht.bereit(), h.ansicht.offen()], [0, false, true]);
+  assert.equal(h.uhr.wecker.ms, LADE_FRIST_MS, 'auch das Neuladen hat eine Frist');
+  h.ansicht.verbergen(false);
+  assert.equal(h.fenster.ansichten.length, 0, 'ungeprüft auch auf Zuruf nicht');
+  wc.emit('dom-ready');
+  await takt();
+  assert.deepEqual([h.fenster.ansichten.length, h.ansicht.bereit()], [1, true]);
+  wc.ohneRahmen = false;
+  await h.antwort(wc);
+  assert.deepEqual(h.staende, ['laedt', 'da', 'da', 'veraltet']);
+  await takt();
+  assert.deepEqual([h.fenster.ansichten.length, h.ansicht.offen(), wc.zu], [0, false, true]);
+});
+
+test('lassen sich die Kopfzeilen nicht setzen, wird nichts von Sales geladen', async () => {
+  const h = aufbau();
+  h.ansicht.oeffnen({
+    fenster: h.fenster, melden: (w) => h.staende.push(w), sprung() {}, legen() {},
+    zugang: { url: `${S}/`, origins: [S], partition: 'persist:space-sales', koepfe() { throw new Error('weg'); } },
+  });
+  await takt();
+  const wc = h.gemacht[0].webContents;
+  assert.deepEqual(h.staende, ['laedt', 'nicht-erreichbar']);
+  assert.deepEqual(wc.geladen.filter((url) => url !== 'about:blank'), []);
+  assert.deepEqual([h.ansicht.offen(), wc.zu, h.fenster.ansichten.length], [false, true, 0]);
+});
+
+test('verschwindet eine geschlossene Ansicht erst spät, bleibt sie gesperrt; ihr Ende nimmt der neuen nichts weg', async () => {
+  const h = aufbau();
+  const alt = h.oeffnen();
+  alt.close = () => {};
+  h.ansicht.schliessen();
+  await takt();
+  const abgebrochen = (wc, url = `${S}/kalender/termine.json`) => {
+    let r;
+    h.sitzung.h.vor({ webContentsId: wc.id, resourceType: 'xhr', url }, (x) => { r = x; });
+    return r.cancel === true;
+  };
+  assert.equal(abgebrochen(alt), true);
+  const neu = h.oeffnen();
+  await h.antwort(neu);
+  assert.deepEqual([abgebrochen(alt), abgebrochen(neu), abgebrochen(neu, `${S}/kontakte`)], [true, false, true]);
+  alt.zu = true;
+  alt.emit('destroyed');
+  assert.deepEqual([abgebrochen(neu), abgebrochen(neu, `${S}/kontakte`), h.sitzung.h.check(neu, 'media')], [false, true, false]);
+  assert.equal(h.sitzung.listenerCount('will-download'), 1);
+  assert.deepEqual([h.staende.at(-1), h.ansicht.bereit()], ['da', true]);
+});
