@@ -332,6 +332,7 @@ test('Neuladen: sofort vom Schirm, neu geprüft; fällt die Prüfung durch, wird
   await h.antwort(wc);
   wc.emit('did-navigate', {}, SEITE, 200);
   assert.deepEqual([h.fenster.ansichten.length, h.ansicht.bereit(), h.ansicht.offen()], [0, false, true]);
+  assert.deepEqual(h.staende, ['laedt', 'da', 'laedt'], 'der leere Bereich bekommt sein Wort');
   assert.equal(h.uhr.wecker.ms, LADE_FRIST_MS, 'auch das Neuladen hat eine Frist');
   h.ansicht.verbergen(false);
   assert.equal(h.fenster.ansichten.length, 0, 'ungeprüft auch auf Zuruf nicht');
@@ -340,9 +341,22 @@ test('Neuladen: sofort vom Schirm, neu geprüft; fällt die Prüfung durch, wird
   assert.deepEqual([h.fenster.ansichten.length, h.ansicht.bereit()], [1, true]);
   wc.ohneRahmen = false;
   await h.antwort(wc);
-  assert.deepEqual(h.staende, ['laedt', 'da', 'da', 'veraltet']);
+  assert.deepEqual(h.staende, ['laedt', 'da', 'laedt', 'da', 'laedt', 'veraltet']);
   await takt();
   assert.deepEqual([h.fenster.ansichten.length, h.ansicht.offen(), wc.zu], [0, false, true]);
+});
+
+test('lädt nur einmal gemeldet: eine zweite Navigation vor der Prüfung wiederholt das Wort nicht, eine Absage kommt allein', async () => {
+  const h = aufbau();
+  const wc = h.oeffnen();
+  await h.antwort(wc);
+  wc.emit('did-navigate', {}, SEITE, 200);
+  wc.emit('did-navigate', {}, SEITE, 200);
+  assert.deepEqual(h.staende, ['laedt', 'da', 'laedt']);
+  wc.emit('dom-ready');
+  await takt();
+  wc.emit('did-navigate', {}, SEITE, 500);
+  assert.deepEqual(h.staende, ['laedt', 'da', 'laedt', 'da', 'nicht-erreichbar']);
 });
 
 test('lassen sich die Kopfzeilen nicht setzen, wird nichts von Sales geladen', async () => {

@@ -140,6 +140,22 @@ test('wirft die Frage nach dem Zugang: nicht erreichbar, im Protokoll ein fester
   assert.doesNotMatch(zeilen[0], /kaputt|example/);
 });
 
+test('lädt nach da (Strg+R im Kalender): das Wort geht an Rowboat, nichts öffnet neu, danach liegt er wieder da', () => {
+  const h = aufbau();
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  const { melden, legen } = h.k.auftrag;
+  melden('da');
+  legen();
+  melden('laedt');
+  h.r.updateBounds();
+  h.r.kalenderLage('sichtbar', { ...FLAECHE, width: 700 });
+  assert.deepEqual([h.k.geoeffnet, h.k.geschlossen, h.k.bounds.width], [1, 0, 700]);
+  melden('da');
+  legen();
+  assert.equal(h.k.verborgen, false);
+  assert.deepEqual(h.staende(), ['laedt', 'da', 'laedt', 'da']);
+});
+
 test('ein Fehler bleibt stehen, bis jemand etwas tut', async () => {
   const h = aufbau();
   h.r.kalenderLage('sichtbar', FLAECHE);

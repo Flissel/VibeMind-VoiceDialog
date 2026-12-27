@@ -247,14 +247,16 @@ class KalenderAnsicht {
       return { action: 'deny' };
     });
     wc.on('did-navigate', nurOffen((_event, url, code) => {
-      // Eine neue Seite, auch nach Strg+R: bis zur Pruefung nicht auf dem Schirm.
+      // Eine neue Seite, auch nach Strg+R: bis zur Pruefung nicht auf dem Schirm, und Rowboat zeigt so lange „laedt“.
+      const war = v.bereit;
       v.seite += 1;
       v.code = code;
       v.bereit = false;
       this._haengen(v, false);
       const stand = seiteErlaubt(url, v.origins) ? standAusAntwort({ code, grund: '' }) : standAusZiel(url, v.origins);
-      if (stand) v.fehler(stand);
-      else this._frist(v);
+      if (stand) { v.fehler(stand); return; }
+      this._frist(v);
+      if (war) v.melden('laedt');
     }));
     wc.on('dom-ready', nurOffen(() => { if (v.code !== null) this._pruefen(v); }));
     wc.on('did-fail-load', nurOffen((_event, code, _text, _url, haupt) => {
