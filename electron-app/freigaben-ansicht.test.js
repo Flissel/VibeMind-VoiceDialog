@@ -45,9 +45,9 @@ function aufbau(...bauen) {
   const zugang = { url: `${S}/`, origins: [S], partition: 'persist:space-sales', koepfe: (s) => s.webRequest.onBeforeSendHeaders({}, koepfe) };
   const alle = bauen.map((neu) => {
     const ansicht = neu({ BrowserView, logger, uhr });
-    const a = { ansicht, staende: [], spruenge: [], wc: null };
+    const a = { ansicht, staende: [], spruenge: [], hinaus: [], wc: null };
     a.oeffnen = (ziel) => {
-      ansicht.oeffnen({ fenster, zugang, ziel, melden: (w) => a.staende.push(w), sprung: (u) => a.spruenge.push(u), legen: () => ansicht.verbergen(false) });
+      ansicht.oeffnen({ fenster, zugang, ziel, melden: (w) => a.staende.push(w), sprung: (u, hinaus) => { a.spruenge.push(u); if (hinaus) a.hinaus.push(u); }, legen: () => ansicht.verbergen(false) });
       a.view = gemacht.at(-1);
       a.wc = a.view.webContents;
       return a.wc;
@@ -204,4 +204,24 @@ test('jeder andere Klick geht an die App, auch Fenster und PDFs; keiner schließ
   assert.deepEqual(f.wc.fenster({ url: `${S}/freigaben` }), { action: 'deny' });
   assert.deepEqual(f.spruenge, [...andere, `${S}/freigaben`]);
   assert.deepEqual([f.wc.geladen.length, f.ansicht.bereit()], [1, true]);
+});
+
+test('nach außen darf nur ein Link in ein neues Fenster, https und nicht zu Sales; beim Kalender keiner', async () => {
+  const { f } = blatt();
+  await f.antwort(BLATT);
+  const fremd = 'https://fremd.example.test/pull/7?x=1#a';
+  assert.deepEqual(f.wc.fenster({ url: fremd }), { action: 'deny' });
+  assert.deepEqual(f.hinaus, [fremd]);
+  for (const url of ['http://fremd.example.test/', 'https://a:b@fremd.example.test/', 'mailto:ada@example.test', 'javascript:alert(1)', 'file:///C:/x', 'nichts', `${S}/kontakte/7`, `${S}/freigaben`]) f.wc.fenster({ url });
+  f.wc.fenster({ url: fremd, postBody: { data: [] } });
+  assert.equal(f.klick(fremd), false, 'ein Sprung im selben Fenster kann auch von der Seite kommen');
+  assert.equal(f.umleitung(fremd, false), false);
+  assert.equal(f.umleitung(fremd), false);
+  f.wc.fenster({ url: fremd });
+  assert.deepEqual(f.hinaus, [fremd], 'keine Umleitung, und eine geschlossene Ansicht öffnet nichts mehr');
+
+  const { alle: [kalender] } = aufbau((o) => new KalenderAnsicht(o));
+  kalender.oeffnen();
+  kalender.wc.fenster({ url: fremd });
+  assert.deepEqual([kalender.spruenge, kalender.hinaus], [[fremd], []]);
 });

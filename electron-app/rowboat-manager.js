@@ -25,7 +25,8 @@
  *
  * dependencies.freigaben (beide Modi) = dasselbe mit { ansicht: freigabeAnsicht(), liste: FreigabenListe } (freigaben.js):
  * die Liste der wartenden Freigaben fuer Rowboats Seite „Todos“ und das Freigabe-Blatt dazu. Rowboat nennt nur eine
- * Kennung, das Ziel kommt aus der Liste; der Zustand geht als Push freigaben:stand.
+ * Kennung, das Ziel kommt aus der Liste; der Zustand geht als Push freigaben:stand. `aussen(url)` oeffnet einen Link
+ * des Blatts im System-Browser (AnsichtBereich); der Kalender hat keines.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const {
@@ -578,6 +579,7 @@ class RowboatManager {
       ziel,
       reiter: () => anschluss.reiter(),
       sprung: (url) => this._zumSpaceReiter(url, 'sales', anschluss.link),
+      aussen: (url) => (anschluss.aussen ? anschluss.aussen(url) : false),
       melden: (stand) => {
         if (this.rowboatView && !this.rowboatView.webContents.isDestroyed()) this.rowboatView.webContents.send(kanal, { stand });
       },

@@ -12,12 +12,13 @@ class AnsichtBereich {
    * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }. `ziel()`: welche Seite das
    * Blatt zeigen soll (undefined: es hat nur eine; null: die verlangte gibt es nicht mehr).
    * `reiter()`: holt den Sales-Reiter nach vorn, true = da. `sprung(url)`: true = der Reiter nimmt die Seite.
+   * `aussen(url)`: oeffnet sie im System-Browser, true = offen; ohne geht nichts dorthin.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
    * Sichtbarkeit des Rowboat-Reiters. `bleibt`: verlaesst die Person den Reiter, bleibt die Seite geladen (dort koennte
    * getippter Text stehen), sonst schliesst sie. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
    */
-  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, bleibt = false, saetze, log }) {
-    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, bleibt, saetze, log });
+  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, aussen = () => false, melden, fenster, reiterFlaeche, sichtbar, bleibt = false, saetze, log }) {
+    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, aussen, melden, fenster, reiterFlaeche, sichtbar, bleibt, saetze, log });
     // Wo Rowboat das Blatt zuletzt haben wollte: { verdeckt, flaeche }. null = sein Bereich ist nicht vorn.
     this._lage = null;
     // Ein Fehler (oder kein Zugang) steht in Rowboats Bereich: nicht von selbst neu oeffnen.
@@ -145,10 +146,17 @@ class AnsichtBereich {
       zugang,
       ziel,
       melden: (stand) => { if (this._lauf === lauf) this._melden(stand); },
-      // Nur eine bekannte Seite von Sales, in ihrem Reiter; alles andere wird verworfen und geht nie in den System-Browser.
-      sprung: (url) => { if (!this.sprung(url)) this.log(this.saetze.sprung); },
+      sprung: (url, hinaus) => this._springen(url, hinaus === true),
       legen: () => this.legen(),
     });
+  }
+
+  /** Eine bekannte Seite von Sales geht in ihren Reiter; alles andere nur mit `hinaus` nach aussen, sonst wird es verworfen. */
+  async _springen(url, hinaus) {
+    if (this.sprung(url)) return;
+    let offen = false;
+    try { offen = hinaus && (await this.aussen(url)) === true; } catch { /* der Fehler nennt vielleicht die Adresse */ }
+    if (!offen) this.log(this.saetze.sprung);
   }
 
   /** Alles ausser laedt und da ist ein Fehler, der stehen bleibt. */

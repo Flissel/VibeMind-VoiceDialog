@@ -149,6 +149,36 @@ test('„In Sales öffnen“ holt den Reiter; andere Wörter bewirken nichts; ei
   assert.deepEqual(auf, [['sales', '/x']]);
 });
 
+test('ein Link nach außen geht in den Browser, wenn die Ansicht es erlaubt und kein Reiter ihn nimmt; beim Kalender nie', async (t) => {
+  const h = aufbau();
+  const log = [];
+  const schreiben = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, 'write', (z, ...a) => (String(z).includes('[RowboatManager]') ? Boolean(log.push(String(z))) : schreiben(z, ...a)));
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  const fremd = 'https://fremd.example.test/pull/7';
+  const offen = [];
+  h.f.auftrag.sprung(fremd, true);
+  h.r.freigaben.aussen = async (url) => { offen.push(url); return true; };
+  h.f.auftrag.sprung(fremd);
+  h.k.auftrag.sprung(fremd, true);
+  assert.deepEqual(offen, []);
+  h.f.auftrag.sprung(fremd, true);
+  assert.deepEqual(offen, [fremd]);
+  h.r.freigaben.link = { finden: () => ({ id: 'sales', pfad: '/x' }), oeffnen: () => true };
+  h.f.auftrag.sprung(fremd, true);
+  assert.deepEqual(offen, [fremd], 'ein Reiter geht vor');
+  h.r.freigaben.link = null;
+  for (const aussen of [async () => false, async () => { throw new Error(fremd); }, () => { throw new Error(fremd); }]) {
+    h.r.freigaben.aussen = aussen;
+    h.f.auftrag.sprung(fremd, true);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(log.filter((z) => z.includes('Sprung aus den Freigaben verworfen')).length, 5);
+  assert.doesNotMatch(log.join(), /example/);
+});
+
 test('Markenwechsel: Blatt zu, Liste leer, nichts von der alten Marke kommt wieder', async () => {
   const h = aufbau();
   await h.ruf('freigaben:liste', null);
@@ -363,7 +393,7 @@ test('main.js: Liste, Zugang und Reiter gehen an Sales; Sprünge nur auf geliste
   const vorn = [];
   const teile = (externalSpaces) => ({
     freigabenDabei: true, BrowserView: class {}, console: stumm, externalSpaces, FreigabenListe,
-    freigabeAnsicht: () => 'ansicht', ERGEBNIS_WEGE: { space: async (id) => { vorn.push([id]); return true; } },
+    freigabeAnsicht: () => 'ansicht', ERGEBNIS_WEGE: { space: async (id) => { vorn.push([id]); return true; }, adresse: async (url) => { vorn.push(['Browser', url]); return true; } },
     bringExternalSpaceToFront: (id, pfad, o = {}) => { const da = manager.goTo(id, pfad, o.kalender ? o : { query: true }); if (da) vorn.push([id, pfad]); return da; },
   });
   const { freigaben } = ausMain(teile(manager));
@@ -380,6 +410,9 @@ test('main.js: Liste, Zugang und Reiter gehen an Sales; Sprünge nur auf geliste
   }
   for (const url of [`${S}/aktion/senden`, `${S}/kontakte/a%2fb`, 'https://fremd.example.test/kontakte/7', 'javascript:alert(1)']) assert.equal(springe(url), false, url);
   assert.deepEqual(vorn, []);
+
+  assert.equal(await freigaben.aussen('https://fremd.example.test/pull/7'), true);
+  assert.deepEqual(vorn, [['Browser', 'https://fremd.example.test/pull/7']], 'über den geprüften Weg der Ergebnis-Karten');
 
   const frueh = ausMain(teile(null)).freigaben;
   assert.deepEqual([frueh.zugang(), await frueh.liste.holen(), frueh.link.finden(`${S}/freigaben`)], [{ stand: 'nicht-erreichbar' }, leereListe('nicht-erreichbar'), null]);

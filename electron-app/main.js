@@ -3313,6 +3313,8 @@ app.whenReady().then(async () => {
                     zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
                     // steht /freigaben nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
                     reiter: async () => bringExternalSpaceToFront('sales', '/freigaben') || ERGEBNIS_WEGE.space('sales'),
+                    // ein Link nach aussen, den die Regel des Blatts erlaubt (nachAussen in freigaben.js)
+                    aussen: ERGEBNIS_WEGE.adresse,
                     // Links des Blatts: mit Suchteil (PDF einer Fassung) oder mit kodierten Zeichen im Pfad, nie mit beidem
                     link: {
                         finden: (url) => (externalSpaces ? externalSpaces.reiterFuerLink(url) || externalSpaces.reiterFuerKalender(url) : null),

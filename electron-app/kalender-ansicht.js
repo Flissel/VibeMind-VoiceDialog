@@ -113,7 +113,8 @@ function standAusAntwort({ code, grund }) {
  * `teilErlaubt(url, origins, methode)` alles andere, `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt
  * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
  * `standAusAntwort({ code, grund })` null, wenn die Antwort gezeigt werden darf. `userAgent`: Zusatz am Ende des
- * User-Agents, nur fuer diese Ansicht.
+ * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins)`: darf der Link eines neuen Fensters in den
+ * System-Browser? Ohne diese Regel nie.
  */
 const KALENDER_REGELN = Object.freeze({
   adresse: kalenderAdresse, seiteErlaubt, teilErlaubt, mitRahmen, unterrahmen: false, standAusAntwort,
@@ -194,8 +195,8 @@ class KalenderAnsicht {
 
   /**
    * Oeffnet das Blatt (eine offene Ansicht wird vorher geschlossen). `zugang`: { url, origins, partition,
-   * koepfe(session) }, `ziel`: fuer regeln.adresse, der Kalender braucht keines. `melden(stand)` bekommt die Woerter aus KALENDER_STAENDE, `sprung(url)` jeden verhinderten
-   * Sprung der Person (Link oder neues Fenster), `legen()` wird gerufen, sobald die gepruefte Seite gezeigt werden darf.
+   * koepfe(session) }, `ziel`: fuer regeln.adresse, der Kalender braucht keines. `melden(stand)` bekommt die Woerter aus KALENDER_STAENDE, `sprung(url, hinaus)` jeden verhinderten
+   * Sprung der Person (Link oder neues Fenster; `hinaus`: er darf nach regeln.nachAussen in den System-Browser), `legen()` wird gerufen, sobald die gepruefte Seite gezeigt werden darf.
    */
   oeffnen({ fenster, zugang, ziel, melden, sprung, legen }) {
     this.schliessen();
@@ -269,8 +270,10 @@ class KalenderAnsicht {
       if (haupt) v.fehler(standAusZiel(url, v.origins));
     });
     wc.on('will-attach-webview', (event) => event.preventDefault());
-    wc.setWindowOpenHandler(({ url }) => {
-      if (this.v === v) v.sprung(url);
+    // Nur hier geht es nach aussen: Ohne Skripte in der Seite entsteht ein neues Fenster nur durch einen Klick,
+    // will-navigate dagegen kommt auch, wenn die Seite sich selbst weiterschickt.
+    wc.setWindowOpenHandler(({ url, postBody }) => {
+      if (this.v === v) v.sprung(url, Boolean(regeln.nachAussen) && !postBody && regeln.nachAussen(url, v.origins));
       return { action: 'deny' };
     });
     wc.on('did-navigate', nurOffen((_event, url, code) => {

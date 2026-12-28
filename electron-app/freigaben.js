@@ -62,6 +62,13 @@ function teilErlaubt(url, origins, methode) {
   return Boolean(ziel) && !KODIERTER_PFAD.test(ziel.pathname);
 }
 
+/** Links nach aussen (ein Pull Request, ein Profil) wie im Sales-Reiter in den System-Browser, hier nur https. */
+function nachAussen(url, origins) {
+  let ziel;
+  try { ziel = new URL(url); } catch { return false; }
+  return ziel.protocol === 'https:' && !ziel.username && !ziel.password && !origins.includes(ziel.origin);
+}
+
 /** Zustand zu einer Antwort; null = zeigen, auch eine Absage mit Text. Ein bekannter Grund geht vor. */
 function standAusAntwort({ code, grund }) {
   if (code >= 200 && code < 300) return null;
@@ -78,6 +85,7 @@ const FREIGABE_REGELN = Object.freeze({
   unterrahmen: true,
   standAusAntwort,
   userAgent: OHNE_RAHMEN_ZUSATZ,
+  nachAussen,
 });
 
 /** Die Ansicht des Freigabe-Blatts; `teile` wie bei KalenderAnsicht. */
