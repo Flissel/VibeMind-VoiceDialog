@@ -213,6 +213,7 @@ function loadStatus(result) {
 module.exports = {
   CARD_PREFIX,
   DEFAULT_TIMEOUT_MS,
+  cancelBody,
   cardText,
   checkOverlayTarget,
   extractTitle,
