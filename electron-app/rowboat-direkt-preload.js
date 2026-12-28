@@ -10,7 +10,8 @@
  *                        Freigabeliste (P5a) kommen bis ipcRenderer: invoke = Manifest-invoke, on = Manifest-push
  *                        plus VibeMinds eigene Pushes, send = leer. Alles andere: Fehler `kanal_nicht_freigegeben`.
  *   window.featureFlags  { spaces:false, konzeptGast:false, vibemindKalender }; vibemindKalender nur mit genau dem
- *                        Startargument `--vibemind-kalender` (KALENDER_ARG in kalender-ansicht.js)
+ *                        Startargument `--vibemind-kalender` (KALENDER_ARG in kalender-ansicht.js). Mit genau
+ *                        `--vibemind-freigaben` (FREIGABEN_ARG in freigaben.js) kommt vibemindFreigaben:true dazu
  *   window.electronUtils { getPathForFile, getZoomFactor }; getPathForFile meldet den Pfad vorher per sendSync auf
  *                        dem privaten Kanal `rowboat-direkt:pfad` (P6: nur gemeldete Pfade sind lokal lesbar)
  *   window.vibemind      nur wenn der Hauptprozess `--vibemind-haken=<base64url JSON>` mitgibt
@@ -23,6 +24,7 @@ const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 const HAKEN_ARG = '--vibemind-haken=';
 const HAKEN_MAX = 4096;
 const KALENDER_ARG = '--vibemind-kalender'; // wie in kalender-ansicht.js, hier nicht ladbar
+const FREIGABEN_ARG = '--vibemind-freigaben'; // wie in freigaben.js
 const GRENZEN = { produkt: 40, agentId: 64, begruessung: 200, spaceId: 64, spaceName: 80 };
 // eslint-disable-next-line no-control-regex
 const STEUERZEICHEN = /[\u0000-\u001f\u007f]/;
@@ -133,8 +135,10 @@ const ipc = {
 
 contextBridge.exposeInMainWorld('ipc', ipc);
 const argumente = typeof process !== 'undefined' && process ? process.argv : undefined;
+const mitArgument = (arg) => Array.isArray(argumente) && argumente.includes(arg);
 contextBridge.exposeInMainWorld('featureFlags', {
-  spaces: false, konzeptGast: false, vibemindKalender: Array.isArray(argumente) && argumente.includes(KALENDER_ARG),
+  spaces: false, konzeptGast: false, vibemindKalender: mitArgument(KALENDER_ARG),
+  ...(mitArgument(FREIGABEN_ARG) ? { vibemindFreigaben: true } : {}),
 });
 // P6: Jeder Pfad, den die Seite ueber getPathForFile (Ziehen, Dateiauswahl) bekommt, geht vorher synchron an den
 // Hauptprozess. Nur diese Pfade darf die Ansicht danach lokal lesen lassen (shell:readFileBase64, Anhang-Upload).

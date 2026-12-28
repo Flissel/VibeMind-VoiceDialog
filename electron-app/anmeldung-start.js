@@ -107,7 +107,9 @@ function markeVon(bild) {
  * brand closes, the brand-aware pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
  * "Aus dem Marketing" of the Video Studio (`video`, video-quellen.js) load again, and the main window is told;
  * the app does not start again. The calendar in Rowboat (`rowboat`, rowboat-manager.js) loads again with the
- * brand; when only spaces fell away or a picture names no brand, it checks whether it may stay. The hidden
+ * brand; when only spaces fell away or a picture names no brand, it checks whether it may stay. The approvals
+ * there follow the same pictures, but what they showed of the old brand is forgotten; they also check again when
+ * the same brand is back after a picture without one. The hidden
  * spaces go by the brand of the picture (zugang-bereiche.js: a custom space only on its own). A failed switch
  * keeps the old brand in the picture (zugang-sitzung.js), so nothing happens here.
  */
@@ -115,6 +117,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
   // the brand of the last picture; null until one is known (the first picture only notes it)
   const anfang = typeof sitzung.zustand === 'function' ? sitzung.zustand() : null;
   let letzteMarke = anfang && anfang.stufe === 'angemeldet' ? markeVon(anfang) : null;
+  let ohneMarke = false; // the last picture named no brand
   const senden = (nachricht) => {
     const fenster = hauptfenster();
     if (fenster && !fenster.isDestroyed()) fenster.webContents.send('python-message', nachricht);
@@ -124,10 +127,16 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     const hidden = verborgeneBereiche(env, grenze.liste(), ids, marke);
     senden({ type: 'space_switches_changed', hidden, start: startBereich(ids, hidden) });
   };
-  // after the new spaces are set: the calendar asks for its access anew
-  const kalenderPruefen = (wie) => {
+  // after the new spaces are set: the calendar and the approvals ask for their access anew
+  const freigabenPruefen = (wie) => {
     const ansicht = rowboat();
-    if (ansicht) ansicht.kalenderNeuPruefen(wie);
+    if (ansicht && typeof ansicht.freigabenNeuPruefen === 'function') ansicht.freigabenNeuPruefen(wie);
+  };
+  const blaetterPruefen = (wie) => {
+    const ansicht = rowboat();
+    if (!ansicht) return;
+    ansicht.kalenderNeuPruefen(wie);
+    freigabenPruefen(wie);
   };
   return sitzung.beobachten((bild) => {
     if (bild.stufe !== 'angemeldet') {
@@ -136,6 +145,8 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
     }
     const marke = markeVon(bild);
     const erlaubt = mitRolle(bild.bereiche, bild.verwalten);
+    const zurueck = ohneMarke && Boolean(marke);
+    ohneMarke = !marke;
     // a picture without a slug names no brand: never a switch, only narrower (fail closed)
     if (!marke) {
       if (grenze.einschraenken(erlaubt)) {
@@ -143,16 +154,19 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
         const manager = externe();
         if (manager) manager.closeDisallowed();
       }
-      kalenderPruefen(); // also with the same spaces: without a brand the calendar has no access (zweiteAnsicht)
+      blaetterPruefen(); // also with the same spaces: without a brand the calendar has no access (zweiteAnsicht)
       return;
     }
     if (letzteMarke === null || marke === letzteMarke) {
       letzteMarke = marke;
-      if (!grenze.einschraenken(erlaubt)) return;
+      if (!grenze.einschraenken(erlaubt)) {
+        if (zurueck) freigabenPruefen();
+        return;
+      }
       schalterMelden(marke);
       const manager = externe();
       if (manager) manager.closeDisallowed();
-      kalenderPruefen();
+      blaetterPruefen();
       return;
     }
     letzteMarke = marke;
@@ -163,7 +177,7 @@ function beiAenderung({ sitzung, app, erlaubnis: grenze, hauptfenster = () => nu
       manager.closeDisallowed();
       manager.neuLadenMarkenfaehig();
     }
-    kalenderPruefen({ marke: true });
+    blaetterPruefen({ marke: true });
     const seite = coding();
     if (seite) seite.neuLadenMarke();
     const quellen = video();

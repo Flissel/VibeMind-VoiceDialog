@@ -75,6 +75,8 @@ const RowboatManager = require('./rowboat-manager');
 const { KonzeptAnsicht } = require('./konzept-ansicht');
 // Das Kalenderblatt von Sales in Rowboats Bereich „Kalender“, nur mit ROWBOAT_KALENDER=an
 const { KalenderAnsicht, kalenderAn } = require('./kalender-ansicht');
+// Was in Sales auf Freigabe wartet, in Rowboats Seite „Todos“, nur mit ROWBOAT_FREIGABEN=an
+const { FreigabenListe, freigabeAnsicht, freigabenAn } = require('./freigaben');
 const { ergebnisOeffnen } = require('./ergebnis-oeffnen');
 
 // SWE Design (Factory Space) Integration
@@ -3271,6 +3273,7 @@ app.whenReady().then(async () => {
             organisation: aktiveMarke,
         });
         if (rowboatStapel.modus === 'embed') rowboatEmbedClient = rowboatStapel.client;
+        const freigabenDabei = freigabenAn(process.env, { anmeldung: anmeldung.an });
         const kalenderDabei = kalenderAn(process.env, { anmeldung: anmeldung.an });
         rowboatManager = new RowboatManager(mainWindow, {
             client: rowboatStapel.client,
@@ -3299,6 +3302,26 @@ app.whenReady().then(async () => {
             ...(rowboatStapel.modus === 'direkt'
                 ? { direkt: { wissensHtml: rowboatStapel.wissensHtml, neuVerbinden: () => rowboatStapel.neuVerbinden() } }
                 : {}),
+            // Freigaben aus Sales auf Rowboats Seite „Todos“: die Liste und das Blatt dazu (freigaben.js)
+            ...(freigabenDabei ? {
+                freigaben: {
+                    ansicht: freigabeAnsicht({ BrowserView, logger: console }),
+                    liste: new FreigabenListe({
+                        lesen: async (pfad) => (externalSpaces ? externalSpaces.jsonLesen('sales', pfad) : { stand: 'nicht-erreichbar' }),
+                        logger: console,
+                    }),
+                    zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
+                    // steht /freigaben nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
+                    reiter: async () => bringExternalSpaceToFront('sales', '/freigaben') || ERGEBNIS_WEGE.space('sales'),
+                    // ein Link nach aussen, den die Regel des Blatts erlaubt (nachAussen in freigaben.js)
+                    aussen: ERGEBNIS_WEGE.adresse,
+                    // Links des Blatts: mit Suchteil (PDF einer Fassung) oder mit kodierten Zeichen im Pfad, nie mit beidem
+                    link: {
+                        finden: (url) => (externalSpaces ? externalSpaces.reiterFuerLink(url) || externalSpaces.reiterFuerKalender(url) : null),
+                        oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad) || bringExternalSpaceToFront(id, pfad, { kalender: true }),
+                    },
+                },
+            } : {}),
         });
         if (rowboatStapel.modus === 'direkt') {
             // Stufe 3: laufende Embed-App melden (nichts beenden), Gesundheit beim Start und alle 30 s, Versionen

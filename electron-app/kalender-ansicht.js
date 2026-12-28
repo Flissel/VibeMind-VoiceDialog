@@ -1,5 +1,8 @@
 /**
  * Das Kalenderblatt von Sales in Rowboats Bereich „Kalender“: eine zweite Ansicht in der Sitzung des Sales-Reiters.
+ * Welche Seiten sie zeigen und was sie laden darf, sagen ihre `regeln`; ohne Angabe sind es die des Kalenders
+ * (KALENDER_REGELN). Das Freigabe-Blatt (freigaben.js) ist dieselbe Ansicht mit eigenen Regeln. Beide koennen zugleich in
+ * der Sitzung bestehen.
  *
  * - eigene BrowserView ohne Preload, sandbox, contextIsolation, kein nodeIntegration, kein webviewTag;
  * - Anmeldung und Marke kommen aus demselben Kopfzeilen-Hoerer wie beim Reiter (external-spaces.js, zweiteAnsicht);
@@ -9,7 +12,8 @@
  *   bestehen nur, solange es eine Kalender-Ansicht gibt. Grenze: Anfragen eines Shared oder Service Workers tragen keine
  *   Nummer und sind von denen des Reiters nicht zu unterscheiden, der Filter laesst sie durch. Einen Worker koennten nur
  *   Dateien von Sales selbst starten (die Seite erlaubt mit script-src 'self' keine anderen Skripte), und Sales nutzt keinen;
- * - als Seite nur /kalender mit genau einem rahmen=ohne, dazu ihre Bestandteile; keine Unterrahmen, keine Fenster;
+ * - beim Kalender als Seite nur /kalender mit genau einem rahmen=ohne, dazu ihre Bestandteile, keine Unterrahmen;
+ *   neue Fenster gibt es fuer keine Ansicht;
  * - auf den Schirm kommt sie erst, wenn die Antwort 2xx war und die Seite sich als Fassung ohne Rahmen ausweist
  *   (<body class="ohne-rahmen">). Alles andere schliesst sie und wird als ein Wort gemeldet (KALENDER_STAENDE).
  *
@@ -34,6 +38,8 @@ const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
 // anderen Pfad lesen als der, der hier geprueft wird. Gilt auch fuer Spruenge in den Reiter (external-spaces.js).
 const KODIERTER_PFAD = /%(?:2e|2f|5c|25|7f|[01])/i;
 const GRUND_KOPF = 'x-vibemind-grund';
+/** `ohne-rahmen`: Sales hat diese Seite selbst gezeichnet; die Fehlerseite eines Dienstes davor traegt das nicht. */
+const SEITE_KOPF = 'x-vibemind-seite';
 const GRUENDE = new Map([
   ['andere-marke', 'andere-marke'], ['kein-zugang', 'kein-zugang'], ['gesperrt', 'kein-zugang'],
   ['nicht-angemeldet', 'anmelden'], ['nicht-pruefbar', 'nicht-erreichbar'],
@@ -51,10 +57,14 @@ const WEB_PREFERENCES = Object.freeze({
   navigateOnDragDrop: false,
 });
 
-/** Gibt es den Kalender in Rowboat? Nur mit seiner Einstellung, der Sales-Anmeldung, einer Adresse und laufender Anmeldung. */
-function kalenderAn(env, { anmeldung } = {}) {
-  return anmeldung === true && schalterAn(env, KALENDER_SCHALTER) && schalterAn(env, SALES_SCHALTER)
+/** Gibt es ein Blatt aus Sales in Rowboat? Nur mit seiner Einstellung, der Sales-Anmeldung, einer Adresse und laufender Anmeldung. */
+function salesBlattAn(env, schalter, { anmeldung } = {}) {
+  return anmeldung === true && schalterAn(env, schalter) && schalterAn(env, SALES_SCHALTER)
     && typeof env.SALES_UI_URL === 'string' && env.SALES_UI_URL.trim() !== '';
+}
+
+function kalenderAn(env, lage) {
+  return salesBlattAn(env, KALENDER_SCHALTER, lage);
 }
 
 /** Adresse des Kalenderblatts ohne Rahmen am Ursprung von `url`. */
@@ -100,16 +110,33 @@ function standAusAntwort({ code, grund }) {
   return code === 403 ? 'kein-zugang' : 'nicht-erreichbar';
 }
 
-/** Zustand, wenn der Hauptrahmen woanders hin soll als auf den Kalender: die Anmeldeseite von Sales oder unbekannt. */
+/**
+ * Was eine Ansicht darf: `adresse(url, ziel)` ihre erste Seite, `seiteErlaubt(url, origins)` der Hauptrahmen,
+ * `teilErlaubt(url, origins, methode)` alles andere, `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt
+ * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
+ * `standAusAntwort({ code, grund, eigeneSeite })` null, wenn die Antwort gezeigt werden darf (`eigeneSeite`: nach SEITE_KOPF). `userAgent`: Zusatz am Ende des
+ * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins)`: darf der Link eines neuen Fensters in den
+ * System-Browser? Ohne diese Regel nie.
+ */
+const KALENDER_REGELN = Object.freeze({
+  adresse: kalenderAdresse, seiteErlaubt, teilErlaubt, mitRahmen, unterrahmen: false, standAusAntwort,
+});
+
+/** Zustand, wenn der Hauptrahmen auf eine nicht erlaubte Seite soll: die Anmeldeseite von Sales oder unbekannt. */
 function standAusZiel(url, origins) {
   const ziel = eigeneAdresse(url, origins);
   return ziel && ziel.pathname === '/login' ? 'anmelden' : 'nicht-erreichbar';
 }
 
-/** Der Grund aus den Kopfzeilen einer Antwort, gleich wie der Name geschrieben ist; '' ohne. */
-function grundAus(koepfe) {
-  const name = Object.keys(koepfe || {}).find((k) => k.toLowerCase() === GRUND_KOPF);
+/** Eine Kopfzeile einer Antwort (`kopf` klein geschrieben), gleich wie ihr Name dort geschrieben ist; '' ohne. */
+function kopfAus(koepfe, kopf) {
+  const name = Object.keys(koepfe || {}).find((k) => k.toLowerCase() === kopf);
   return name ? String([].concat(koepfe[name])[0]).trim() : '';
+}
+
+/** Der Grund einer Ablehnung aus den Kopfzeilen einer Antwort; '' ohne. */
+function grundAus(koepfe) {
+  return kopfAus(koepfe, GRUND_KOPF);
 }
 
 // Sitzung -> { ansichten: Nummer -> Ansicht, download }. Eine geschlossene Ansicht bleibt eingetragen, bis ihre Seite
@@ -129,17 +156,20 @@ function sperrenAn(session, v) {
     session.webRequest.onBeforeRequest((details, callback) => {
       const ansicht = ansichten.get(details.webContentsId);
       if (!ansicht) { callback({}); return; }
+      const { regeln, origins } = ansicht;
       const haupt = details.resourceType === 'mainFrame';
-      const erlaubt = !ansicht.zu && details.resourceType !== 'subFrame'
-        && (haupt ? seiteErlaubt : teilErlaubt)(details.url, ansicht.origins);
+      const erlaubt = !ansicht.zu && (haupt ? regeln.seiteErlaubt(details.url, origins)
+        : (regeln.unterrahmen || details.resourceType !== 'subFrame') && regeln.teilErlaubt(details.url, origins, details.method));
       callback(erlaubt ? {} : { cancel: true });
-      if (haupt && !erlaubt) ansicht.fehler(standAusZiel(details.url, ansicht.origins));
+      if (haupt && !erlaubt) ansicht.fehler(standAusZiel(details.url, origins));
     });
-    // did-navigate nennt nur den Code; der Grund steht in den Kopfzeilen. Dieses Ereignis kann nichts veraendern.
+    // did-navigate kommt danach und nennt nur den Code; Grund und eigene Seite stehen in den Kopfzeilen. Dieses
+    // Ereignis kann nichts veraendern.
     session.webRequest.onResponseStarted((details) => {
       const ansicht = ansichten.get(details.webContentsId);
       if (!ansicht || details.resourceType !== 'mainFrame') return;
-      const stand = standAusAntwort({ code: details.statusCode, grund: grundAus(details.responseHeaders) });
+      ansicht.eigeneSeite = kopfAus(details.responseHeaders, SEITE_KOPF) === 'ohne-rahmen';
+      const stand = ansicht.regeln.standAusAntwort({ code: details.statusCode, grund: grundAus(details.responseHeaders), eigeneSeite: ansicht.eigeneSeite });
       if (stand) ansicht.fehler(stand);
     });
     session.on('will-download', buch.download);
@@ -161,24 +191,28 @@ function sperrenAb(session, nummer) {
 }
 
 class KalenderAnsicht {
-  constructor({ BrowserView, logger = console, uhr = globalThis } = {}) {
-    if (!BrowserView) throw new TypeError('KalenderAnsicht braucht BrowserView');
+  /** `name` steht im Protokoll. */
+  constructor({ BrowserView, logger = console, uhr = globalThis, regeln = KALENDER_REGELN, name = 'KalenderAnsicht' } = {}) {
+    if (!BrowserView) throw new TypeError(`${name} braucht BrowserView`);
     this.BrowserView = BrowserView;
+    this.regeln = regeln;
+    this.name = name;
     this.logger = logger;
     this.uhr = uhr;
     this.v = null; // die offene Ansicht; Ereignisse jeder anderen bewirken nichts
   }
 
   /**
-   * Oeffnet den Kalender (eine offene Ansicht wird vorher geschlossen). `zugang`: { url, origins, partition,
-   * koepfe(session) }. `melden(stand)` bekommt die Woerter aus KALENDER_STAENDE, `sprung(url)` jeden verhinderten
-   * Sprung der Person (Link oder neues Fenster), `legen()` wird gerufen, sobald die gepruefte Seite gezeigt werden darf.
+   * Oeffnet das Blatt (eine offene Ansicht wird vorher geschlossen). `zugang`: { url, origins, partition,
+   * koepfe(session) }, `ziel`: fuer regeln.adresse, der Kalender braucht keines. `melden(stand)` bekommt die Woerter aus KALENDER_STAENDE, `sprung(url, hinaus)` jeden verhinderten
+   * Sprung der Person (Link oder neues Fenster; `hinaus`: er darf nach regeln.nachAussen in den System-Browser), `legen()` wird gerufen, sobald die gepruefte Seite gezeigt werden darf.
    */
-  oeffnen({ fenster, zugang, melden, sprung, legen }) {
+  oeffnen({ fenster, zugang, ziel, melden, sprung, legen }) {
     this.schliessen();
+    const { regeln } = this;
     const v = {
-      fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      regeln, fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
+      code: null, eigeneSeite: false, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -194,7 +228,8 @@ class KalenderAnsicht {
       sperrenAn(v.session, v);
       this._zuhoeren(v);
       this._frist(v);
-      this._laden(v, kalenderAdresse(zugang.url));
+      if (regeln.userAgent) v.wc.setUserAgent(`${v.wc.getUserAgent()} ${regeln.userAgent}`);
+      this._laden(v, regeln.adresse(zugang.url, ziel));
     } catch {
       v.fehler('nicht-erreichbar'); // nichts ohne vollstaendige Sperren laden
     }
@@ -225,25 +260,29 @@ class KalenderAnsicht {
   }
 
   _zuhoeren(v) {
-    const { wc } = v;
+    const { wc, regeln } = v;
     const nurOffen = (fn) => (...args) => { if (this.v === v) fn(...args); };
     wc.on('will-navigate', (event, url) => {
-      if (this.v === v && seiteErlaubt(url, v.origins)) return;
+      if (this.v === v && regeln.seiteErlaubt(url, v.origins)) return;
       event.preventDefault();
       if (this.v !== v) return;
-      const ergaenzt = mitRahmen(url, v.origins);
+      const ergaenzt = regeln.mitRahmen(url, v.origins);
       if (ergaenzt) this._laden(v, ergaenzt);
       else v.sprung(url);
     });
     // Eine Umleitung ist kein Klick der Person: sie wird gemeldet, nicht weitergegeben.
     wc.on('will-redirect', (event, url, _imDokument, haupt) => {
-      if (this.v === v && haupt && seiteErlaubt(url, v.origins)) return;
+      // Ein umgeleiteter Rahmen wird immer geholt (GET); in einer Ansicht ohne Unterrahmen gibt es keinen.
+      const erlaubt = haupt ? regeln.seiteErlaubt(url, v.origins) : regeln.unterrahmen && regeln.teilErlaubt(url, v.origins, 'GET');
+      if (this.v === v && erlaubt) return;
       event.preventDefault();
       if (haupt) v.fehler(standAusZiel(url, v.origins));
     });
     wc.on('will-attach-webview', (event) => event.preventDefault());
-    wc.setWindowOpenHandler(({ url }) => {
-      if (this.v === v) v.sprung(url);
+    // Nur hier geht es nach aussen: Ohne Skripte in der Seite entsteht ein neues Fenster nur durch einen Klick,
+    // will-navigate dagegen kommt auch, wenn die Seite sich selbst weiterschickt.
+    wc.setWindowOpenHandler(({ url, postBody }) => {
+      if (this.v === v) v.sprung(url, Boolean(regeln.nachAussen) && !postBody && regeln.nachAussen(url, v.origins));
       return { action: 'deny' };
     });
     wc.on('did-navigate', nurOffen((_event, url, code) => {
@@ -253,7 +292,7 @@ class KalenderAnsicht {
       v.code = code;
       v.bereit = false;
       this._haengen(v, false);
-      const stand = seiteErlaubt(url, v.origins) ? standAusAntwort({ code, grund: '' }) : standAusZiel(url, v.origins);
+      const stand = regeln.seiteErlaubt(url, v.origins) ? regeln.standAusAntwort({ code, grund: '', eigeneSeite: v.eigeneSeite }) : standAusZiel(url, v.origins);
       if (stand) { v.fehler(stand); return; }
       this._frist(v);
       if (war) v.melden('laedt');
@@ -263,7 +302,7 @@ class KalenderAnsicht {
       if (haupt && code !== ABGEBROCHEN) v.fehler('nicht-erreichbar');
     }));
     wc.on('render-process-gone', () => { v.abgestuerzt = true; v.fehler('nicht-erreichbar'); });
-    // Haelt die Seite das Verlassen auf (beforeunload), gilt das nur, solange der Kalender offen ist: dann bricht Electron
+    // Haelt die Seite das Verlassen auf (beforeunload), gilt das nur, solange die Ansicht offen ist: dann bricht Electron
     // den Sprung ab wie im Reiter, und Ungespeichertes geht nicht verloren. Eine geschlossene Ansicht haelt nichts auf.
     wc.on('will-prevent-unload', (event) => { if (this.v !== v) event.preventDefault(); });
     // Die Seite hat sich selbst geschlossen (window.close) oder das Fenster ist weg.
@@ -311,7 +350,7 @@ class KalenderAnsicht {
   _fehler(v, stand) {
     if (this.v !== v) return;
     this._schliessen(v);
-    this.logger.warn(`[KalenderAnsicht] ${stand}`);
+    this.logger.warn(`[${this.name}] ${stand}`);
     v.melden(stand);
   }
 
@@ -367,6 +406,6 @@ class KalenderAnsicht {
 }
 
 module.exports = {
-  KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KODIERTER_PFAD, KalenderAnsicht, LADE_FRIST_MS,
-  kalenderAdresse, kalenderAn, seiteErlaubt, standAusAntwort, teilErlaubt,
+  GRUENDE, KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KODIERTER_PFAD, KalenderAnsicht, LADE_FRIST_MS,
+  eigeneAdresse, grundAus, kalenderAdresse, kalenderAn, salesBlattAn, seiteErlaubt, standAusAntwort, standAusZiel, teilErlaubt,
 };

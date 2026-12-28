@@ -74,7 +74,7 @@ test('klassifizierePush: kern (WS), eigen, kommtNicht, sonst null', T, () => {
   assert.equal(klassifizierePush('menu:command'), 'eigen');
   assert.equal(klassifizierePush('quick-ask:tuck'), 'kommtNicht');
   assert.equal(klassifizierePush('gibt:esnicht'), null);
-  assert.deepEqual([...EIGENE_PUSHES], ['app:openUrl', 'kalender:stand', 'menu:command']);
+  assert.deepEqual([...EIGENE_PUSHES], ['app:openUrl', 'freigaben:stand', 'kalender:stand', 'menu:command']);
   assert.ok(KOMMT_NICHT_PUSHES.length > 0);
 });
 

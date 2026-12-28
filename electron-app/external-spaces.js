@@ -15,7 +15,7 @@
  * only there. The page never sees the value.
  */
 const path = require('node:path');
-const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
+const { cancelBody, loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } = require('./custom-spaces');
 const { adresseVon } = require('./zugang-einstellungen');
@@ -704,6 +704,22 @@ function mitOrganisation(address, slug) {
  */
 const PRUEFUNG_MIT_ANMELDUNG_MS = 15000;
 
+/** jsonLesen: how long one answer may take, and how big it may be. */
+const LESEN_FRIST_MS = 15000;
+const LESEN_MAX_BYTES = 256 * 1024;
+
+/** The body of a response as text; throws as soon as it is longer than `max` bytes. */
+async function begrenztLesen(response, max) {
+  const parts = [];
+  let size = 0;
+  for await (const part of response.body || []) { // leaving the loop ends the download
+    size += part.byteLength;
+    if (size > max) throw new Error('Antwort zu gross');
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
 /** True for a space with a switch of its own (anmeldungEnv) that really gets the sign-in of the app (`auth` of authFor). */
 function mitAppAnmeldung(space, auth) {
   return Boolean(space.anmeldungEnv && auth && auth.art === 'anmeldung');
@@ -976,12 +992,45 @@ class ExternalSpaceManager {
    * service would fall back to its home brand).
    */
   zweiteAnsicht(id) {
+    const { stand, space, auth } = this._zugang(id);
+    if (stand) return { stand };
+    return { url: space.url, origins: auth.origins, partition: this._partition(id), koepfe: (session) => this._koepfeSetzen(session, auth) };
+  }
+
+  /** { space, auth } when the person may use the space with the sign-in and brand of the app, else { stand } (zweiteAnsicht). */
+  _zugang(id) {
     if (!this.has(id)) return { stand: 'kein-zugang' };
     const space = this.spaces.get(id);
     const auth = this._auth(space);
     if (!mitAppAnmeldung(space, auth)) return { stand: 'nicht-erreichbar' };
     if (!auth.kopfOrganisation || !auth.kopfOrganisation()) return { stand: 'andere-marke' };
-    return { url: space.url, origins: auth.origins, partition: this._partition(id), koepfe: (session) => this._koepfeSetzen(session, auth) };
+    return { space, auth };
+  }
+
+  /**
+   * Reads one fixed page of a space (`pfad` comes from the app, never from a page) in the main process, with the
+   * headers its tab sends (mainHeaders). Returns { stand } as zweiteAnsicht, else { url, origins, code, koepfe, daten }:
+   * no redirect is followed, and `daten` is the JSON of a 2xx answer only. Throws when no such answer comes: the
+   * service gone or too slow, another type than JSON, too big.
+   */
+  async jsonLesen(id, pfad) {
+    const { stand, space, auth } = this._zugang(id);
+    if (stand) return { stand };
+    const target = new URL(pfad, space.url);
+    if (!auth.origins.includes(target.origin)) throw new Error('fremde Adresse');
+    const response = await (this._overlayDeps.fetchImpl || globalThis.fetch)(target.href, {
+      headers: mainHeaders({ Accept: 'application/json' }, auth), redirect: 'manual', signal: AbortSignal.timeout(LESEN_FRIST_MS),
+    });
+    const antwort = { url: space.url, origins: auth.origins, code: response.status, koepfe: Object.fromEntries(response.headers) };
+    if (!response.ok) {
+      await cancelBody(response);
+      return antwort;
+    }
+    if (!/^application\/json\s*(?:;|$)/i.test(antwort.koepfe['content-type'] || '')) {
+      await cancelBody(response);
+      throw new Error('kein JSON');
+    }
+    return { ...antwort, daten: JSON.parse(await begrenztLesen(response, LESEN_MAX_BYTES)) };
   }
 
   /** The slug of the active brand, '' when there is none (or the sign-in is off). */
