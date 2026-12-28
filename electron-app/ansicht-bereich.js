@@ -9,13 +9,14 @@ const { ansichtLegen } = require('./ansicht-lage');
 
 class AnsichtBereich {
   /**
-   * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() (darf ein `ziel` tragen) oder { stand }.
+   * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }. `ziel()`: welche Seite das
+   * Blatt zeigen soll (undefined: es hat nur eine; null: die verlangte gibt es nicht mehr).
    * `reiter()`: holt den Sales-Reiter nach vorn, true = da. `sprung(url)`: true = der Reiter nimmt die Seite.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
    * Sichtbarkeit des Rowboat-Reiters. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
    */
-  constructor({ ansicht, zugang, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log }) {
-    Object.assign(this, { ansicht, zugang, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log });
+  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log }) {
+    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log });
     // Wo Rowboat das Blatt zuletzt haben wollte: { verdeckt, flaeche }. null = sein Bereich ist nicht vorn.
     this._lage = null;
     // Ein Fehler (oder kein Zugang) steht in Rowboats Bereich: nicht von selbst neu oeffnen.
@@ -119,12 +120,17 @@ class AnsichtBereich {
       this._melden(zugang.stand);
       return;
     }
+    const ziel = this.ziel();
+    if (ziel === null) {
+      this._melden('nicht-erreichbar');
+      return;
+    }
     const lauf = {};
     this._lauf = lauf;
     this.ansicht.oeffnen({
       fenster: this.fenster(),
       zugang,
-      ziel: zugang.ziel,
+      ziel,
       melden: (stand) => { if (this._lauf === lauf) this._melden(stand); },
       // Nur eine bekannte Seite von Sales, in ihrem Reiter; alles andere wird verworfen und geht nie in den System-Browser.
       sprung: (url) => { if (!this.sprung(url)) this.log(this.saetze.sprung); },

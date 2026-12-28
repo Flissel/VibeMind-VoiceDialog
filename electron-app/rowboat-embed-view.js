@@ -8,6 +8,7 @@
  *   APP_PARTITION und wird hier im Hauptprozess mit dem Token weitergeleitet.
  */
 const { flaechePruefen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
+const { KENNUNG, leereListe } = require('./freigaben');
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
 
 /** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
@@ -19,7 +20,13 @@ const KALENDER_LAGE_KANAL = 'kalender:lage';
 const KALENDER_AKTION_KANAL = 'kalender:aktion';
 /** Push von voice an Rowboat: { stand }, ein Wort aus KALENDER_STAENDE (kalender-ansicht.js). */
 const KALENDER_STAND_KANAL = 'kalender:stand';
-const KALENDER_AKTIONEN = ['in-sales', 'erneut'];
+/** Die wartenden Freigaben, wo ihr Blatt liegen soll und die Wahl im Hinweis: ebenfalls nur fuer voice. */
+const FREIGABEN_LISTE_KANAL = 'freigaben:liste';
+const FREIGABEN_LAGE_KANAL = 'freigaben:lage';
+const FREIGABEN_AKTION_KANAL = 'freigaben:aktion';
+/** Push von voice an Rowboat: { stand } wie beim Kalender. */
+const FREIGABEN_STAND_KANAL = 'freigaben:stand';
+const BLATT_AKTIONEN = ['in-sales', 'erneut'];
 
 /**
  * Prueft den Pfad (nur Wissens-HTML, nie Kanal, kein Ausbruch) und laesst ihn gezeichnet zeigen
@@ -47,11 +54,19 @@ function kalenderLage(args, onKalenderLage) {
   return { ok: onKalenderLage(meldung.lage, meldung.flaeche) === true };
 }
 
-/** „In Sales oeffnen“ oder „Erneut versuchen“; nur diese zwei Woerter, nie eine Adresse. */
-async function kalenderAktion(args, onKalenderAktion) {
+/** „In Sales oeffnen“ oder „Erneut versuchen“ (Kalender, Freigaben); nur diese zwei Woerter, nie eine Adresse. */
+async function blattAktion(args, onAktion) {
   const aktion = args && typeof args === 'object' ? args.aktion : undefined;
-  if (!KALENDER_AKTIONEN.includes(aktion) || typeof onKalenderAktion !== 'function') return { ok: false };
-  return { ok: (await onKalenderAktion(aktion)) === true };
+  if (!BLATT_AKTIONEN.includes(aktion) || typeof onAktion !== 'function') return { ok: false };
+  return { ok: (await onAktion(aktion)) === true };
+}
+
+/** Lage-Meldung des Freigabe-Blatts: wie beim Kalender, dazu die Kennung der Freigabe. */
+function freigabenLage(args, onFreigabenLage) {
+  const meldung = lagePruefen(args);
+  if (meldung === null || typeof onFreigabenLage !== 'function') return { ok: false };
+  if (typeof args.kennung !== 'string' || !KENNUNG.test(args.kennung)) return { ok: false };
+  return { ok: onFreigabenLage(args.kennung, meldung.lage, meldung.flaeche) === true };
 }
 
 const APP_PARTITION = 'persist:rowboat-embed';
@@ -63,13 +78,20 @@ const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
 function attachEmbedIpc(webContents, client, channels, {
   onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage, onKalenderLage, onKalenderAktion,
+  onFreigabenListe, onFreigabenLage, onFreigabenAktion,
 } = {}) {
-  // Konzept- und Kalender-Kanaele sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
-  const eigene = [KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL, KALENDER_LAGE_KANAL, KALENDER_AKTION_KANAL];
+  // Kanaele fuer Konzept, Kalender und Freigaben sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
+  const eigene = [
+    KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL, KALENDER_LAGE_KANAL, KALENDER_AKTION_KANAL,
+    FREIGABEN_LISTE_KANAL, FREIGABEN_LAGE_KANAL, FREIGABEN_AKTION_KANAL,
+  ];
   webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetZeigen(args, onKonzeptZeigen)));
   webContents.ipc.handle(KONZEPT_LAGE_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetLage(args, onKonzeptLage)));
   webContents.ipc.handle(KALENDER_LAGE_KANAL, nurHauptrahmen(webContents, (args) => kalenderLage(args, onKalenderLage)));
-  webContents.ipc.handle(KALENDER_AKTION_KANAL, nurHauptrahmen(webContents, (args) => kalenderAktion(args, onKalenderAktion)));
+  webContents.ipc.handle(KALENDER_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onKalenderAktion)));
+  webContents.ipc.handle(FREIGABEN_LISTE_KANAL, nurHauptrahmen(webContents, () => (onFreigabenListe ? onFreigabenListe() : leereListe('kein-zugang'))));
+  webContents.ipc.handle(FREIGABEN_LAGE_KANAL, nurHauptrahmen(webContents, (args) => freigabenLage(args, onFreigabenLage)));
+  webContents.ipc.handle(FREIGABEN_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onFreigabenAktion)));
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {
@@ -141,6 +163,7 @@ function focusWindow(win) {
 }
 
 module.exports = {
+  FREIGABEN_STAND_KANAL,
   KALENDER_AKTION_KANAL, KALENDER_LAGE_KANAL, KALENDER_STAND_KANAL,
   KONZEPT_LAGE_KANAL, KONZEPT_ZEIGEN_KANAL,
   konzeptGezeichnetLage, konzeptGezeichnetZeigen,

@@ -85,6 +85,13 @@ test('ohne Haken: ipc, featureFlags, electronUtils – kein vibemind', () => {
   assert.deepEqual({ ...nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: false });
 });
 
+test('Freigaben-Schalter: nur mit genau dem Startargument, unabhängig vom Kalender', () => {
+  assert.deepEqual({ ...lade(['electron', '--vibemind-freigaben']).nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: false, vibemindFreigaben: true });
+  for (const argv of [[], ['--vibemind-kalender'], ['--vibemind-freigaben=an'], undefined]) {
+    assert.equal('vibemindFreigaben' in lade(argv).nachName.featureFlags, false);
+  }
+});
+
 test('Kalender-Schalter: nur mit genau dem Startargument', () => {
   assert.deepEqual({ ...lade(['electron', '--vibemind-kalender']).nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: true });
   for (const argv of [[], ['--vibemind-kalender=an'], undefined]) {

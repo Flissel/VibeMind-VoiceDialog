@@ -22,12 +22,19 @@
  * das Kalenderblatt von Sales in Rowboats Bereich „Kalender“ (kalender-ansicht.js). Rowboat meldet, wo es liegen soll,
  * und bekommt den Zustand als Push kalender:stand. link wie spaceLink, mit eigener Pruefung fuer die Spruenge des
  * Kalenders (ohne: spaceLink). Ohne kalender: kein Startargument, keine Ansicht.
+ *
+ * dependencies.freigaben (beide Modi) = dasselbe mit { ansicht: freigabeAnsicht(), liste: FreigabenListe } (freigaben.js):
+ * die Liste der wartenden Freigaben fuer Rowboats Seite „Todos“ und das Freigabe-Blatt dazu. Rowboat nennt nur eine
+ * Kennung, das Ziel kommt aus der Liste; der Zustand geht als Push freigaben:stand.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
-const { APP_PARTITION, BROWSER_PANE_NOTE, KALENDER_STAND_KANAL, attachEmbedIpc } = require('./rowboat-embed-view');
+const {
+  APP_PARTITION, BROWSER_PANE_NOTE, FREIGABEN_STAND_KANAL, KALENDER_STAND_KANAL, attachEmbedIpc,
+} = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { AnsichtBereich } = require('./ansicht-bereich');
 const { ansichtLegen } = require('./ansicht-lage');
+const { FREIGABEN_ARG, leereListe } = require('./freigaben');
 const { KALENDER_ARG } = require('./kalender-ansicht');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
@@ -90,8 +97,14 @@ class RowboatManager {
     this._bereiche = [];
     this.kalender = dependencies.kalender || null;
     this._kalenderBereich = this.kalender ? this._bereichBauen(this.kalender, KALENDER_STAND_KANAL, {
-      zugang: () => this.kalender.zugang(),
       saetze: { zugang: 'Zugang zum Kalender nicht geprueft', sprung: 'Sprung aus dem Kalender verworfen' },
+    }) : null;
+    this.freigaben = dependencies.freigaben || null;
+    // Die angeklickte Freigabe: { kennung, ziel }. ziel null = vergessen (freigabenNeuPruefen).
+    this._freigabe = null;
+    this._freigabenBereich = this.freigaben ? this._bereichBauen(this.freigaben, FREIGABEN_STAND_KANAL, {
+      ziel: () => this._freigabe.ziel,
+      saetze: { zugang: 'Zugang zu den Freigaben nicht geprueft', sprung: 'Sprung aus den Freigaben verworfen' },
     }) : null;
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
@@ -115,13 +128,14 @@ class RowboatManager {
   }
 
   /**
-   * Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). Mit Kalender kommt
-   * in beiden Modi sein Startargument dazu.
+   * Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). Mit Kalender oder
+   * Freigaben kommt in beiden Modi deren Startargument dazu.
    */
   _zusatzArgumente() {
     const info = this.client.connected ? this.client.info : null;
     const haken = info && Array.isArray(info.zusatzArgumente) ? [...info.zusatzArgumente] : null;
-    return info && this.kalender ? [...(haken || []), KALENDER_ARG] : haken;
+    const blaetter = [...(this.kalender ? [KALENDER_ARG] : []), ...(this.freigaben ? [FREIGABEN_ARG] : [])];
+    return info && blaetter.length ? [...(haken || []), ...blaetter] : haken;
   }
 
   _createView() {
@@ -234,6 +248,9 @@ class RowboatManager {
         onKonzeptLage: (pfad, lage, flaeche) => this.konzeptLage(pfad, lage, flaeche),
         onKalenderLage: (lage, flaeche) => this.kalenderLage(lage, flaeche),
         onKalenderAktion: (aktion) => this.kalenderAktion(aktion),
+        onFreigabenListe: () => this.freigabenListe(),
+        onFreigabenLage: (kennung, lage, flaeche) => this.freigabenLage(kennung, lage, flaeche),
+        onFreigabenAktion: (aktion) => this.freigabenAktion(aktion),
       });
       this.overlayResult = { ok: true, target: APP_URL };
       this.overlayReady = view.webContents.loadURL(APP_URL).then(
@@ -553,10 +570,11 @@ class RowboatManager {
   }
 
   /** Haengt ein Blatt aus Sales an diesen Reiter; der Zustand geht als Push `kanal` an Rowboats Oberflaeche. */
-  _bereichBauen(anschluss, kanal, { zugang, saetze }) {
+  _bereichBauen(anschluss, kanal, { ziel, saetze }) {
     const bereich = new AnsichtBereich({
       ansicht: anschluss.ansicht,
-      zugang,
+      zugang: () => anschluss.zugang(),
+      ziel,
       reiter: () => anschluss.reiter(),
       sprung: (url) => this._zumSpaceReiter(url, 'sales', anschluss.link),
       melden: (stand) => {
@@ -574,6 +592,7 @@ class RowboatManager {
 
   /** Rowboats Oberflaeche beginnt neu oder geht: kein Blatt bleibt offen. */
   _bereicheVergessen() {
+    this._freigabe = null;
     for (const bereich of this._bereiche) bereich.vergessen();
   }
 
@@ -590,6 +609,49 @@ class RowboatManager {
   /** Anmeldung oder Marke hat sich geaendert (AnsichtBereich.neuPruefen). */
   kalenderNeuPruefen(wie) {
     if (this._kalenderBereich) this._kalenderBereich.neuPruefen(wie);
+  }
+
+  /** Was in Sales auf Freigabe wartet (FreigabenListe.holen); geht nur an Rowboats Oberflaeche, nie an den Kern. */
+  async freigabenListe() {
+    return this.freigaben ? this.freigaben.liste.holen() : leereListe('kein-zugang');
+  }
+
+  /**
+   * Rowboat meldet, wo das Blatt zur Freigabe `kennung` liegen soll. Eine andere Kennung als bisher oeffnet neu; eine,
+   * die nicht in der zuletzt geholten Liste stand, oeffnet nichts (false).
+   */
+  freigabenLage(kennung, lage, flaeche) {
+    if (!this.freigaben) return false;
+    const dieselbe = this._freigabe !== null && this._freigabe.kennung === kennung;
+    if (!dieselbe) {
+      if (lage === 'weg') return false; // ein spaetes „weg“ der vorigen nimmt der neuen nichts weg
+      this._freigabenBereich.vergessen();
+      const ziel = this.freigaben.liste.ziel(kennung);
+      this._freigabe = ziel === null ? null : { kennung, ziel };
+      if (ziel === null) return false;
+    }
+    if (lage === 'weg') this._freigabe = null;
+    else if (this._freigabe.ziel === null) return false; // nach einem Markenwechsel, auch wenn die neue Liste dieselbe Kennung hat
+    return this._freigabenBereich.lage(lage, flaeche);
+  }
+
+  /** Knoepfe im Hinweis des Freigabe-Blatts (AnsichtBereich.aktion). */
+  async freigabenAktion(aktion) {
+    return this._freigabenBereich ? this._freigabenBereich.aktion(aktion) : false;
+  }
+
+  /**
+   * Anmeldung oder Marke hat sich geaendert. Mit neuer Marke oder ohne Zugang gilt nichts Geholtes mehr: Liste und Ziel
+   * sind vergessen, und Rowboat bekommt immer „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
+   * Ein offenes Blatt schliesst und oeffnet nicht wieder: seine Kennung gehoert zur alten Marke. Rowboat bekommt dafuer
+   * das Wort des Zugangs, sonst „nicht-erreichbar“; „andere-marke“ hiesse dort, es gebe hier keine Freigaben.
+   */
+  freigabenNeuPruefen({ marke = false } = {}) {
+    if (!this.freigaben || !(marke || this._freigabenBereich.pruefen().stand)) return;
+    this.freigaben.liste.leeren();
+    if (this._freigabe) this._freigabe.ziel = null;
+    this._freigabenBereich.melden('laedt');
+    this._freigabenBereich.neuPruefen({ marke: true });
   }
 
   /** Rowboats Seite (nicht die Statuskarte) ist fertig geladen und verbunden. */
