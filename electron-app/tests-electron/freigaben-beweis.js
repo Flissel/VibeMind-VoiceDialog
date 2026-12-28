@@ -145,7 +145,9 @@ async function lauf(k) {
         return await warteBis(was, async () => { l = await p.liste(); return l && gleich(l.zeilen, soll) && l; });
       } catch (err) { throw new Error(`${err.message}; zu sehen: ${JSON.stringify(l)}`); }
     };
-    p.blattDa = (was = 'Blatt liegt in der Flaeche') => warteBis(was, async () => p.zweite() && p.ansicht.bereit() && (await p.satz()) === null && p.zweite().webContents);
+    // Erst wenn die Seite gezeichnet ist: Klicks davor verwirft Chromium, und ein Mensch saehe noch nichts zum Klicken
+    p.blattDa = (was = 'Blatt liegt in der Flaeche') => warteBis(was, async () => p.zweite() && p.ansicht.bereit() && (await p.satz()) === null
+      && (await js(p.zweite().webContents, "performance.getEntriesByType('paint').length > 0")) && p.zweite().webContents);
     p.oeffne = async (titel) => { await klick(p.rb(), ZEILE(titel), `Zeile ${titel}`); return p.blattDa(`Blatt zu ${titel}`); };
     p.todos = () => klick(p.rb(), NAV('home'), 'Eintrag Todos');
     /** „‹ Todos“; danach ist das Blatt weg und die Liste wieder zu sehen. */
@@ -351,6 +353,7 @@ async function lauf(k) {
       const f = fragen();
       const wc = await p.oeffne(ben);
       await klick(wc, "document.querySelector('#entwurf-2 textarea')", 'Textfeld');
+      await warteBis('Textfeld hat den Fokus', () => js(wc, "document.activeElement === document.querySelector('#entwurf-2 textarea')"));
       // getippt wie in kalender-beweis.js die Tasten: ueber die Seite, denn das Fenster der Probe bekommt keinen Fokus
       await js(wc, "document.execCommand('insertText', false, ' und ein halber Satz'), true");
       const stand = () => js(wc, "({ text: document.querySelector('#entwurf-2 textarea').value, rollen: document.querySelector('main').scrollTop })");
@@ -429,7 +432,7 @@ async function lauf(k) {
       await warte(200);
       for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...ort, button: 'left', clickCount: 1 });
       await warte(500);
-      f.ist('Klick kam in der Vorschau an', await js(wc, "document.activeElement === document.querySelector('iframe')"));
+      await warteBis('Klick kam in der Vorschau an', () => js(wc, "document.activeElement === document.querySelector('iframe')"));
       f.ist(`Link in der Vorschau oeffnet nichts (${p.geoeffnet})`, p.geoeffnet.length === 0 && p.zweite().webContents === wc);
       // Rechte und Downloads, waehrend der Reiter daneben besteht
       const [imBlatt, imReiter] = [await rechteFragen(wc), await rechteFragen(p.reiter())];
