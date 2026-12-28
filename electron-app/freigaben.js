@@ -22,8 +22,10 @@ const FREIGABEN_SCHALTER = 'ROWBOAT_FREIGABEN';
 const OHNE_RAHMEN_ZUSATZ = 'VibeMind-Ohne-Rahmen';
 const LISTE_PFAD = '/freigaben/offen.json';
 const AUFRAEUMEN_PFAD = '/posteingang/aufraeumen';
+// Entscheidungen ueber Eintraege der Liste. Nicht dabei ist eingang-stufe2: es schaltet eine Sperre um.
 const AKTIONEN = new Set([
   'freigeben', 'freigeben-auswahl', 'ablehnen', 'bearbeiten', 'erneut-freigeben', 'verwerfen', 'verwerfen-bestaetigen',
+  'eingang-label', 'eingang-kurs', 'eingang-verwerfen',
 ].map((aktion) => `/aktion/${aktion}`));
 const EINTRAEGE_MAX = 50;
 const TEXT_MAX = 120;

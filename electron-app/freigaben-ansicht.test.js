@@ -123,18 +123,27 @@ test('Hauptrahmen: die Freigaben, genau die Wege ihrer Knöpfe und sonst nichts'
   const erlaubt = (u) => FREIGABE_REGELN.seiteErlaubt(u, [S]);
   for (const pfad of ['/freigaben', '/freigaben?tab=marketing&art=newsletter#pult-3', '/freigaben/verlauf/whatsapp', '/freigaben/bewerbung/a%40b/freigeben',
     '/freigaben/newsletter/7/versand', '/freigaben/agent-schritt', '/posteingang/aufraeumen',
-    ...['freigeben', 'freigeben-auswahl', 'ablehnen', 'bearbeiten', 'erneut-freigeben', 'verwerfen', 'verwerfen-bestaetigen'].map((a) => `/aktion/${a}`)]) {
+    ...['freigeben', 'freigeben-auswahl', 'ablehnen', 'bearbeiten', 'erneut-freigeben', 'verwerfen', 'verwerfen-bestaetigen',
+      'eingang-label', 'eingang-kurs', 'eingang-verwerfen'].map((a) => `/aktion/${a}`)]) {
     assert.equal(erlaubt(S + pfad), true, pfad);
   }
   for (const pfad of ['/', '/login', '/freigabenx', '/freigaben/offen.json', '/freigaben/offen.jso%6e', '/freigaben/offen.json?x=1', '/freigaben/bewerbung/7/anschreiben.pdf?fassung=2',
     '/freigaben/bewerbung/7/portal/bewerbung.PDF', '/freigaben/bewerbung/7/anschreiben.pd%66', '/freigaben/a%2fb', '/freigaben/%2e%2e/kontakte', '/freigaben/../kontakte', '/freigaben/a%5cb',
-    '/freigaben/a%252fb', '/freigaben/a%00', '/freigaben/a%ff', '/aktion', '/aktion/', '/aktion/freigeben/', '/aktion/freigeben/x', '/aktion/senden', '/aktion/FREIGEBEN',
+    '/freigaben/a%252fb', '/freigaben/a%00', '/freigaben/a%ff', '/aktion', '/aktion/', '/aktion/freigeben/', '/aktion/freigeben/x', '/aktion/senden', '/aktion/FREIGEBEN', '/aktion/eingang',
     '/posteingang', '/posteingang/aufraeumen/x', '/kontakte/1', '/kalender?rahmen=ohne']) {
     assert.equal(erlaubt(S + pfad), false, pfad);
   }
   for (const u of ['https://fremd.example.test/freigaben', 'http://sales.example.test/freigaben', 'https://a:b@sales.example.test/freigaben', 'javascript:alert(1)', 'data:text/html,x', '', undefined]) {
     assert.equal(erlaubt(u), false, String(u));
   }
+});
+
+test('die Sperre der Stufe 2 lässt sich im Blatt nicht umschalten: das ist keine Freigabe', async () => {
+  const { f } = blatt();
+  await f.antwort(BLATT);
+  assert.equal(FREIGABE_REGELN.seiteErlaubt(`${S}/aktion/eingang-stufe2`, [S]), false);
+  assert.equal(f.klick(`${S}/aktion/eingang-stufe2`), false);
+  assert.equal(f.darf(`${S}/aktion/eingang-stufe2`, 'mainFrame', 'POST'), false);
 });
 
 test('Bestandteile und Unterrahmen: nur Sales und data:, nur lesen', () => {
