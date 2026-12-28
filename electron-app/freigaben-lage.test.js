@@ -235,3 +235,100 @@ test('Startargument nur mit Freigaben; ohne sie antwortet die Liste „kein-zuga
   assert.doesNotThrow(() => { ohne.r.freigabenNeuPruefen({ marke: true }); ohne.r.hide(); ohne.r.show(); ohne.r.destroy(); });
   assert.deepEqual([ohne.staende(), ohne.kern], [[], []]);
 });
+
+// ---- Reiterwechsel ----
+
+test('Reiter verlassen nimmt das Blatt nur ab, Zurückkommen legt es ohne Neuladen wieder an; der Kalender schließt wie bisher', async () => {
+  const h = aufbau();
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.f.fertig();
+  h.r.kalenderLage('sichtbar', FLAECHE);
+  h.k.fertig();
+  h.folge.length = 0;
+  h.r.hide();
+  assert.deepEqual([h.f.offen(), h.f.haengt, h.k.offen()], [true, false, false]);
+  assert.ok(h.folge.indexOf('Blatt ab') >= 0 && h.folge.indexOf('Blatt ab') < h.folge.indexOf('abnehmen'), 'erst abnehmen, dann den Reiter wechseln');
+  await h.zeigen('entwurf-1', { flaeche: { ...FLAECHE, width: 500 } });
+  h.r.updateBounds();
+  assert.equal(h.f.haengt, false, 'im Hintergrund legt nichts es an');
+  h.folge.length = 0;
+  h.r.show();
+  assert.deepEqual(h.folge.filter((w) => !w.startsWith('Kalender')), ['setzen', 'Blatt an']);
+  assert.deepEqual([h.f.geoeffnet, h.f.bounds.width, h.k.geoeffnet, h.staende()], [1, 500, 2, ['laedt', 'da']]);
+  h.folge.length = 0;
+  h.r.show();
+  assert.deepEqual(h.folge.filter((w) => !w.startsWith('Kalender')), ['Blatt ab', 'setzen', 'Blatt an'], 'schon vorn: setBrowserView nimmt alles ab, danach liegt es wieder da');
+  assert.equal(h.f.geoeffnet, 1);
+});
+
+test('wird das Blatt im Hintergrund fertig oder verdeckt, erscheint es erst mit dem Reiter und nur, wenn es zu sehen sein soll', async () => {
+  const h = aufbau();
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.r.hide();
+  h.f.fertig();
+  assert.equal(h.f.haengt, false);
+  h.r.show();
+  assert.equal(h.f.haengt, true);
+  h.r.hide();
+  await h.ruf('freigaben:lage', { kennung: 'entwurf-1', lage: 'verdeckt' });
+  h.r.show();
+  assert.deepEqual([h.f.haengt, h.f.offen()], [false, true]);
+  h.r.hide();
+  await h.ruf('freigaben:lage', { kennung: 'entwurf-1', lage: 'weg' });
+  h.r.show();
+  assert.deepEqual([h.f.offen(), h.f.geoeffnet], [false, 1]);
+});
+
+test('im Hintergrund: ein Fehler öffnet beim Zurückkommen neu, ein Markenwechsel schließt das verborgene Blatt', async () => {
+  const h = aufbau();
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.r.hide();
+  h.fehler('anmelden');
+  h.r.show();
+  assert.equal(h.f.geoeffnet, 2, 'vielleicht inzwischen in Sales angemeldet');
+  h.r.hide();
+  h.r.freigabenNeuPruefen({ marke: true });
+  assert.equal(h.f.offen(), false);
+  h.r.show();
+  assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [2, 'nicht-erreichbar']);
+});
+
+test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seite wieder über Rowboat', async () => {
+  const { freigabeAnsicht } = require('./freigaben');
+  const h = aufbau();
+  const am = new Set(h.views); // der Reiter ist schon vorn
+  Object.assign(h.r.mainWindow, { addBrowserView: (v) => am.add(v), removeBrowserView: (v) => am.delete(v), setBrowserView: (v) => { am.clear(); if (v) am.add(v); } });
+  const sitzung = Object.assign(new EventEmitter(), {
+    setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {}, onResponseStarted() {} },
+  });
+  const gemacht = [];
+  class BrowserView {
+    constructor() {
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: 7, session: sitzung, geladen: [], loadURL: async (url) => { this.webContents.geladen.push(url); }, executeJavaScript: async () => true,
+        getUserAgent: () => 'x', setUserAgent() {}, setWindowOpenHandler() {}, isDestroyed: () => false, close() {},
+      });
+      gemacht.push(this);
+    }
+    setBounds() {}
+    setBackgroundColor() {}
+  }
+  h.r._freigabenBereich.ansicht = freigabeAnsicht({ BrowserView, logger: { warn() {} }, uhr: { setTimeout: () => 1, clearTimeout() {} } });
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  const [blatt] = gemacht;
+  blatt.webContents.emit('did-navigate', {}, `${S}/freigaben`, 200);
+  blatt.webContents.emit('dom-ready');
+  await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 2; i += 1) {
+    assert.deepEqual([...am], [h.views[0], blatt]);
+    h.r.hide();
+    assert.deepEqual([...am], []);
+    h.r.show();
+    h.r.show();
+  }
+  assert.deepEqual([gemacht.length, blatt.webContents.geladen.length], [1, 1]);
+});

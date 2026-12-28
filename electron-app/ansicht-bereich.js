@@ -13,10 +13,11 @@ class AnsichtBereich {
    * Blatt zeigen soll (undefined: es hat nur eine; null: die verlangte gibt es nicht mehr).
    * `reiter()`: holt den Sales-Reiter nach vorn, true = da. `sprung(url)`: true = der Reiter nimmt die Seite.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
-   * Sichtbarkeit des Rowboat-Reiters. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
+   * Sichtbarkeit des Rowboat-Reiters. `bleibt`: verlaesst die Person den Reiter, bleibt die Seite geladen (dort koennte
+   * getippter Text stehen), sonst schliesst sie. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
    */
-  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log }) {
-    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, saetze, log });
+  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, bleibt = false, saetze, log }) {
+    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, melden, fenster, reiterFlaeche, sichtbar, bleibt, saetze, log });
     // Wo Rowboat das Blatt zuletzt haben wollte: { verdeckt, flaeche }. null = sein Bereich ist nicht vorn.
     this._lage = null;
     // Ein Fehler (oder kein Zugang) steht in Rowboats Bereich: nicht von selbst neu oeffnen.
@@ -85,11 +86,23 @@ class AnsichtBereich {
     this.legen();
   }
 
-  /** Legt das offene Blatt auf Rowboats Bereich; ohne gemeldete Flaeche nie (es laege ueber dem ganzen Reiter). */
+  /**
+   * Legt das offene Blatt auf Rowboats Bereich; ohne gemeldete Flaeche nie (es laege ueber dem ganzen Reiter), und nie,
+   * solange der Reiter nicht vorn ist (es laege ueber einem anderen).
+   */
   legen() {
-    if (!this.ansicht.offen() || !this._lage) return;
+    if (!this.sichtbar() || !this.ansicht.offen() || !this._lage) return;
     const { flaeche, verdeckt } = this._lage;
     if (flaeche) ansichtLegen(this.ansicht, { reiter: this.reiterFlaeche(), flaeche, verdeckt });
+  }
+
+  /**
+   * Der Reiter geht oder wird neu gesetzt; vor setBrowserView rufen, das alle Ansichten vom Fenster nimmt. Die Lage
+   * bleibt gemerkt, erneut() legt oder oeffnet das Blatt danach wieder.
+   */
+  verlassen() {
+    if (this.bleibt) this.ansicht.verbergen(true);
+    else this.schliessen();
   }
 
   /** Der Bereich ist nicht mehr vorn oder Rowboats Oberflaeche beginnt neu; sie meldet ihn dann selbst wieder. */

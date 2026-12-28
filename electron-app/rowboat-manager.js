@@ -104,6 +104,7 @@ class RowboatManager {
     this._freigabe = null;
     this._freigabenBereich = this.freigaben ? this._bereichBauen(this.freigaben, FREIGABEN_STAND_KANAL, {
       ziel: () => this._freigabe.ziel,
+      bleibt: true,
       saetze: { zugang: 'Zugang zu den Freigaben nicht geprueft', sprung: 'Sprung aus den Freigaben verworfen' },
     }) : null;
 
@@ -570,7 +571,7 @@ class RowboatManager {
   }
 
   /** Haengt ein Blatt aus Sales an diesen Reiter; der Zustand geht als Push `kanal` an Rowboats Oberflaeche. */
-  _bereichBauen(anschluss, kanal, { ziel, saetze }) {
+  _bereichBauen(anschluss, kanal, { ziel, bleibt, saetze }) {
     const bereich = new AnsichtBereich({
       ansicht: anschluss.ansicht,
       zugang: () => anschluss.zugang(),
@@ -583,6 +584,7 @@ class RowboatManager {
       fenster: () => this.mainWindow,
       reiterFlaeche: () => this._reiterFlaeche(),
       sichtbar: () => this.isVisible,
+      bleibt,
       saetze,
       log: _rbLog,
     });
@@ -754,8 +756,8 @@ class RowboatManager {
     // setBrowserView nimmt alle anderen Ansichten ab: ein offenes Konzept erst richtig schliessen (Renderer zu).
     this._konzeptMerken();
     this._konzeptSchliessen();
-    // Ebenso die Blaetter aus Sales.
-    for (const bereich of this._bereiche) bereich.schliessen();
+    // Ebenso die Blaetter aus Sales, nach ihrer eigenen Regel.
+    for (const bereich of this._bereiche) bereich.verlassen();
     if (!this.rowboatView) this._createView();
     else if (this.overlayResult && !this.overlayResult.ok) this._onConnectedOrCard();
     this.mainWindow.setBrowserView(this.rowboatView);
@@ -783,7 +785,7 @@ class RowboatManager {
     if (!this.mainWindow || !this.rowboatView) return;
     this._konzeptMerken();
     this._konzeptSchliessen();
-    for (const bereich of this._bereiche) bereich.schliessen(); // die Lage bleibt gemerkt: show() oeffnet es wieder
+    for (const bereich of this._bereiche) bereich.verlassen();
     this.mainWindow.setBrowserView(null);
     this.isVisible = false;
     _rbLog('Rowboat hidden');
