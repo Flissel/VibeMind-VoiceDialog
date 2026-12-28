@@ -21,9 +21,13 @@
  * „Im Graphen zeigen" und, wenn das Konzept den Kasten des Video-Rueckwegs traegt, „Notiz zum Video öffnen" und
  * „Video ansehen" (nur, wenn die Notiz eine Video-Seite nennt, die in den Marketing-Reiter darf; das prueft
  * rowboat-manager.js und meldet sie mit videoSetzen).
- * Nur diese Leiste darf etwas ausloesen (ihr eigener webContents.ipc), sie bekommt nur den Titel und ja/nein
- * fuer die zwei Video-Knoepfe, nie eine Adresse. Den Notiz-Pfad liest der Hauptprozess aus der schon gelesenen Datei
- * (notizAusKonzept); der Knopf im Kasten selbst bleibt in der Ansicht wirkungslos (kein Kanal hinaus).
+ * Die Leiste hat ihren eigenen webContents.ipc, sie bekommt nur den Titel und ja/nein fuer die zwei Video-Knoepfe,
+ * nie eine Adresse. Den Notiz-Pfad liest der Hauptprozess aus der schon gelesenen Datei (notizAusKonzept).
+ *
+ * Notiz-Knoepfe im Konzept selbst („Verweise", Kasten) melden sich mit postMessage an ihre eigene Seite. Einen Kanal
+ * hinaus gibt es weiter nicht: der Hauptprozess hoert in einer getrennten Skript-Welt mit (verweisLauscher), nur nach
+ * einer echten Handlung der Person und nur fuer Dateien aus dem Datenblock (verweiseAusKonzept). Mehr als „eine davon
+ * in Rowboat oeffnen" kann daraus nie werden.
  */
 'use strict';
 
@@ -57,6 +61,9 @@ const NOTIZ_MAX_PFAD = 500;
 const VIDEO_ZEILE = /^(?:\[Video ansehen\]\(([^\s()]+)\)|Ansehen: (\S+))[ \t]*\r?$/gm;
 const VIDEO_SEITE = /^\/oberflaeche\/werkbank\/[A-Za-z0-9-]{1,64}$/;
 const VIDEO_MAX_ADRESSE = 500;
+const VERWEISE_MAX = 200;
+// Skript-Welt des Lauschers: 0 gehoert der Seite, 999 Electron; eigene ab 1000.
+const VERWEIS_WELT = 1001;
 const NOTIZ_ENTITAETEN = { amp: '&', lt: '<', gt: '>', quot: '"', '#x27': "'", '#39': "'" };
 
 const WEB_PREFERENCES = Object.freeze({
@@ -194,6 +201,51 @@ function videoAusNotiz(text) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (url.username || url.password || url.search || url.hash || !VIDEO_SEITE.test(url.pathname)) return null;
   return url.href === roh ? roh : null;
+}
+
+/** Ziel eines Verweises: eine Notiz (.md) oder ein Konzept im Wissensordner, so streng wie konzeptOeffnenPfad; sonst null. */
+function verweisPfadPruefen(pfad) {
+  if (typeof pfad !== 'string' || pfad.length > NOTIZ_MAX_PFAD) return null;
+  // Steuerzeichen (C1) und Richtungszeichen; versteckte Ordner und Dateien.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(pfad) || /(^|\/)\./.test(pfad)) return null;
+  return konzeptOeffnenPfad(pfad.replace(/\.md$/i, '.html')) === pfad.replace(/\.md$/i, '.html') ? pfad : null;
+}
+
+/**
+ * Dateien, auf die das Konzept verweist: `bezuege` aus dem einen Datenblock, so aufgeloest wie im Konzept selbst
+ * (Vorlage im Fork, Funktion bezug): ohne Anzeigename und Sprungmarke, ohne Endung .md. Ohne lesbaren Block: leer.
+ */
+function verweiseAusKonzept(html) {
+  if (typeof html !== 'string' || html.length > MAX_ZEICHEN) return [];
+  const bloecke = [...html.matchAll(/<script\b[^>]*\sid=["']?rowboat-konzept["']?[^>]*>([\s\S]*?)<\/script>/gi)];
+  if (bloecke.length !== 1) return [];
+  let daten;
+  try { daten = JSON.parse(bloecke[0][1]); } catch { return []; }
+  if (!daten || !Array.isArray(daten.bezuege)) return [];
+  const ziele = daten.bezuege.slice(0, VERWEISE_MAX).filter((b) => typeof b === 'string').map((b) => {
+    const s = b.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].split('#')[0].trim();
+    return s ? verweisPfadPruefen(`knowledge/${/\.(md|html?|xhtml)$/i.test(s) ? s : `${s}.md`}`) : null;
+  });
+  return [...new Set(ziele.filter((z) => z !== null))];
+}
+
+/**
+ * Skript fuer die getrennte Welt: wartet auf die erste Notiz-Meldung der Seite an sich selbst und gibt den Pfad
+ * zurueck. userActivation setzt nur der Browser nach einem echten Klick oder Tastendruck; allein oeffnet eine Seite nichts.
+ */
+function verweisLauscher(ziele) {
+  const liste = JSON.stringify(ziele).replace(/[\u2028\u2029]/g, (z) => (z === '\u2028' ? '\\u2028' : '\\u2029'));
+  return `new Promise((fertig) => {
+    const ziele = ${liste};
+    const hoeren = (e) => {
+      if (e.source !== window || !e.data || e.data.type !== 'rowboat:notiz-oeffnen') return;
+      if (!ziele.includes(e.data.pfad) || !navigator.userActivation.isActive) return;
+      window.removeEventListener('message', hoeren);
+      fertig(e.data.pfad);
+    };
+    window.addEventListener('message', hoeren);
+  })`;
 }
 
 /**
@@ -399,7 +451,27 @@ class KonzeptAnsicht {
     }
     // Waehrend des Ladens geschlossen (anderer Reiter, Lesefassung): nicht als gezeigt melden.
     if (this.view !== view) throw new Error('Konzept nicht geladen: inzwischen geschlossen');
+    this._verweiseHoeren(view, geprueft, html).catch((err) => this.logger.warn(`[KonzeptAnsicht] Verweise nicht klickbar – ${err.message}`));
     return { gezeigt: true };
+  }
+
+  /** Klick auf eine Notiz im Bild: solange diese Ansicht offen ist, jede Meldung einzeln (die naechste erst danach). */
+  async _verweiseHoeren(view, pfad, html) {
+    const ziele = verweiseAusKonzept(html);
+    if (this.notiz && !ziele.includes(this.notiz)) ziele.push(this.notiz);
+    const andere = ziele.filter((z) => z !== pfad);
+    if (andere.length === 0) return;
+    while (this.view === view) {
+      let ziel;
+      try {
+        ziel = await view.webContents.executeJavaScriptInIsolatedWorld(VERWEIS_WELT, [{ code: verweisLauscher(andere) }]);
+      } catch (err) {
+        if (this.view !== view) return; // geschlossen, waehrend gewartet wurde
+        throw err;
+      }
+      if (this.view !== view || !andere.includes(ziel) || !this.onAktion) return;
+      await this.onAktion('verweis', pfad, ziel);
+    }
   }
 
   /** eingepasst: die Flaeche liegt neben Rowboats Liste; Titel und „Im Graphen zeigen“ stehen dort schon darueber. */
@@ -469,5 +541,5 @@ module.exports = {
   KONZEPT_CSP, KONZEPT_PARTITION, KONZEPT_SCHEMA, KONZEPT_URL, LEISTE_HOEHE, LEISTE_KANAL, LEISTE_STAND, MAX_ZEICHEN,
   TOTER_PROXY, TOTER_PROXY_ERWARTET, WEB_PREFERENCES,
   absperren, adresseBleibt, anfrageErlaubt, eigeneNotiz, konzeptAntwort, leistenAktion, notizAusKonzept, notizPfadPruefen,
-  sitzungEinrichten, titelAus, videoAusNotiz,
+  sitzungEinrichten, titelAus, verweisLauscher, verweisPfadPruefen, verweiseAusKonzept, videoAusNotiz,
 };

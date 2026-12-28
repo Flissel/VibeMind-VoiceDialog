@@ -37,7 +37,7 @@ const { AnsichtBereich } = require('./ansicht-bereich');
 const { ansichtLegen } = require('./ansicht-lage');
 const { FREIGABEN_ARG, leereListe } = require('./freigaben');
 const { KALENDER_ARG } = require('./kalender-ansicht');
-const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
+const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, verweisPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
 const APP_URL = 'app://-/index.html';
@@ -538,8 +538,12 @@ class RowboatManager {
     }
   }
 
-  /** Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen), in Rowboats Graphen, zur Notiz zum Video oder zum Video. */
+  /**
+   * Knoepfe der Konzept-Leiste: zur Lesefassung (schliessen), in Rowboats Graphen, zur Notiz zum Video oder zum Video.
+   * „verweis“: Klick auf eine Notiz im Bild selbst.
+   */
   _konzeptAktion(aktion, pfad, ziel) {
+    if (aktion === 'verweis') return this._verweisOeffnen(ziel);
     const lauf = this._konzeptLauf;
     this._konzeptSchliessen();
     if (aktion === 'video') {
@@ -556,6 +560,22 @@ class RowboatManager {
     const skript = `window.dispatchEvent(new CustomEvent('rowboat:show-in-graph', { detail: { path: ${JSON.stringify(pfad)} } }))`;
     Promise.resolve(this.rowboatView.webContents.executeJavaScript(skript))
       .catch((err) => _rbLog(`Im Graphen zeigen fehlgeschlagen – ${err.message}`));
+  }
+
+  /** Notiz (oder Konzept) aus den Verweisen oeffnen. Das Bild geht erst weg, wenn Rowboat sie zeigt; fehlt sie, bleibt es. */
+  async _verweisOeffnen(ziel) {
+    const lauf = this._konzeptLauf;
+    const pfad = verweisPfadPruefen(ziel);
+    if (pfad === null || !lauf || !this.rowboatView) return;
+    try {
+      const ergebnis = await this._dateiOeffnen(pfad, () => this._ansichtGeladen() && this._konzeptLauf === lauf);
+      if (ergebnis !== 'offen') _rbLog('Verweis aus dem Konzept nicht geoeffnet');
+      // Zeigt Rowboat inzwischen ein anderes Konzept, gehoert das Bild schon dem.
+      else if (this._konzeptLauf === lauf) this._konzeptSchliessen();
+    } catch (err) {
+      const fehlt = err && (err.code === 'ENOENT' || /\bENOENT\b/.test(String(err.message)));
+      _rbLog(`Verweis aus dem Konzept nicht geoeffnet – ${fehlt ? 'Datei fehlt' : 'Fehler in Rowboat'}`);
+    }
   }
 
   /**
