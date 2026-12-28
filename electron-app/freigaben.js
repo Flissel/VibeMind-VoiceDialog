@@ -81,6 +81,23 @@ function standAusAntwort({ code, grund, eigeneSeite = false }) {
   return code >= 400 && (code < 500 || eigeneSeite) ? null : 'nicht-erreichbar';
 }
 
+/**
+ * Rollt zum Anker der Adresse (die Karte). Das tut sonst der Browser, aber nur einmal, beim Laden: Da haengt die Ansicht
+ * noch nicht am Fenster und ist 0 mal 0 gross, und mit `overflow-x: hidden` auf html und body, wie in Sales, bleibt sein
+ * Sprung dann bei 0. Nichts zu tun ist, wenn die Seite schon gerollt ist, die Karte ganz im Bild liegt oder der Browser
+ * beim Neuladen und Zurueckgehen selbst den alten Stand herstellt.
+ */
+const ZUR_KARTE = `(() => {
+  const ziel = document.querySelector(':target');
+  if (!ziel || performance.getEntriesByType('navigation')[0]?.type !== 'navigate') return;
+  const rollen = () => {
+    const { top, bottom } = ziel.getBoundingClientRect();
+    if (scrollY === 0 && (top < 0 || bottom > innerHeight)) ziel.scrollIntoView();
+  };
+  if (innerHeight > 0) rollen();
+  else addEventListener('resize', rollen, { once: true });
+})()`;
+
 const FREIGABE_REGELN = Object.freeze({
   adresse: (url, ziel) => new URL(ziel, url).href,
   seiteErlaubt,
@@ -90,6 +107,7 @@ const FREIGABE_REGELN = Object.freeze({
   standAusAntwort,
   userAgent: OHNE_RAHMEN_ZUSATZ,
   nachAussen,
+  nachAnhaengen: ZUR_KARTE,
 });
 
 /** Die Ansicht des Freigabe-Blatts; `teile` wie bei KalenderAnsicht. */

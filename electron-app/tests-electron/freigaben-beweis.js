@@ -21,7 +21,7 @@ const { beweis } = require('./blatt-beweis');
 const BILD_LISTE = 'bild-liste.png';
 const BILD_BLATT = 'bild-blatt.png';
 
-beweis({ datei: __filename, name: 'FREIGABEN', teile: ['ohne', 'freigaben'], pruefungen: 16, bilder: [BILD_LISTE, BILD_BLATT], lauf });
+beweis({ datei: __filename, name: 'FREIGABEN', teile: ['ohne', 'freigaben'], pruefungen: 17, bilder: [BILD_LISTE, BILD_BLATT], lauf });
 
 async function lauf(k) {
   const {
@@ -53,22 +53,30 @@ async function lauf(k) {
   });
   const CSP = "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; media-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
   const CSP_VORSCHAU = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'";
-  const CSS = `* { box-sizing: border-box } html, body { margin: 0; height: 100% } body { font: 14px sans-serif; color: #1d2430; border: 3px solid rgb(${RAND}); overflow: hidden }
-    main { height: 100%; overflow: auto; padding: 14px 18px } details { border: 1px solid #dfe3ea; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; min-height: 90px }
+  // Geruest und Bildlauf wie in Sales: Die ganze Seite rollt, nicht ein Kasten darin. Der Rand fuer das Fensterbild liegt
+  // fest darueber, die Bildlaufleiste traegt seine Farbe.
+  const CSS = `* { box-sizing: border-box } html, body { overflow-x: hidden } body { margin: 0; font: 14px sans-serif; color: #1d2430 } main { overflow-x: clip }
+    body::after { content: ''; position: fixed; inset: 0; border: 3px solid rgb(${RAND}); pointer-events: none } ::-webkit-scrollbar { width: 3px; background: rgb(${RAND}) }
+    .rahmen { display: flex; align-items: flex-start; min-height: 100vh } main { flex: 1 1 auto; min-width: 0; max-width: 80rem; padding: 14px 18px 60px }
+    details { border: 1px solid #dfe3ea; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; min-height: 90px } details:target { outline: 2px solid #1d6fd1 }
     details[open] { min-height: 420px } summary { font-weight: 600 } textarea { display: block; width: 100%; height: 70px; margin: 10px 0 } iframe { width: 100%; height: 160px; border: 1px solid #dfe3ea }
     form { display: inline } nav a { margin-right: 12px }`;
+
+  /** Karten, die nur die Seite lang machen, wie in Sales: davor 32, dahinter 60. */
+  const fuellung = (name, zahl) => Array.from({ length: zahl }, (_, i) => `<details id="${name}-${i}"><summary>Weitere Karte ${i + 1}</summary><p>Text</p></details>`).join('');
+  const LADEZEIT_MS = 400; // so lange braucht Sales etwa fuer die Seite
 
   /** `modus`: 'halten' sammelt die Antworten der Liste in `gehalten`. */
   async function freigabenAttrappe() {
     const s = { modus: 'gut', karten: karten() };
     const seite = (req, inhalt) => `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Freigaben</title><style>${CSS}</style></head>`
-      + `<body${req.headers['user-agent'].endsWith(` ${ZUSATZ}`) ? ' class="ohne-rahmen"' : ''}><main>${inhalt}</main></body></html>`;
+      + `<body${req.headers['user-agent'].endsWith(` ${ZUSATZ}`) ? ' class="ohne-rahmen"' : ''}><div class="rahmen"><main>${inhalt}</main></div></body></html>`;
     const knopf = (aktion, kennung, text) => `<form method="post" action="/aktion/${aktion}"><input type="hidden" name="kennung" value="${kennung}"><button class="${aktion}">${text}</button></form> `;
     const karte = (e, auf) => `<details id="${e.kennung}"${auf === e.kennung ? ' open' : ''}><summary>${e.art} · ${e.titel}</summary>`
       + `<textarea name="text">Guten Tag</textarea>${knopf('freigeben', e.kennung, 'Freigeben')}${knopf('verwerfen', e.kennung, 'Verwerfen')}`
       + `${e.kennung === 'entwurf-2' ? knopf('ablehnen', e.kennung, 'Ablehnen') + knopf('erneut-freigeben', e.kennung, 'Erneut freigeben') : ''}`
       + `${e.link ? `<p><a class="aussen" href="${e.link}" target="_blank" rel="noopener">auf GitHub ansehen</a></p>` : ''}`
-      + `${e.vorschau ? '<iframe sandbox title="Vorschau" src="/marketing/entwurf/3/vorschau?fassung=1"></iframe>' : ''}</details>`;
+      + `${e.vorschau && auf === e.kennung ? '<iframe sandbox title="Vorschau" src="/marketing/entwurf/3/vorschau?fassung=1"></iframe>' : ''}</details>`;
     return salesAttrappe(s, ({ url, req, eintrag, marke, html, antworten }) => {
       const blatt = (code, inhalt) => html(code, seite(req, inhalt), { 'content-security-policy': CSP, ...(req.headers['user-agent'].endsWith(` ${ZUSATZ}`) ? { 'x-vibemind-seite': 'ohne-rahmen' } : {}) });
       const meine = s.karten[marke] || [];
@@ -82,7 +90,8 @@ async function lauf(k) {
         return s.modus === 'halten' ? s.gehalten.push(liste) : liste();
       }
       if (url.pathname === '/freigaben') {
-        return blatt(200, `<nav><a class="kontakt" href="/kontakte/1">Kontakt</a><a class="umweg" href="/freigaben/umweg">Umweg</a></nav><h1>Freigaben</h1>${meine.map((e) => karte(e, url.searchParams.get('auf'))).join('')}`);
+        setTimeout(() => blatt(200, `<nav><a class="kontakt" href="/kontakte/1">Kontakt</a><a class="umweg" href="/freigaben/umweg">Umweg</a></nav><h1>Freigaben</h1>${fuellung('davor', 32)}${meine.map((e) => karte(e, url.searchParams.get('auf'))).join('')}${fuellung('danach', 60)}<h2 id="eingang">Eingang</h2>${fuellung('eingang', 12)}`), LADEZEIT_MS);
+        return true;
       }
       if (url.pathname === '/freigaben/umweg') return html(302, '', { location: UMWEG });
       if (url.pathname === '/marketing/entwurf/3/vorschau') {
@@ -96,7 +105,7 @@ async function lauf(k) {
       req.on('end', () => {
         const kennung = new URLSearchParams(koerper).get('kennung');
         eintrag.kennung = kennung;
-        const fertig = () => { s.karten[marke] = meine.filter((e) => e.kennung !== kennung); html(303, '', { location: '/freigaben?tab=nachrichten&gemacht=1' }); };
+        const fertig = () => { s.karten[marke] = meine.filter((e) => e.kennung !== kennung); html(303, '', { location: `/freigaben?tab=nachrichten&gemacht=1${url.pathname === '/aktion/verwerfen-bestaetigen' ? '#eingang' : ''}` }); };
         if (url.pathname === '/aktion/verwerfen') blatt(200, `<h1>Wirklich verwerfen?</h1>${knopf('verwerfen-bestaetigen', kennung, 'Ja, verwerfen')}`);
         else if (url.pathname === '/aktion/freigeben' && kennung === 'entwurf-2') blatt(409, `<h1>${ABSAGE}</h1><a class="zurueck" href="/freigaben?tab=nachrichten">Zurück</a>`);
         else if (url.pathname === '/aktion/ablehnen') blatt(504, `<h1>${UNKLAR}</h1><a class="zurueck" href="/freigaben?tab=nachrichten">Zurück</a>`);
@@ -148,6 +157,11 @@ async function lauf(k) {
     // Erst wenn die Seite gezeichnet ist: Klicks davor verwirft Chromium, und ein Mensch saehe noch nichts zum Klicken
     p.blattDa = (was = 'Blatt liegt in der Flaeche') => warteBis(was, async () => p.zweite() && p.ansicht.bereit() && (await p.satz()) === null
       && (await js(p.zweite().webContents, "performance.getEntriesByType('paint').length > 0")) && p.zweite().webContents);
+    /** Wo das Element liegt: { rollen, oben, unten, hoehe } in Bildpunkten der Seite; `da` = sein Anfang steht ganz oben im Blatt. */
+    p.stelle = async (wc, id) => {
+      const s = await js(wc, `(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return { rollen: Math.round(scrollY), oben: Math.round(r.top), unten: Math.round(r.bottom), hoehe: innerHeight, seite: document.documentElement.scrollHeight }; })()`);
+      return { ...s, da: Math.abs(s.oben) <= 2 };
+    };
     p.oeffne = async (titel) => { await klick(p.rb(), ZEILE(titel), `Zeile ${titel}`); return p.blattDa(`Blatt zu ${titel}`); };
     p.todos = () => klick(p.rb(), NAV('home'), 'Eintrag Todos');
     /** „‹ Todos“; danach ist das Blatt weg und die Liste wieder zu sehen. */
@@ -240,8 +254,8 @@ async function lauf(k) {
       const seiten = sales.anfragen.slice(ab).filter((a) => a.pfad === '/freigaben');
       f.ist(`geholt wurde ${seiten.map((a) => a.weg)}`, gleich(seiten.map((a) => a.weg), ['/freigaben?tab=nachrichten&art=email&auf=entwurf-2']));
       const karte = await js(wc, `(() => { const offen = [...document.querySelectorAll('details[open]')].map((d) => d.id); const r = document.getElementById('entwurf-2').getBoundingClientRect();
-        return { offen, hash: location.hash, zuSehen: r.top >= 0 && r.top < innerHeight / 2, menue: !document.body.classList.contains('ohne-rahmen') }; })()`);
-      f.ist(`richtige Karte offen und oben (${JSON.stringify(karte)})`, gleich(karte.offen, ['entwurf-2']) && karte.hash === '#entwurf-2' && karte.zuSehen && !karte.menue);
+        return { offen, hash: location.hash, rollen: Math.round(scrollY), oben: Math.round(r.top), menue: !document.body.classList.contains('ohne-rahmen') }; })()`);
+      f.ist(`richtige Karte offen und oben (${JSON.stringify(karte)})`, gleich(karte.offen, ['entwurf-2']) && karte.hash === '#entwurf-2' && karte.rollen > 3000 && Math.abs(karte.oben) <= 2 && !karte.menue);
       const lagen = [];
       const kanten = (r) => [r.x, r.y, r.x + r.width, r.y + r.height];
       const daneben = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
@@ -268,6 +282,33 @@ async function lauf(k) {
       await kastenImBild(p, (b) => b !== null, path.join(BILDER, BILD_BLATT));
       f.ist('nur eine Ansicht des Blatts angehaengt', p.angehaengt.length === 1);
       return f.ergebnis(`Karte entwurf-2 aufgeklappt, auf 1 Bildpunkt in der Flaeche (${lagen.join('; ')})`);
+    });
+
+    await pruefe('2b', async () => {
+      const f = fragen();
+      await p.zurueck();
+      const wc = await p.oeffne(alle[4]);
+      await warte(300);
+      const karte = await p.stelle(wc, 'entwurf-5');
+      f.ist(`Karte weit unten steht oben im Blatt (${JSON.stringify(karte)})`, karte.rollen > 3000 && karte.da);
+      // Danach rollt nur noch die Person: auch ganz nach oben, und der Reiterwechsel laesst es dabei
+      for (const ziel of [0, 700]) {
+        await js(wc, `scrollTo(0, ${ziel}), true`);
+        p.zeigeSales();
+        await warte(200);
+        p.zeigeRowboat();
+        await p.blattDa();
+        const groesse = p.fenster.getSize();
+        p.fenster.setSize(1180, 760);
+        await warte(200);
+        p.fenster.setSize(...groesse);
+        await warte(300);
+        const { rollen } = await p.stelle(wc, 'entwurf-5');
+        f.ist(`selbst nach ${ziel} gerollt, danach ${rollen}`, rollen === ziel);
+      }
+      await p.zurueck();
+      await p.oeffne(ben);
+      return f.ergebnis(`Karte bei ${karte.rollen} von ${karte.seite} Bildpunkten steht oben im Blatt; selbst gerollt bleibt es dabei, auch nach Reiterwechsel und neuer Groesse`);
     });
 
     await pruefe('3', async () => {
@@ -306,7 +347,7 @@ async function lauf(k) {
       await warteBis('wieder die Freigaben', () => js(wc, "location.pathname === '/freigaben' && document.readyState === 'complete'"));
       await p.blattDa();
       ab = p.staende.length;
-      await js(wc, "document.getElementById('entwurf-2').open = true, true");
+      await js(wc, "(() => { const k = document.getElementById('entwurf-2'); k.open = true; k.scrollIntoView(); return true; })()");
       await klick(wc, "document.querySelector('#entwurf-2 button.erneut-freigeben')", 'Erneut freigeben (Dienst davor faellt aus)');
       await warteBis('Satz im Bereich', async () => (await p.satz() || '').startsWith('Sales ist nicht erreichbar'));
       f.ist(`gemeldet: ${p.staende.slice(ab)}`, gleich(p.staende.slice(ab), ['nicht-erreichbar']));
@@ -344,6 +385,9 @@ async function lauf(k) {
       await klick(wc, "document.querySelector('button.verwerfen-bestaetigen')", 'Ja, verwerfen');
       await warteBis('nach der zweiten 303', () => js(wc, "location.search.includes('gemacht=1')"));
       await p.blattDa();
+      await warte(300);
+      const eingang = await p.stelle(wc, 'eingang');
+      f.ist(`nach der 303 an ihrem Anker (${JSON.stringify(eingang)})`, eingang.rollen > 3000 && eingang.da);
       await p.zurueck();
       await p.listeMit('auch diese Zeile weg', ben, winter, uhrzeit);
       return f.ergebnis('Freigeben (POST, 303) und Verwerfen (Rueckfrage mit 200, POST, 303): nach „‹ Todos“ fehlt die Zeile');
@@ -356,8 +400,8 @@ async function lauf(k) {
       await warteBis('Textfeld hat den Fokus', () => js(wc, "document.activeElement === document.querySelector('#entwurf-2 textarea')"));
       // getippt wie in kalender-beweis.js die Tasten: ueber die Seite, denn das Fenster der Probe bekommt keinen Fokus
       await js(wc, "document.execCommand('insertText', false, ' und ein halber Satz'), true");
-      const stand = () => js(wc, "({ text: document.querySelector('#entwurf-2 textarea').value, rollen: document.querySelector('main').scrollTop })");
-      await js(wc, "document.querySelector('main').scrollTop = 60, true");
+      const stand = () => js(wc, "({ text: document.querySelector('#entwurf-2 textarea').value, rollen: Math.round(scrollY) })");
+      await js(wc, "scrollBy(0, 60), true");
       await warte(200);
       const vorher = await stand();
       f.ist(`getippt: „${vorher.text}“`, vorher.text.includes(' und ein halber Satz') && vorher.rollen > 0);
@@ -391,7 +435,7 @@ async function lauf(k) {
       f.ist('Blatt bleibt stehen', p.zweite() && p.zweite().webContents === wc && (await js(wc, "location.hash === '#debugger-4'")));
       f.ist('kein neues Fenster', BrowserWindow.getAllWindows().length === fenster);
       // Umleitung nach aussen: kein Klick dorthin
-      const nachOben = (blatt) => js(blatt, "document.querySelector('main').scrollTop = 0, true");
+      const nachOben = (blatt) => js(blatt, "scrollTo(0, 0), true");
       await nachOben(wc);
       await klick(wc, "document.querySelector('a.umweg')", 'Link mit Umleitung');
       await warteBis('Blatt zu nach der Umleitung', () => !p.zweite() && !p.ansicht.offen());

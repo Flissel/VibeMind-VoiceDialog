@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const { FREIGABEN_ARG, FREIGABE_REGELN, freigabeAnsicht, freigabenAn } = require('./freigaben');
 const { KalenderAnsicht } = require('./kalender-ansicht');
@@ -246,4 +247,59 @@ test('ein Ausfall mit eigener Seite von Sales bleibt lesbar, eine fremde Fehlers
   kalender.oeffnen();
   await kalender.antwort(`${S}/kalender?rahmen=ohne`, 504, eigen);
   assert.equal(kalender.staende.at(-1), 'nicht-erreichbar');
+});
+
+test('zur Karte: einmal je Seite, erst wenn sie am Fenster hängt; der Reiterwechsel und der Kalender lösen nichts aus', async () => {
+  const { fenster, alle: [f, kalender] } = aufbau((o) => freigabeAnsicht(o), (o) => new KalenderAnsicht(o));
+  const mitschreiben = (a) => {
+    const rufe = [];
+    a.wc.executeJavaScript = async (text) => { rufe.push([text, fenster.ansichten.includes(a.view)]); return a.wc.ohneRahmen; };
+    return rufe;
+  };
+  f.oeffnen('/freigaben?auf=k#k');
+  const rufe = mitschreiben(f);
+  const spruenge = () => rufe.filter(([text]) => text === FREIGABE_REGELN.nachAnhaengen);
+  await f.antwort(BLATT);
+  assert.deepEqual(spruenge().map(([, haengt]) => haengt), [true]);
+  f.ansicht.verbergen(true);
+  f.ansicht.verbergen(false);
+  assert.equal(spruenge().length, 1, 'beim Reiterwechsel bleibt der Scrollstand, wie er war');
+  await f.antwort(`${S}/freigaben?gemacht=1#eingang`);
+  assert.equal(spruenge().length, 2, 'eine neue Seite, auch nach einer 303, springt wieder');
+
+  f.wc.executeJavaScript = async (text) => { if (text === FREIGABE_REGELN.nachAnhaengen) throw new Error('Seite weg'); return true; };
+  await f.antwort(BLATT);
+  assert.equal(f.staende.at(-1), 'da', 'misslingt der Sprung, bleibt das Blatt');
+
+  kalender.oeffnen();
+  const rufeKalender = mitschreiben(kalender);
+  await kalender.antwort(`${S}/kalender?rahmen=ohne`);
+  assert.equal(rufeKalender.length, 1, 'nur die Frage nach dem Rahmen');
+});
+
+test('zur Karte, in der Seite: nur eine frisch geöffnete, noch nicht gerollte Seite, und erst mit echter Größe', () => {
+  const lauf = ({ oben = 3000, hoehe = 400, scrollY = 0, innerHeight = 600, art = 'navigate', ziel = true } = {}) => {
+    const e = { gerollt: 0, warten: [] };
+    const seite = {
+      scrollY, innerHeight,
+      performance: { getEntriesByType: () => [{ type: art }] },
+      addEventListener: (name, fn, o) => e.warten.push([name, fn, o]),
+      document: { querySelector: (q) => (q === ':target' && ziel ? { getBoundingClientRect: () => ({ top: oben, bottom: oben + hoehe }), scrollIntoView: () => { e.gerollt += 1; } } : null) },
+    };
+    vm.runInNewContext(FREIGABE_REGELN.nachAnhaengen, seite);
+    return { e, seite };
+  };
+  const gerollt = (o) => lauf(o).e.gerollt;
+  assert.equal(gerollt(), 1);
+  assert.equal(gerollt({ oben: 500 }), 1, 'nur halb im Bild');
+  assert.equal(gerollt({ oben: 100 }), 0, 'schon ganz im Bild');
+  assert.equal(gerollt({ scrollY: 40 }), 0, 'schon gerollt, vom Browser oder von der Person');
+  assert.equal(gerollt({ ziel: false }), 0);
+  for (const art of ['reload', 'back_forward']) assert.equal(gerollt({ art }), 0, `${art}: der Browser stellt den alten Stand her`);
+
+  const { e, seite } = lauf({ innerHeight: 0 });
+  assert.deepEqual([e.gerollt, e.warten.length, e.warten[0][0], e.warten[0][2].once], [0, 1, 'resize', true], 'ohne Größe erst warten');
+  seite.innerHeight = 600;
+  e.warten[0][1]();
+  assert.equal(e.gerollt, 1);
 });

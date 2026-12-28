@@ -116,7 +116,8 @@ function standAusAntwort({ code, grund }) {
  * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
  * `standAusAntwort({ code, grund, eigeneSeite })` null, wenn die Antwort gezeigt werden darf (`eigeneSeite`: nach SEITE_KOPF). `userAgent`: Zusatz am Ende des
  * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins)`: darf der Link eines neuen Fensters in den
- * System-Browser? Ohne diese Regel nie.
+ * System-Browser? Ohne diese Regel nie. `nachAnhaengen`: Skript, das jede neue Seite einmal bekommt, sobald sie zum ersten
+ * Mal am Fenster haengt.
  */
 const KALENDER_REGELN = Object.freeze({
   adresse: kalenderAdresse, seiteErlaubt, teilErlaubt, mitRahmen, unterrahmen: false, standAusAntwort,
@@ -212,7 +213,7 @@ class KalenderAnsicht {
     const { regeln } = this;
     const v = {
       regeln, fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, eigeneSeite: false, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      code: null, eigeneSeite: false, seite: 0, angehaengt: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -343,7 +344,11 @@ class KalenderAnsicht {
   _haengen(v, an) {
     if (v.haengt === an) return;
     v.haengt = an;
-    if (!v.fenster.isDestroyed()) anhaengen(v.fenster, [v.view], an);
+    if (v.fenster.isDestroyed()) return;
+    anhaengen(v.fenster, [v.view], an);
+    if (!an || !v.regeln.nachAnhaengen || v.angehaengt === v.seite) return;
+    v.angehaengt = v.seite; // die Nummer der Seite, die ihr Skript schon hat
+    Promise.resolve(v.wc.executeJavaScript(v.regeln.nachAnhaengen)).catch(() => {}); // misslingt es, ist die Seite trotzdem da
   }
 
   /** Schliesst die Ansicht und meldet den Zustand; eine schon geschlossene meldet nichts mehr. */
