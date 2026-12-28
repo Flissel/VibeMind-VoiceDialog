@@ -655,7 +655,6 @@ class RowboatManager {
       if (ziel === null) return false;
     }
     if (lage === 'weg') this._freigabe = null;
-    else if (this._freigabe.ziel === null) return false; // nach einem Markenwechsel, auch wenn die neue Liste dieselbe Kennung hat
     return this._freigabenBereich.lage(lage, flaeche);
   }
 
@@ -667,8 +666,8 @@ class RowboatManager {
   /**
    * Anmeldung oder Marke hat sich geaendert. Mit neuer Marke oder ohne Zugang gilt nichts Geholtes mehr: Liste und Ziel
    * sind vergessen, und Rowboat bekommt immer „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
-   * Ein offenes Blatt schliesst und oeffnet nicht wieder: seine Kennung gehoert zur alten Marke. Rowboat bekommt dafuer
-   * das Wort des Zugangs, sonst „nicht-erreichbar“; „andere-marke“ hiesse dort, es gebe hier keine Freigaben.
+   * Ein offenes Blatt schliesst und oeffnet nicht wieder, auch wenn die neue Marke dieselbe Kennung hat. Rowboat bekommt
+   * dafuer das Wort des Zugangs, sonst „andere-marke“.
    */
   freigabenNeuPruefen({ marke = false } = {}) {
     if (!this.freigaben || !(marke || this._freigabenBereich.pruefen().stand)) return;

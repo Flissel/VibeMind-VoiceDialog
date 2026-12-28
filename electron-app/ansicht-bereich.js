@@ -10,7 +10,7 @@ const { ansichtLegen } = require('./ansicht-lage');
 class AnsichtBereich {
   /**
    * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }. `ziel()`: welche Seite das
-   * Blatt zeigen soll (undefined: es hat nur eine; null: die verlangte gibt es nicht mehr).
+   * Blatt zeigen soll (undefined: es hat nur eine; null: sie gehoerte zu einer anderen Marke).
    * `reiter()`: holt den Sales-Reiter nach vorn, true = da. `sprung(url)`: true = der Reiter nimmt die Seite.
    * `aussen(url)`: oeffnet sie im System-Browser, true = offen; ohne geht nichts dorthin.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
@@ -136,7 +136,7 @@ class AnsichtBereich {
     }
     const ziel = this.ziel();
     if (ziel === null) {
-      this._melden('nicht-erreichbar');
+      this._melden('andere-marke');
       return;
     }
     const lauf = {};

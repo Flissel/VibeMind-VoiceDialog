@@ -185,18 +185,20 @@ test('Markenwechsel: Blatt zu, Liste leer, nichts von der alten Marke kommt wied
   await h.zeigen();
   h.f.fertig();
   h.r.freigabenNeuPruefen({ marke: true });
-  assert.deepEqual([h.f.offen(), h.staende()], [false, ['laedt', 'da', 'laedt', 'nicht-erreichbar']], 'erst leeren lassen, dann das Wort zum Blatt');
-  assert.deepEqual(await h.zeigen(), { ok: false }, 'die Kennung gehört zur alten Marke');
+  assert.deepEqual([h.f.offen(), h.staende()], [false, ['laedt', 'da', 'laedt', 'andere-marke']], 'erst leeren lassen, dann das Wort zum Blatt');
+  assert.deepEqual(await h.zeigen(), { ok: true }, 'das Wort im Blatt bleibt stehen');
   await h.ruf('freigaben:aktion', { aktion: 'erneut' });
   h.r.hide();
   h.r.show();
-  assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [1, 'nicht-erreichbar']);
+  assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [1, 'andere-marke']);
   h.lage.antwort = h.daten('neu', 'entwurf-1');
   assert.deepEqual((await h.ruf('freigaben:liste', null)).eintraege.map((e) => e.kennung), ['neu', 'entwurf-1']);
-  assert.deepEqual([await h.zeigen(), h.f.geoeffnet], [{ ok: false }, 1], 'auch nicht, wenn die neue Marke dieselbe Kennung hat');
+  assert.deepEqual([await h.zeigen(), h.f.geoeffnet], [{ ok: true }, 1], 'das alte Blatt zeigt nie die gleiche Kennung der neuen Marke');
   assert.deepEqual(await h.zeigen('mails'), { ok: false }, 'die alte Liste ist vergessen');
   assert.deepEqual(await h.zeigen('neu'), { ok: true });
   assert.equal(h.f.geoeffnet, 2);
+  await h.ruf('freigaben:lage', { kennung: 'neu', lage: 'weg' });
+  assert.deepEqual([await h.zeigen(), h.f.geoeffnet], [{ ok: true }, 3], 'aus der neuen Liste geklickt, öffnet sie');
 });
 
 test('Zugang verloren: Blatt zu und Liste leer; sonst läuft beides weiter', async () => {
@@ -241,7 +243,7 @@ test('Markenwechsel, während Blatt und Liste laden: beides von der alten Marke 
   h.lage.antwort = h.daten('neu');
   fertig();
   assert.deepEqual((await liste).eintraege.map((e) => e.kennung), ['neu']);
-  assert.deepEqual(h.staende(), ['laedt', 'laedt', 'nicht-erreichbar']);
+  assert.deepEqual(h.staende(), ['laedt', 'laedt', 'andere-marke']);
 });
 
 test('Rowboat lädt sich neu oder verliert die Verbindung: das Blatt schließt', async () => {
@@ -323,7 +325,7 @@ test('im Hintergrund: ein Fehler öffnet beim Zurückkommen neu, ein Markenwechs
   h.r.freigabenNeuPruefen({ marke: true });
   assert.equal(h.f.offen(), false);
   h.r.show();
-  assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [2, 'nicht-erreichbar']);
+  assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [2, 'andere-marke']);
 });
 
 test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seite wieder über Rowboat', async () => {
