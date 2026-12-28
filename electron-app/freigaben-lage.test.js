@@ -12,7 +12,7 @@ const FLAECHE = { x: 272, y: 80, width: 900, height: 600 };
 const ZUGANG = { url: `${S}/`, origins: [S], partition: 'persist:space-sales', koepfe() {} };
 const eintrag = (kennung) => ({ kennung, art: 'WhatsApp', titel: 'Ada Beispiel', seit: null, gescheitert: false, ziel: `/freigaben?auf=${kennung}#${kennung}` });
 
-function aufbau({ mitFreigaben = true, mitKalender = true, info = {} } = {}) {
+function aufbau({ mitFreigaben = true, mitKalender = true, info = {}, konzeptAnsicht = null } = {}) {
   const gesendet = [];
   const views = [];
   const kern = [];
@@ -59,7 +59,7 @@ function aufbau({ mitFreigaben = true, mitKalender = true, info = {} } = {}) {
   const daten = (...kennungen) => ({ ...ZUGANG, code: 200, koepfe: {}, daten: { eintraege: kennungen.map(eintrag), gesamt: kennungen.length, unvollstaendig: false } });
   lage.antwort = daten('entwurf-1', 'mails');
   const r = new RowboatManager(mainWindow, {
-    BrowserView, shell: { openExternal: async () => { throw new Error('nie in den Browser'); } }, dialog: {}, client, overlayDeps: { logger: { warn() {}, info() {} } },
+    BrowserView, shell: { openExternal: async () => { throw new Error('nie in den Browser'); } }, dialog: {}, client, konzeptAnsicht, overlayDeps: { logger: { warn() {}, info() {} } },
     ...(mitKalender ? { kalender: { ansicht: k, zugang: () => ZUGANG, reiter: async () => true } } : {}),
     ...(mitFreigaben ? {
       freigaben: {
@@ -361,6 +361,50 @@ test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seit
     h.r.show();
   }
   assert.deepEqual([gemacht.length, blatt.webContents.geladen.length], [1, 1]);
+});
+
+test('Klick auf eine Notiz im Konzept und das Freigabe-Blatt stören sich nicht: Klick, Reiterwechsel, Neuladen', async () => {
+  const konzept = {
+    istOffen: false, onAktion: null, async zeigen() { this.istOffen = true; }, async schliessen() { this.istOffen = false; },
+    offen() { return this.istOffen; }, setBounds() {}, verbergen() {}, async destroy() {},
+  };
+  const h = aufbau({ konzeptAnsicht: konzept });
+  const [rowboat] = h.views;
+  rowboat.hoerer['did-finish-load'].forEach((fn) => fn());
+  const geoeffnet = [];
+  rowboat.webContents.executeJavaScript = async (s) => { geoeffnet.push(s); };
+  let halt = null;
+  h.client.invoke = async (kanal) => {
+    if (kanal !== 'workspace:stat') return { data: '<p>x</p>' };
+    if (halt) await halt;
+    return { kind: 'file', size: 10, isSymlink: false };
+  };
+  /** Klick, während dessen Antwort von Rowboat noch aussteht, `dazwischen` geschieht. */
+  const klick = async (dazwischen = () => {}) => {
+    let weiter;
+    halt = new Promise((r) => { weiter = r; });
+    const lauf = konzept.onAktion('verweis', 'knowledge/a.html', 'knowledge/b.md');
+    halt = null;
+    dazwischen();
+    weiter();
+    await lauf;
+    await new Promise((r) => setImmediate(r));
+  };
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.f.fertig();
+  await h.r.konzeptZeigen('knowledge/a.html', FLAECHE);
+
+  await klick(() => { h.r.hide(); h.r.show(); });
+  assert.deepEqual([geoeffnet.length, konzept.offen(), h.f.geoeffnet, h.f.haengt], [0, true, 1, true], 'Reiterwechsel: der alte Klick gilt nicht mehr, beides liegt wieder da');
+  await klick();
+  assert.deepEqual([geoeffnet.length, konzept.offen(), h.f.geoeffnet, h.f.haengt], [1, false, 1, true], 'der Klick nimmt nur das Konzept weg');
+  await h.r.konzeptZeigen('knowledge/a.html', FLAECHE);
+  await klick(() => rowboat.hoerer['did-navigate'].forEach((fn) => fn()));
+  assert.deepEqual([geoeffnet.length, konzept.offen(), h.f.offen()], [1, false, false], 'neue Seite: beides ist weg, und keine Notiz geht auf');
+  h.r.hide();
+  h.r.show();
+  assert.deepEqual([konzept.offen(), h.f.geoeffnet], [false, 1]);
 });
 
 // ---- Anschluss in main.js ----
