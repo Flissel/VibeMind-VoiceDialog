@@ -101,8 +101,9 @@ class RowboatManager {
       saetze: { zugang: 'Zugang zum Kalender nicht geprueft', sprung: 'Sprung aus dem Kalender verworfen' },
     }) : null;
     this.freigaben = dependencies.freigaben || null;
-    // Die angeklickte Freigabe: { kennung, ziel }. ziel null = vergessen (freigabenNeuPruefen).
+    // Die angeklickte Freigabe: { kennung, ziel }. ziel null = von einer anderen Marke (freigabenNeuPruefen).
     this._freigabe = null;
+    this._freigabenFehlten = false; // beim letzten freigabenNeuPruefen gab es keinen Zugang
     this._freigabenBereich = this.freigaben ? this._bereichBauen(this.freigaben, FREIGABEN_STAND_KANAL, {
       ziel: () => this._freigabe.ziel,
       bleibt: true,
@@ -667,12 +668,16 @@ class RowboatManager {
    * Anmeldung oder Marke hat sich geaendert. Mit neuer Marke oder ohne Zugang gilt nichts Geholtes mehr: Liste und Ziel
    * sind vergessen, und Rowboat bekommt immer „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
    * Ein offenes Blatt schliesst und oeffnet nicht wieder, auch wenn die neue Marke dieselbe Kennung hat. Rowboat bekommt
-   * dafuer das Wort des Zugangs, sonst „andere-marke“.
+   * dafuer das Wort des Zugangs, sonst „andere-marke“. Kommt der Zugang mit derselben Marke zurueck, bekommt Rowboat noch
+   * einmal „laedt“, und ein Blatt, das es noch zeigen will, oeffnet neu.
    */
   freigabenNeuPruefen({ marke = false } = {}) {
-    if (!this.freigaben || !(marke || this._freigabenBereich.pruefen().stand)) return;
+    if (!this.freigaben) return;
+    const ohneZugang = Boolean(this._freigabenBereich.pruefen().stand);
+    if (!marke && !ohneZugang && !this._freigabenFehlten) return;
+    this._freigabenFehlten = ohneZugang;
     this.freigaben.liste.leeren();
-    if (this._freigabe) this._freigabe.ziel = null;
+    if (marke && this._freigabe) this._freigabe.ziel = null;
     this._freigabenBereich.melden('laedt');
     this._freigabenBereich.neuPruefen({ marke: true });
   }

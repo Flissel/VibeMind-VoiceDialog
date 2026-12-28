@@ -216,6 +216,33 @@ test('Zugang verloren: Blatt zu und Liste leer; sonst läuft beides weiter', asy
   assert.deepEqual(await h.zeigen('mails'), { ok: false });
 });
 
+test('kommt der Zugang zurück, heißt es wieder „lädt“: einmal, und ein noch gewolltes Blatt öffnet neu', async () => {
+  const h = aufbau();
+  await h.ruf('freigaben:liste', null);
+  h.lage.zugang = { stand: 'andere-marke' };
+  h.r.freigabenNeuPruefen();
+  h.lage.zugang = ZUGANG;
+  h.r.freigabenNeuPruefen();
+  assert.deepEqual([h.staende(), h.f.geoeffnet], [['laedt', 'laedt'], 0], 'ohne Blatt nur für die Liste');
+  h.r.freigabenNeuPruefen();
+  assert.equal(h.staende().length, 2, 'danach ist nichts mehr nachzuholen');
+
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  h.lage.zugang = { stand: 'andere-marke' };
+  h.r.freigabenNeuPruefen();
+  assert.deepEqual([h.f.offen(), h.staende().at(-1)], [false, 'andere-marke']);
+  h.lage.zugang = ZUGANG;
+  h.r.freigabenNeuPruefen();
+  assert.deepEqual([h.f.offen(), h.f.geoeffnet, h.staende().at(-1)], [true, 2, 'laedt'], 'dieselbe Marke, dasselbe Blatt');
+
+  h.lage.zugang = { stand: 'andere-marke' };
+  h.r.freigabenNeuPruefen();
+  h.lage.zugang = ZUGANG;
+  h.r.freigabenNeuPruefen({ marke: true });
+  assert.deepEqual([h.f.offen(), h.staende().at(-1)], [false, 'andere-marke'], 'mit einer anderen Marke bleibt es zu');
+});
+
 test('ohne offenes Blatt: Marke oder Zugang geändert heißt für Rowboat „lädt“, damit es die alte Liste leert und neu holt', async () => {
   const h = aufbau();
   await h.ruf('freigaben:liste', null);
