@@ -332,3 +332,55 @@ test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seit
   }
   assert.deepEqual([gemacht.length, blatt.webContents.geladen.length], [1, 1]);
 });
+
+// ---- Anschluss in main.js ----
+
+/** Der Block `freigaben: {…}` aus main.js, gebaut mit den übergebenen Teilen. */
+function ausMain(teile) {
+  const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+  const start = main.indexOf('...(freigabenDabei ? {');
+  assert.ok(start > main.indexOf('rowboatManager = new RowboatManager(mainWindow, {'));
+  const ende = main.indexOf('} : {}),', start) + '} : {})'.length;
+  return new Function(...Object.keys(teile), `return ({ ${main.slice(start, ende)} });`)(...Object.values(teile));
+}
+
+test('main.js: die Freigaben hängen nur mit ihrer Einstellung an Rowboat', () => {
+  const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  assert.match(main, /\n\s+const freigabenDabei = freigabenAn\(process\.env, \{ anmeldung: anmeldung\.an \}\);/);
+  assert.deepEqual([main.split('freigabenDabei').length, main.split('freigabeAnsicht({').length, main.split('new FreigabenListe(').length], [3, 2, 2]);
+  assert.deepEqual(ausMain({ freigabenDabei: false }), {});
+});
+
+test('main.js: Liste, Zugang und Reiter gehen an Sales; Sprünge nur auf gelistete Seiten, auch mit Suchteil und kodierten Zeichen', async () => {
+  const { ExternalSpaceManager } = require('./external-spaces');
+  const stumm = { log() {}, info() {}, warn() {}, error() {} };
+  const geholt = [];
+  const manager = new ExternalSpaceManager(null, {
+    BrowserView: class {}, shell: {}, logger: stumm, bearer: () => 'erfunden', marke: () => 'markeb', erlaubt: () => null,
+    env: { SALES_UI_URL: `${S}/`, SALES_ANMELDUNG: 'an', SALES_UI_PATHS: '/freigaben,/kontakte' },
+    overlayDeps: { fetchImpl: async (url) => { geholt.push(url); return new Response('{"eintraege":[],"gesamt":0,"unvollstaendig":false}', { headers: { 'content-type': 'application/json' } }); } },
+  });
+  const vorn = [];
+  const teile = (externalSpaces) => ({
+    freigabenDabei: true, BrowserView: class {}, console: stumm, externalSpaces, FreigabenListe,
+    freigabeAnsicht: () => 'ansicht', ERGEBNIS_WEGE: { space: async (id) => { vorn.push([id]); return true; } },
+    bringExternalSpaceToFront: (id, pfad, o = {}) => { const da = manager.goTo(id, pfad, o.kalender ? o : { query: true }); if (da) vorn.push([id, pfad]); return da; },
+  });
+  const { freigaben } = ausMain(teile(manager));
+  assert.equal(freigaben.ansicht, 'ansicht');
+  assert.deepEqual(await freigaben.liste.holen(), { ...leereListe('da') });
+  assert.deepEqual(geholt, [`${S}/freigaben/offen.json`]);
+  assert.equal(freigaben.zugang().partition, 'persist:space-sales');
+  assert.equal(await freigaben.reiter(), true);
+  assert.deepEqual(vorn.splice(0), [['sales', '/freigaben']]);
+  const springe = (url) => { const ziel = freigaben.link.finden(url); return Boolean(ziel) && freigaben.link.oeffnen(ziel.id, ziel.pfad); };
+  for (const pfad of ['/kontakte/7#verlauf', '/freigaben/bewerbung/7/anschreiben.pdf?fassung=2', '/kontakte/a%40b']) {
+    assert.equal(springe(S + pfad), true, pfad);
+    assert.deepEqual(vorn.splice(0), [['sales', pfad]]);
+  }
+  for (const url of [`${S}/aktion/senden`, `${S}/kontakte/a%2fb`, 'https://fremd.example.test/kontakte/7', 'javascript:alert(1)']) assert.equal(springe(url), false, url);
+  assert.deepEqual(vorn, []);
+
+  const frueh = ausMain(teile(null)).freigaben;
+  assert.deepEqual([frueh.zugang(), await frueh.liste.holen(), frueh.link.finden(`${S}/freigaben`)], [{ stand: 'nicht-erreichbar' }, leereListe('nicht-erreichbar'), null]);
+});
