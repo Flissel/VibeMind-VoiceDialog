@@ -110,6 +110,26 @@ test('Markenwechsel während des Holens: die alte Antwort wird verworfen und fü
   assert.deepEqual([immer.gelesen.length, immer.l.ziel('entwurf-1')], [2, null]);
 });
 
+test('überlappende Abrufe: eine ältere Antwort überschreibt nie die Ziele einer neueren, auch wenn sie später kommt', async () => {
+  const offen = [];
+  const { l } = liste(() => new Promise((r) => { offen.push(r); }));
+  const kommt = (...kennungen) => gut(daten(kennungen.map((kennung) => ({ ...EINTRAG, kennung }))));
+  const [alt, neu] = [l.holen(), l.holen()];
+  offen[1](kommt('neu'));
+  assert.equal((await neu).eintraege[0].kennung, 'neu');
+  offen[0](kommt('alt'));
+  await alt;
+  assert.deepEqual([l.ziel('alt'), l.ziel('neu') !== null], [null, true]);
+
+  const [erst, dann] = [l.holen(), l.holen()];
+  offen[2](kommt('erst'));
+  await erst;
+  assert.notEqual(l.ziel('erst'), null, 'in der richtigen Reihenfolge gilt jede');
+  offen[3]({ stand: 'nicht-erreichbar' });
+  await dann;
+  assert.equal(l.ziel('erst'), null);
+});
+
 // ---- Der Weg im Hauptprozess (external-spaces.js), gegen einen Dienst auf diesem Rechner ----
 
 async function mitDienst(antworten, pruefen) {

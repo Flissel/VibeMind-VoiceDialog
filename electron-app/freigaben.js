@@ -175,6 +175,8 @@ class FreigabenListe {
     this.logger = logger;
     this._ziele = new Map();
     this._runde = 0; // steigt mit jedem leeren(): was vorher losgeschickt wurde, gehoert zur alten Marke
+    this._abruf = 0; // Nummer des letzten Abrufs
+    this._gilt = 0; // Nummer des Abrufs, dessen Ziele gemerkt sind: ein aelterer ersetzt sie nicht mehr
     this._stand = 'da'; // zuletzt gemeldet: Rowboat fragt jede Minute, ins Protokoll gehoert nur der Wechsel
   }
 
@@ -182,11 +184,16 @@ class FreigabenListe {
   async holen() {
     for (let versuch = 0; versuch < 2; versuch += 1) {
       const runde = this._runde;
+      this._abruf += 1;
+      const abruf = this._abruf;
       // eslint-disable-next-line no-await-in-loop
       const { antwort, ziele } = await this._holen();
       if (runde === this._runde) {
-        this._ziele = ziele;
-        this._protokoll(antwort.stand);
+        if (abruf > this._gilt) {
+          this._gilt = abruf;
+          this._ziele = ziele;
+          this._protokoll(antwort.stand);
+        }
         return antwort;
       }
     }
