@@ -1,8 +1,9 @@
-/** Ansicht mit eigenen Regeln neben dem Kalender in derselben Sitzung. Alle Adressen und Kennungen sind erfunden. */
+/** Das Freigabe-Blatt: seine Regeln und die Ansicht damit, auch neben dem Kalender in derselben Sitzung. Alles ist erfunden. */
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
+const { FREIGABEN_ARG, FREIGABE_REGELN, freigabeAnsicht, freigabenAn } = require('./freigaben');
 const { KalenderAnsicht } = require('./kalender-ansicht');
 
 const S = 'https://sales.example.test';
@@ -103,4 +104,95 @@ test('jede Ansicht der Sitzung folgt ihren eigenen Regeln; der Zusatz im User-Ag
   probe.ansicht.schliessen();
   await takt();
   assert.deepEqual([h.vor, h.check, sitzung.listenerCount('will-download'), h.koepfe], [null, null, 0, koepfe]);
+});
+
+// ---- Die Regeln des Freigabe-Blatts ----
+
+const BLATT = `${S}/freigaben?tab=nachrichten&art=whatsapp&auf=entwurf-1#entwurf-1`;
+
+test('Schalter: nur mit eigener Einstellung und denselben Voraussetzungen wie der Kalender', () => {
+  const env = { ROWBOAT_FREIGABEN: ' An ', SALES_ANMELDUNG: 'an', SALES_UI_URL: `${S}/` };
+  assert.equal(FREIGABEN_ARG, '--vibemind-freigaben');
+  assert.equal(freigabenAn(env, { anmeldung: true }), true);
+  assert.equal(freigabenAn(env, { anmeldung: false }), false);
+  for (const name of Object.keys(env)) assert.equal(freigabenAn({ ...env, [name]: '' }, { anmeldung: true }), false, name);
+  assert.equal(freigabenAn({ ...env, ROWBOAT_FREIGABEN: '', ROWBOAT_KALENDER: 'an' }, { anmeldung: true }), false);
+});
+
+test('Hauptrahmen: die Freigaben, genau die Wege ihrer Knöpfe und sonst nichts', () => {
+  const erlaubt = (u) => FREIGABE_REGELN.seiteErlaubt(u, [S]);
+  for (const pfad of ['/freigaben', '/freigaben?tab=marketing&art=newsletter#pult-3', '/freigaben/verlauf/whatsapp', '/freigaben/bewerbung/a%40b/freigeben',
+    '/freigaben/newsletter/7/versand', '/freigaben/agent-schritt', '/posteingang/aufraeumen',
+    ...['freigeben', 'freigeben-auswahl', 'ablehnen', 'bearbeiten', 'erneut-freigeben', 'verwerfen', 'verwerfen-bestaetigen'].map((a) => `/aktion/${a}`)]) {
+    assert.equal(erlaubt(S + pfad), true, pfad);
+  }
+  for (const pfad of ['/', '/login', '/freigabenx', '/freigaben/offen.json', '/freigaben/offen.jso%6e', '/freigaben/offen.json?x=1', '/freigaben/bewerbung/7/anschreiben.pdf?fassung=2',
+    '/freigaben/bewerbung/7/portal/bewerbung.PDF', '/freigaben/bewerbung/7/anschreiben.pd%66', '/freigaben/a%2fb', '/freigaben/%2e%2e/kontakte', '/freigaben/../kontakte', '/freigaben/a%5cb',
+    '/freigaben/a%252fb', '/freigaben/a%00', '/freigaben/a%ff', '/aktion', '/aktion/', '/aktion/freigeben/', '/aktion/freigeben/x', '/aktion/senden', '/aktion/FREIGEBEN',
+    '/posteingang', '/posteingang/aufraeumen/x', '/kontakte/1', '/kalender?rahmen=ohne']) {
+    assert.equal(erlaubt(S + pfad), false, pfad);
+  }
+  for (const u of ['https://fremd.example.test/freigaben', 'http://sales.example.test/freigaben', 'https://a:b@sales.example.test/freigaben', 'javascript:alert(1)', 'data:text/html,x', '', undefined]) {
+    assert.equal(erlaubt(u), false, String(u));
+  }
+});
+
+test('Bestandteile und Unterrahmen: nur Sales und data:, nur lesen', () => {
+  const erlaubt = (u, methode) => FREIGABE_REGELN.teilErlaubt(u, [S], methode);
+  assert.equal(FREIGABE_REGELN.unterrahmen, true);
+  for (const u of [`${S}/entwurf/1/html`, `${S}/marketing/entwurf/2/vorschau?fassung=1&format=mail`, `${S}/freigaben/bewerbung/7/portal/bild.png`, 'data:image/png;base64,AA']) {
+    assert.deepEqual(['GET', 'HEAD', 'POST', 'PUT', undefined].map((m) => erlaubt(u, m)), [true, true, false, false, false], u);
+  }
+  for (const u of ['https://fremd.example.test/bild.png', 'https://a:b@sales.example.test/x', `${S}/a%2fb`, `${S}/%2e%2e%2fx`, 'wss://sales.example.test/x', 'file:///C:/x', undefined]) {
+    assert.equal(erlaubt(u, 'GET'), false, String(u));
+  }
+});
+
+test('Antworten: eine Absage mit Text bleibt lesbar, Anmeldung und Ausfall sind ein Wort', () => {
+  const faelle = [
+    [200, '', null], [400, '', null], [403, '', null], [404, '', null], [409, '', null], [422, 'neu', null], [401, '', 'anmelden'],
+    [403, 'andere-marke', 'andere-marke'], [403, 'gesperrt', 'kein-zugang'], [401, 'nicht-angemeldet', 'anmelden'], [503, 'nicht-pruefbar', 'nicht-erreichbar'],
+    [500, '', 'nicht-erreichbar'], [502, '', 'nicht-erreichbar'], [304, '', 'nicht-erreichbar'],
+  ];
+  for (const [code, grund, soll] of faelle) assert.equal(FREIGABE_REGELN.standAusAntwort({ code, grund }), soll, `${code} ${grund}`);
+});
+
+const blatt = () => {
+  const a = aufbau((o) => freigabeAnsicht(o));
+  const [f] = a.alle;
+  f.oeffnen('/freigaben?tab=nachrichten&art=whatsapp&auf=entwurf-1#entwurf-1');
+  return { ...a, f };
+};
+
+test('öffnet das Ziel mit dem Zusatz im User-Agent; zeigt nur eine Seite ohne Rahmen', async () => {
+  const { f, fenster } = blatt();
+  assert.deepEqual(f.wc.geladen, [[BLATT, 'Browser/1.0 VibeMind-Ohne-Rahmen']]);
+  await f.antwort(BLATT);
+  assert.deepEqual([f.staende, fenster.ansichten], [['laedt', 'da'], [f.view]]);
+
+  const alt = blatt();
+  alt.f.wc.ohneRahmen = false;
+  await alt.f.antwort(BLATT);
+  assert.deepEqual([alt.f.staende, alt.fenster.ansichten, alt.log], [['laedt', 'veraltet'], [], ['[FreigabeAnsicht] veraltet']]);
+});
+
+test('eine abgelehnte Entscheidung bleibt im Blatt stehen, der Weg zurück in die Liste auch', async () => {
+  const { f, fenster } = blatt();
+  await f.antwort(BLATT);
+  assert.deepEqual([f.klick(`${S}/aktion/freigeben`), f.darf(`${S}/aktion/freigeben`, 'mainFrame', 'POST')], [true, true]);
+  await f.antwort(`${S}/aktion/freigeben`, 409);
+  assert.deepEqual([f.staende, fenster.ansichten.length, f.ansicht.bereit()], [['laedt', 'da', 'laedt', 'da'], 1, true]);
+  assert.equal(f.umleitung(`${S}/freigaben?tab=nachrichten`), true);
+  assert.equal(f.umleitung(`${S}/login`), false);
+  assert.equal(f.staende.at(-1), 'anmelden');
+});
+
+test('jeder andere Klick geht an die App, auch Fenster und PDFs; keiner schließt das Blatt', async () => {
+  const { f } = blatt();
+  await f.antwort(BLATT);
+  const andere = [`${S}/kontakte/7`, `${S}/freigaben/bewerbung/7/anschreiben.pdf`, `${S}/freigaben/offen.json`, `${S}/aktion/senden`, 'https://fremd.example.test/'];
+  for (const url of andere) assert.equal(f.klick(url), false, url);
+  assert.deepEqual(f.wc.fenster({ url: `${S}/freigaben` }), { action: 'deny' });
+  assert.deepEqual(f.spruenge, [...andere, `${S}/freigaben`]);
+  assert.deepEqual([f.wc.geladen.length, f.ansicht.bereit()], [1, true]);
 });
