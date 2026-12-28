@@ -41,6 +41,10 @@ const TOTER_PROXY = { proxyRules: '127.0.0.1:9', proxyBypassRules: '<-loopback>'
 const TOTER_PROXY_ERWARTET = 'PROXY 127.0.0.1:9';
 const LEISTE_HOEHE = 28;
 const MAX_ZEICHEN = 4 * 1024 * 1024;
+// Alles, was ein Konzept ablegen koennte. Bewusst ohne 'shadercache': in der laufenden App (28.12.2026) kam dessen Leeren
+// nie zurueck und hielt jedes weitere Zeichnen auf; die Sitzung liegt ohnehin nur im Speicher.
+const LEEREN = Object.freeze(['cookies', 'filesystem', 'indexdb', 'localstorage', 'websql', 'serviceworkers', 'cachestorage']);
+const LEEREN_FRIST_MS = 2000;
 const LEISTE_KANAL = 'konzept-leiste';
 const LEISTE_STAND = 'konzept-leiste-stand';
 // Kasten des Video-Rueckwegs (spaces/marketing/workers/video_rueckweg.py, _kasten): genau diese Form.
@@ -247,7 +251,7 @@ function absperren(wc, { onFremdeAdresse } = {}) {
 }
 
 class KonzeptAnsicht {
-  constructor({ BrowserView, session, logger = console, onAktion = null, leisteDatei, leistePreload } = {}) {
+  constructor({ BrowserView, session, logger = console, onAktion = null, leisteDatei, leistePreload, leerenFrist = LEEREN_FRIST_MS } = {}) {
     if (!BrowserView || !session) throw new TypeError('KonzeptAnsicht braucht BrowserView und session');
     this.BrowserView = BrowserView;
     this.session = session;
@@ -255,6 +259,7 @@ class KonzeptAnsicht {
     this.onAktion = onAktion;
     this.leisteDatei = leisteDatei || path.join(__dirname, 'konzept-leiste.html');
     this.leistePreload = leistePreload || path.join(__dirname, 'konzept-leiste-preload.js');
+    this.leerenFrist = leerenFrist;
     this.ses = null;
     this.sitzungOk = null;
     this.html = null;
@@ -431,11 +436,22 @@ class KonzeptAnsicht {
     }
     if (this.ses) {
       try {
-        await this.ses.clearStorageData();
-        await this.ses.clearCache();
+        await this._leeren();
       } catch (err) {
         this.logger.warn(`[KonzeptAnsicht] Speicher nicht geleert – ${err.message}`);
       }
+    }
+  }
+
+  /** Leert die Sitzung, wartet aber hoechstens die Frist: Aufraeumen darf das naechste Konzept nicht aufhalten. */
+  async _leeren() {
+    let uhr;
+    const frist = new Promise((_ok, ab) => { uhr = setTimeout(() => ab(new Error('keine Antwort')), this.leerenFrist); });
+    const leeren = Promise.all([this.ses.clearStorageData({ storages: [...LEEREN] }), this.ses.clearCache()]);
+    try {
+      await Promise.race([leeren, frist]);
+    } finally {
+      clearTimeout(uhr);
     }
   }
 

@@ -81,7 +81,7 @@ function fakeSession({ resolve = 'PROXY 127.0.0.1:9' } = {}) {
     protocol: { handle: (scheme, fn) => { s.handlers.protocol = [scheme, fn]; }, isProtocolHandled: () => false, unhandle() {} },
     setProxy: async (cfg) => { s.calls.push(['proxy', cfg]); },
     resolveProxy: async (url) => { s.calls.push(['resolve', url]); return resolve; },
-    clearStorageData: async () => { s.cleared += 1; },
+    clearStorageData: async (opt) => { s.cleared += 1; s.geleert = opt; },
     clearCache: async () => { s.cacheCleared += 1; },
     on: (name, fn) => { s.handlers['on:' + name] = fn; },
   };
@@ -262,6 +262,35 @@ test('Ansicht: abgelehnter Pfad, leere oder zu grosse Datei, Proxy nicht bestaet
   const k2 = new KonzeptAnsicht({ BrowserView: e2.FakeBrowserView, session: e2.session, logger: ruhig });
   await assert.rejects(k2.zeigen({ mainWindow: e2.win, pfad: 'knowledge/a.html', html: '<p>x</p>' }), /Abschottung nicht bestaetigt/);
   assert.equal(e2.views.length, 0, 'ohne Abschottung wird keine Ansicht gebaut');
+});
+
+// 28.12.2026, laufende App (Electron 33): clearStorageData() ohne Auswahl kam nie zurueck, weil der Shader-Speicher
+// haengen blieb. Damit stand die Reihe schon vor dem ersten Konzept, und „Wird gezeichnet …“ blieb stehen.
+test('Ansicht: haengt das Leeren des Shader-Speichers, wird trotzdem gezeichnet', async () => {
+  const e = fakeElectron();
+  const nie = new Promise(() => {});
+  e.ses.clearStorageData = (opt) => (!opt || !opt.storages || opt.storages.includes('shadercache') ? nie : Promise.resolve());
+  const k = new KonzeptAnsicht({ BrowserView: e.FakeBrowserView, session: e.session, logger: ruhig });
+  assert.deepEqual(await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/A.html', html: '<p>a</p>' }), { gezeigt: true });
+  assert.deepEqual(await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/B.html', html: '<p>b</p>' }), { gezeigt: true });
+  assert.equal(k.offen(), true);
+});
+
+test('Ansicht: antwortet das Leeren gar nicht, geht es nach der Frist mit einer Warnung weiter', async () => {
+  const e = fakeElectron();
+  e.ses.clearStorageData = () => new Promise(() => {});
+  const warnungen = [];
+  const k = new KonzeptAnsicht({ BrowserView: e.FakeBrowserView, session: e.session, leerenFrist: 20, logger: { warn: (m) => warnungen.push(m) } });
+  assert.deepEqual(await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/A.html', html: '<p>a</p>' }), { gezeigt: true });
+  assert.match(warnungen.join(' '), /Speicher nicht geleert/);
+});
+
+test('Ansicht: geleert wird alles, was ein Konzept ablegen koennte', async () => {
+  const e = fakeElectron();
+  const k = new KonzeptAnsicht({ BrowserView: e.FakeBrowserView, session: e.session, logger: ruhig });
+  await k.zeigen({ mainWindow: e.win, pfad: 'knowledge/Konzepte/A.html', html: '<p>a</p>' });
+  assert.deepEqual([...e.ses.geleert.storages].sort(),
+    ['cachestorage', 'cookies', 'filesystem', 'indexdb', 'localstorage', 'serviceworkers', 'websql']);
 });
 
 test('Ansicht: schliessen nimmt ab, schliesst den Renderer und leert den Speicher; fremde Adresse schliesst', async () => {
