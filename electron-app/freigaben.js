@@ -6,8 +6,9 @@
  * Kennung, Art, Titel und Zeit; welche Seite zu einer Kennung gehoert, weiss allein die App. Nichts davon wird
  * gespeichert, und im Protokoll steht nur der Zustand.
  *
- * Entschieden wird nur im Blatt, mit den Knoepfen von Sales. Lehnt Sales eine Entscheidung ab (4xx mit Text), bleibt die
- * Antwort stehen und lesbar; nur ohne Anmeldung, bei bekanntem Grund oder bei einem Ausfall geht das Blatt zu.
+ * Entschieden wird nur im Blatt, mit den Knoepfen von Sales. Lehnt Sales eine Entscheidung ab (4xx mit Text) oder
+ * ist ihr Ergebnis unklar (5xx mit eigener Seite), bleibt die Antwort stehen und lesbar; nur ohne Anmeldung, bei bekanntem
+ * Grund oder bei einem Ausfall geht das Blatt zu.
  */
 'use strict';
 
@@ -69,12 +70,15 @@ function nachAussen(url, origins) {
   return ziel.protocol === 'https:' && !ziel.username && !ziel.password && !origins.includes(ziel.origin);
 }
 
-/** Zustand zu einer Antwort; null = zeigen, auch eine Absage mit Text. Ein bekannter Grund geht vor. */
-function standAusAntwort({ code, grund }) {
+/**
+ * Zustand zu einer Antwort; null = zeigen, auch eine Absage mit Text und einen Fehler auf einer eigenen Seite von Sales.
+ * Ein bekannter Grund geht vor.
+ */
+function standAusAntwort({ code, grund, eigeneSeite = false }) {
   if (code >= 200 && code < 300) return null;
   if (GRUENDE.has(grund)) return GRUENDE.get(grund);
   if (code === 401) return 'anmelden';
-  return code >= 400 && code < 500 ? null : 'nicht-erreichbar';
+  return code >= 400 && (code < 500 || eigeneSeite) ? null : 'nicht-erreichbar';
 }
 
 const FREIGABE_REGELN = Object.freeze({

@@ -164,6 +164,8 @@ test('Antworten: eine Absage mit Text bleibt lesbar, Anmeldung und Ausfall sind 
     [500, '', 'nicht-erreichbar'], [502, '', 'nicht-erreichbar'], [304, '', 'nicht-erreichbar'],
   ];
   for (const [code, grund, soll] of faelle) assert.equal(FREIGABE_REGELN.standAusAntwort({ code, grund }), soll, `${code} ${grund}`);
+  const eigene = [[500, '', null], [504, '', null], [401, '', 'anmelden'], [503, 'nicht-pruefbar', 'nicht-erreichbar'], [304, '', 'nicht-erreichbar'], [200, '', null]];
+  for (const [code, grund, soll] of eigene) assert.equal(FREIGABE_REGELN.standAusAntwort({ code, grund, eigeneSeite: true }), soll, `eigene Seite: ${code} ${grund}`);
 });
 
 const blatt = () => {
@@ -224,4 +226,24 @@ test('nach außen darf nur ein Link in ein neues Fenster, https und nicht zu Sal
   kalender.oeffnen();
   kalender.wc.fenster({ url: fremd });
   assert.deepEqual([kalender.spruenge, kalender.hinaus], [[fremd], []]);
+});
+
+test('ein Ausfall mit eigener Seite von Sales bleibt lesbar, eine fremde Fehlerseite schließt das Blatt; der Kalender kennt den Kopf nicht', async () => {
+  const eigen = { 'X-VibeMind-Seite': ['ohne-rahmen'] };
+  const { f } = blatt();
+  await f.antwort(BLATT, 200, eigen);
+  await f.antwort(`${S}/aktion/freigeben`, 504, eigen);
+  assert.deepEqual([f.staende, f.ansicht.bereit()], [['laedt', 'da', 'laedt', 'da'], true]);
+  await f.antwort(`${S}/aktion/freigeben`, 502);
+  assert.deepEqual([f.staende.at(-1), f.ansicht.offen()], ['nicht-erreichbar', false], 'der Kopf der Antwort davor zählt nicht');
+
+  for (const kopf of [{ 'x-vibemind-seite': 'anders' }, { 'x-vibemind-seite': 'ohne-rahmen', 'x-vibemind-grund': 'nicht-pruefbar' }]) {
+    const b = blatt();
+    await b.f.antwort(BLATT, 503, kopf);
+    assert.equal(b.f.staende.at(-1), 'nicht-erreichbar', JSON.stringify(kopf));
+  }
+  const { alle: [kalender] } = aufbau((o) => new KalenderAnsicht(o));
+  kalender.oeffnen();
+  await kalender.antwort(`${S}/kalender?rahmen=ohne`, 504, eigen);
+  assert.equal(kalender.staende.at(-1), 'nicht-erreichbar');
 });

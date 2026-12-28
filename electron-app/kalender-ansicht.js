@@ -38,6 +38,8 @@ const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
 // anderen Pfad lesen als der, der hier geprueft wird. Gilt auch fuer Spruenge in den Reiter (external-spaces.js).
 const KODIERTER_PFAD = /%(?:2e|2f|5c|25|7f|[01])/i;
 const GRUND_KOPF = 'x-vibemind-grund';
+/** `ohne-rahmen`: Sales hat diese Seite selbst gezeichnet; die Fehlerseite eines Dienstes davor traegt das nicht. */
+const SEITE_KOPF = 'x-vibemind-seite';
 const GRUENDE = new Map([
   ['andere-marke', 'andere-marke'], ['kein-zugang', 'kein-zugang'], ['gesperrt', 'kein-zugang'],
   ['nicht-angemeldet', 'anmelden'], ['nicht-pruefbar', 'nicht-erreichbar'],
@@ -112,7 +114,7 @@ function standAusAntwort({ code, grund }) {
  * Was eine Ansicht darf: `adresse(url, ziel)` ihre erste Seite, `seiteErlaubt(url, origins)` der Hauptrahmen,
  * `teilErlaubt(url, origins, methode)` alles andere, `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt
  * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
- * `standAusAntwort({ code, grund })` null, wenn die Antwort gezeigt werden darf. `userAgent`: Zusatz am Ende des
+ * `standAusAntwort({ code, grund, eigeneSeite })` null, wenn die Antwort gezeigt werden darf (`eigeneSeite`: nach SEITE_KOPF). `userAgent`: Zusatz am Ende des
  * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins)`: darf der Link eines neuen Fensters in den
  * System-Browser? Ohne diese Regel nie.
  */
@@ -126,10 +128,15 @@ function standAusZiel(url, origins) {
   return ziel && ziel.pathname === '/login' ? 'anmelden' : 'nicht-erreichbar';
 }
 
-/** Der Grund aus den Kopfzeilen einer Antwort, gleich wie der Name geschrieben ist; '' ohne. */
-function grundAus(koepfe) {
-  const name = Object.keys(koepfe || {}).find((k) => k.toLowerCase() === GRUND_KOPF);
+/** Eine Kopfzeile einer Antwort (`kopf` klein geschrieben), gleich wie ihr Name dort geschrieben ist; '' ohne. */
+function kopfAus(koepfe, kopf) {
+  const name = Object.keys(koepfe || {}).find((k) => k.toLowerCase() === kopf);
   return name ? String([].concat(koepfe[name])[0]).trim() : '';
+}
+
+/** Der Grund einer Ablehnung aus den Kopfzeilen einer Antwort; '' ohne. */
+function grundAus(koepfe) {
+  return kopfAus(koepfe, GRUND_KOPF);
 }
 
 // Sitzung -> { ansichten: Nummer -> Ansicht, download }. Eine geschlossene Ansicht bleibt eingetragen, bis ihre Seite
@@ -156,11 +163,13 @@ function sperrenAn(session, v) {
       callback(erlaubt ? {} : { cancel: true });
       if (haupt && !erlaubt) ansicht.fehler(standAusZiel(details.url, origins));
     });
-    // did-navigate nennt nur den Code; der Grund steht in den Kopfzeilen. Dieses Ereignis kann nichts veraendern.
+    // did-navigate kommt danach und nennt nur den Code; Grund und eigene Seite stehen in den Kopfzeilen. Dieses
+    // Ereignis kann nichts veraendern.
     session.webRequest.onResponseStarted((details) => {
       const ansicht = ansichten.get(details.webContentsId);
       if (!ansicht || details.resourceType !== 'mainFrame') return;
-      const stand = ansicht.regeln.standAusAntwort({ code: details.statusCode, grund: grundAus(details.responseHeaders) });
+      ansicht.eigeneSeite = kopfAus(details.responseHeaders, SEITE_KOPF) === 'ohne-rahmen';
+      const stand = ansicht.regeln.standAusAntwort({ code: details.statusCode, grund: grundAus(details.responseHeaders), eigeneSeite: ansicht.eigeneSeite });
       if (stand) ansicht.fehler(stand);
     });
     session.on('will-download', buch.download);
@@ -203,7 +212,7 @@ class KalenderAnsicht {
     const { regeln } = this;
     const v = {
       regeln, fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      code: null, eigeneSeite: false, seite: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -283,7 +292,7 @@ class KalenderAnsicht {
       v.code = code;
       v.bereit = false;
       this._haengen(v, false);
-      const stand = regeln.seiteErlaubt(url, v.origins) ? regeln.standAusAntwort({ code, grund: '' }) : standAusZiel(url, v.origins);
+      const stand = regeln.seiteErlaubt(url, v.origins) ? regeln.standAusAntwort({ code, grund: '', eigeneSeite: v.eigeneSeite }) : standAusZiel(url, v.origins);
       if (stand) { v.fehler(stand); return; }
       this._frist(v);
       if (war) v.melden('laedt');
