@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const RowboatManager = require('./rowboat-manager');
-const { FreigabenListe, leereListe } = require('./freigaben');
+const { FreigabenListe, freigabeAnsicht, leereListe } = require('./freigaben');
 
 const S = 'https://sales.example.test';
 const FLAECHE = { x: 272, y: 80, width: 900, height: 600 };
@@ -355,11 +355,8 @@ test('im Hintergrund: ein Fehler öffnet beim Zurückkommen neu, ein Markenwechs
   assert.deepEqual([h.f.geoeffnet, h.staende().at(-1)], [2, 'andere-marke']);
 });
 
-test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seite wieder über Rowboat', async () => {
-  const { freigabeAnsicht } = require('./freigaben');
-  const h = aufbau();
-  const am = new Set(h.views); // der Reiter ist schon vorn
-  Object.assign(h.r.mainWindow, { addBrowserView: (v) => am.add(v), removeBrowserView: (v) => am.delete(v), setBrowserView: (v) => { am.clear(); if (v) am.add(v); } });
+/** Die echte Ansicht statt der Attrappe; gibt die gebauten BrowserViews zurueck, `geladen` = Argumente von loadURL. */
+function echteAnsicht(h) {
   const sitzung = Object.assign(new EventEmitter(), {
     setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {}, onResponseStarted() {} },
   });
@@ -367,7 +364,7 @@ test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seit
   class BrowserView {
     constructor() {
       this.webContents = Object.assign(new EventEmitter(), {
-        id: 7, session: sitzung, geladen: [], loadURL: async (url) => { this.webContents.geladen.push(url); }, executeJavaScript: async () => true,
+        id: 7, session: sitzung, geladen: [], loadURL: async (...a) => { this.webContents.geladen.push(a); }, executeJavaScript: async () => true,
         getUserAgent: () => 'x', setUserAgent() {}, setWindowOpenHandler() {}, isDestroyed: () => false, close() {},
       });
       gemacht.push(this);
@@ -376,6 +373,14 @@ test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seit
     setBackgroundColor() {}
   }
   h.r._freigabenBereich.ansicht = freigabeAnsicht({ BrowserView, logger: { warn() {} }, uhr: { setTimeout: () => 1, clearTimeout() {} } });
+  return gemacht;
+}
+
+test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seite wieder über Rowboat', async () => {
+  const h = aufbau();
+  const am = new Set(h.views); // der Reiter ist schon vorn
+  Object.assign(h.r.mainWindow, { addBrowserView: (v) => am.add(v), removeBrowserView: (v) => am.delete(v), setBrowserView: (v) => { am.clear(); if (v) am.add(v); } });
+  const gemacht = echteAnsicht(h);
   await h.ruf('freigaben:liste', null);
   await h.zeigen();
   const [blatt] = gemacht;
@@ -390,6 +395,23 @@ test('mit der echten Ansicht: nach jedem Reiterwechsel liegt genau dieselbe Seit
     h.r.show();
   }
   assert.deepEqual([gemacht.length, blatt.webContents.geladen.length], [1, 1]);
+});
+
+test('„Erneut versuchen“ nach einer gescheiterten Entscheidung liest die Karte neu und schickt die Entscheidung nie noch einmal ab', async () => {
+  const h = aufbau();
+  const gemacht = echteAnsicht(h);
+  await h.ruf('freigaben:liste', null);
+  await h.zeigen();
+  gemacht[0].webContents.emit('did-navigate', {}, `${S}/freigaben`, 200);
+  gemacht[0].webContents.emit('did-navigate', {}, `${S}/aktion/freigeben`, 502);
+  assert.equal(h.staende().at(-1), 'nicht-erreichbar');
+  h.r.hide();
+  h.r.show();
+  await h.ruf('freigaben:aktion', { aktion: 'erneut' });
+  assert.ok(gemacht.length > 1);
+  for (const { webContents } of gemacht) {
+    assert.deepEqual(webContents.geladen, [[`${S}/freigaben?auf=entwurf-1#entwurf-1`]], 'nur das gemerkte Ziel, ohne postData');
+  }
 });
 
 test('Klick auf eine Notiz im Konzept und das Freigabe-Blatt stören sich nicht: Klick, Reiterwechsel, Neuladen', async () => {
