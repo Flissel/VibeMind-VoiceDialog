@@ -514,7 +514,8 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
     p.reiter = () => p.externe.views.get('sales').view.webContents;
     /** Die zweite Ansicht am Fenster, wenn dort neben Rowboat eine liegt. */
     p.zweite = () => fenster.getBrowserViews().find((v) => v !== p.rowboat.rowboatView) || null;
-    p.satz = () => js(p.rb(), `(() => { const f = document.querySelector('[data-testid="${flaeche}"]'); const s = f && f.querySelector('[role="status"]');
+    /** Der Satz auf der Flaeche: null = keiner, undefined = die Flaeche gibt es gerade nicht. */
+    p.satz = (wahl = `[data-testid="${flaeche}"]`) => js(p.rb(), `(() => { const f = document.querySelector('${wahl}'); const s = f && f.querySelector('[role="status"]');
       return f ? { text: s ? s.textContent.trim() : null } : null; })()`).then((r) => (r ? r.text : undefined));
     p.rowboatBereit = () => warteBis('Rowboats Oberflaeche', () => js(p.rb(), 'Boolean(document.querySelector(\'[data-tour-id="nav-home"]\'))'), 30_000);
     p.session = session.fromPartition(SALES_PARTITION);
