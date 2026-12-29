@@ -3,14 +3,14 @@
  * Regeln. Rowboat nennt nur Seite und Kennung; den Weg kennt allein die App.
  *
  * - Bericht und Handbuch einer Mitschrift sind fertige Dateien, die alles in sich tragen. Ihren Weg baut blattZiel.
- * - Akte und Steuerseite eines Termins haben Knoepfe, zwei Skripte und Bilder. Ihr Weg kommt aus der Liste der Termine
- *   (meetings-termine.js). Gehandelt wird nur hier, mit den Knoepfen von Sales. Nur von ihnen geht ein neues Fenster
- *   nach aussen („Beitreten“).
+ * - Akte und Steuerseite eines Termins haben Knoepfe, zwei Skripte, Bilder und die Schrift von Sales. Ihr Weg kommt aus
+ *   der Liste der Termine (meetings-termine.js). Gehandelt wird nur hier, mit den Knoepfen von Sales. Nur von ihnen geht
+ *   ein neues Fenster nach aussen („Beitreten“).
  */
 'use strict';
 
 const { FREIGABE_REGELN } = require('./freigaben');
-const { KODIERTER_PFAD, KalenderAnsicht, eigeneAdresse, salesBlattAn } = require('./kalender-ansicht');
+const { KODIERTER_PFAD, KalenderAnsicht, eigeneAdresse, salesBlattAn, schriftErlaubt } = require('./kalender-ansicht');
 
 const MEETINGS_ARG = '--vibemind-meetings';
 const MEETINGS_SCHALTER = 'ROWBOAT_MEETINGS';
@@ -68,10 +68,15 @@ function mitschriftErlaubt(url, origins) {
   return [...SEITEN.keys()].some((seite) => blattZiel(seite, kennung) === `${ziel.pathname}${ziel.search}`);
 }
 
-/** Was in data: steckt; dazu Skripte, Daten und Bilder der Termine, nur lesen. Nur die Bildersuche hat einen Suchteil. */
-function teilErlaubt(url, origins, methode) {
+/**
+ * Was in data: steckt. Auf der Seite eines Termins dazu, nur lesen: die Schrift wie im Kalender, die Skripte, Daten und
+ * Bilder der Termine. Von diesen hat nur die Bildersuche einen Suchteil.
+ */
+function teilErlaubt(url, origins, methode, seite) {
   if (typeof url === 'string' && /^data:/i.test(url)) return true;
-  const ziel = methode === 'GET' ? eigeneAdresse(url, origins) : null;
+  if (methode !== 'GET' || !terminErlaubt(seite, origins)) return false;
+  if (schriftErlaubt(url, origins)) return true;
+  const ziel = eigeneAdresse(url, origins);
   if (!ziel) return false;
   const { pathname, search, searchParams } = ziel;
   if (search && !(pathname.endsWith('/bilder.json') && [...searchParams.keys()].join() === 'q')) return false;

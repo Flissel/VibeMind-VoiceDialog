@@ -33,7 +33,8 @@ const LADE_FRIST_MS = 15000;
 const ENTLADE_FRIST_MS = 5000;
 const LEERE_SEITE = 'about:blank';
 const SEITE_PFAD = '/kalender';
-const TEIL_PFADE = ['/kalender/', '/static/kalender/', '/marketing/schrift/'];
+const SCHRIFT_PFADE = ['/marketing/schrift/'];
+const TEIL_PFADE = ['/kalender/', '/static/kalender/', ...SCHRIFT_PFADE];
 // Punkt, Schraegstrich, Gegenschraegstrich, Prozent und Steuerzeichen, kodiert: der Dienst koennte daraus einen
 // anderen Pfad lesen als der, der hier geprueft wird. Gilt auch fuer Spruenge in den Reiter (external-spaces.js).
 const KODIERTER_PFAD = /%(?:2e|2f|5c|25|7f|[01])/i;
@@ -87,11 +88,20 @@ function seiteErlaubt(url, origins) {
   return rahmen.length === 1 && rahmen[0] === 'ohne';
 }
 
+/** Liegt die Adresse bei Sales unter einem dieser Pfade? */
+function unterPfad(url, origins, pfade) {
+  const ziel = eigeneAdresse(url, origins);
+  return Boolean(ziel) && !KODIERTER_PFAD.test(ziel.pathname) && pfade.some((pfad) => ziel.pathname.startsWith(pfad));
+}
+
+/** Eine Schrift von Sales; dieselbe Regel fuer den Kalender und die Seiten eines Termins (meetings-blatt.js). */
+function schriftErlaubt(url, origins) {
+  return unterPfad(url, origins, SCHRIFT_PFADE);
+}
+
 /** Darf die Seite diesen Bestandteil (Skript, Schrift, Daten) laden? */
 function teilErlaubt(url, origins) {
-  if (typeof url === 'string' && /^data:/i.test(url)) return true;
-  const ziel = eigeneAdresse(url, origins);
-  return Boolean(ziel) && !KODIERTER_PFAD.test(ziel.pathname) && TEIL_PFADE.some((pfad) => ziel.pathname.startsWith(pfad));
+  return (typeof url === 'string' && /^data:/i.test(url)) || unterPfad(url, origins, TEIL_PFADE);
 }
 
 /** Ein Sprung auf /kalender ohne (oder mit anderem) rahmen: dieselbe Adresse mit rahmen=ohne, sonst null. */
@@ -112,8 +122,8 @@ function standAusAntwort({ code, grund }) {
 
 /**
  * Was eine Ansicht darf: `adresse(url, ziel)` ihre erste Seite, `seiteErlaubt(url, origins)` der Hauptrahmen,
- * `teilErlaubt(url, origins, methode)` alles andere, `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt
- * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
+ * `teilErlaubt(url, origins, methode, seite)` alles andere (`seite`: Adresse, die der Hauptrahmen zuletzt holte),
+ * `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
  * `standAusAntwort({ code, grund, eigeneSeite })` null, wenn die Antwort gezeigt werden darf (`eigeneSeite`: nach SEITE_KOPF). `userAgent`: Zusatz am Ende des
  * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins, seite)`: darf der Link eines neuen Fensters auf
  * der Seite `seite` in den System-Browser? Ohne diese Regel nie. `nachAnhaengen`: Skript, das jede neue Seite einmal
@@ -160,7 +170,8 @@ function sperrenAn(session, v) {
       const { regeln, origins } = ansicht;
       const haupt = details.resourceType === 'mainFrame';
       const erlaubt = !ansicht.zu && (haupt ? regeln.seiteErlaubt(details.url, origins)
-        : (regeln.unterrahmen || details.resourceType !== 'subFrame') && regeln.teilErlaubt(details.url, origins, details.method));
+        : (regeln.unterrahmen || details.resourceType !== 'subFrame') && regeln.teilErlaubt(details.url, origins, details.method, ansicht.geholt));
+      if (haupt && erlaubt) ansicht.geholt = details.url;
       callback(erlaubt ? {} : { cancel: true });
       if (haupt && !erlaubt) ansicht.fehler(standAusZiel(details.url, origins));
     });
@@ -213,7 +224,9 @@ class KalenderAnsicht {
     const { regeln } = this;
     const v = {
       regeln, fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, adresse: '', eigeneSeite: false, seite: 0, angehaengt: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      code: null, eigeneSeite: false, seite: 0, angehaengt: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      geholt: '', // Seite, die der Hauptrahmen zuletzt holte: zu ihr gehoeren die Bestandteile, noch vor did-navigate
+      adresse: '', // Seite, die zu sehen ist
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -280,8 +293,9 @@ class KalenderAnsicht {
       if (haupt) v.fehler(standAusZiel(url, v.origins));
     });
     wc.on('will-attach-webview', (event) => event.preventDefault());
-    // Nur hier geht es nach aussen: Ohne Skripte in der Seite entsteht ein neues Fenster nur durch einen Klick,
-    // will-navigate dagegen kommt auch, wenn die Seite sich selbst weiterschickt.
+    // Nur hier geht es nach aussen, und nur mit regeln.nachAussen: will-navigate kommt auch, wenn die Seite sich selbst
+    // weiterschickt. Ein neues Fenster kann ein Skript ebenfalls ohne Klick verlangen; darum hat ein Blatt diese Regel nur
+    // fuer Seiten, auf denen hoechstens Skripte von Sales laufen.
     wc.setWindowOpenHandler(({ url, postBody }) => {
       if (this.v === v) v.sprung(url, Boolean(regeln.nachAussen) && !postBody && regeln.nachAussen(url, v.origins, v.adresse));
       return { action: 'deny' };
@@ -413,5 +427,5 @@ class KalenderAnsicht {
 
 module.exports = {
   GRUENDE, KALENDER_ARG, KALENDER_SCHALTER, KALENDER_STAENDE, KODIERTER_PFAD, KalenderAnsicht, LADE_FRIST_MS,
-  eigeneAdresse, grundAus, kalenderAdresse, kalenderAn, salesBlattAn, seiteErlaubt, standAusAntwort, standAusZiel, teilErlaubt,
+  eigeneAdresse, grundAus, kalenderAdresse, kalenderAn, salesBlattAn, schriftErlaubt, seiteErlaubt, standAusAntwort, standAusZiel, teilErlaubt,
 };

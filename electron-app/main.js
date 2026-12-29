@@ -3335,10 +3335,10 @@ app.whenReady().then(async () => {
                         lesen: async (pfad) => (externalSpaces ? externalSpaces.jsonLesen('sales', pfad) : { stand: 'nicht-erreichbar' }),
                         logger: console,
                     }),
-                    // ein Termin zeigt dort seine Seite, eine Mitschrift /mitschriften; steht der Pfad nicht in
-                    // SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
-                    reiter: async (ziel) => (String(ziel).startsWith('/termine/')
-                        ? bringExternalSpaceToFront('sales', ziel, { kalender: true })
+                    // ein Termin zeigt dort seine Seite, eine Mitschrift /mitschriften; gilt der Weg nicht mehr oder
+                    // steht der Pfad nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
+                    reiter: async (ziel, seite) => (seite === 'termin'
+                        ? Boolean(ziel) && bringExternalSpaceToFront('sales', ziel, { kalender: true })
                         : bringExternalSpaceToFront('sales', '/mitschriften')) || ERGEBNIS_WEGE.space('sales'),
                     // „Beitreten“ auf der Seite eines Termins (nachAussen in meetings-blatt.js)
                     aussen: ERGEBNIS_WEGE.adresse,

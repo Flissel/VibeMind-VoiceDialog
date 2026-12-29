@@ -10,8 +10,9 @@ const { ansichtLegen } = require('./ansicht-lage');
 class AnsichtBereich {
   /**
    * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }.
-   * `reiter(ziel)`: holt den Sales-Reiter nach vorn, true = da; `ziel`: der Weg der offenen Wahl (lageZu), wenn es einen
-   * gibt. `sprung(url)`: true = der Reiter nimmt die Seite.
+   * `reiter(ziel, schluessel)`: holt den Sales-Reiter nach vorn, true = da; `ziel` und
+   * `schluessel`: Weg (null, wenn er nicht mehr gilt) und Schluessel der offenen Wahl (lageZu), sonst nichts.
+   * `sprung(url)`: true = der Reiter nimmt die Seite.
    * `aussen(url)`: oeffnet sie im System-Browser, true = offen; ohne geht nichts dorthin.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
    * Sichtbarkeit des Rowboat-Reiters. `bleibt`: verlaesst die Person den Reiter, bleibt die Seite geladen (getippter
@@ -69,7 +70,8 @@ class AnsichtBereich {
     }
     if (aktion !== 'in-sales') return false;
     try {
-      return (await this.reiter(this._wahl ? this._wahl.ziel : undefined)) === true;
+      const { ziel, schluessel } = this._wahl || {};
+      return (await this.reiter(ziel, schluessel)) === true;
     } catch {
       this.log('Sales-Reiter nicht geoeffnet');
       return false;

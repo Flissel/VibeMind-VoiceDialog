@@ -30,7 +30,8 @@
  *
  * dependencies.meetings (beide Modi) = dasselbe mit { ansicht: meetingsAnsicht(), termine: TermineListe } (meetings-blatt.js,
  * meetings-termine.js): Bericht und Handbuch einer Mitschrift, die Liste der kommenden Termine und die Seiten eines Termins.
- * Rowboat nennt Seite und Kennung; der Zustand geht als Push meetings:stand. `reiter(ziel)` bekommt den Weg der offenen Seite.
+ * Rowboat nennt Seite und Kennung; der Zustand geht als Push meetings:stand. `reiter(ziel, seite)` bekommt Weg und Seite des
+ * offenen Blatts; `ziel` ist null, wenn der Weg nicht mehr gilt.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const {
@@ -114,6 +115,7 @@ class RowboatManager {
     this.meetings = dependencies.meetings || null;
     this._meetingsBereich = this.meetings ? this._bereichBauen(this.meetings, MEETINGS_STAND_KANAL, {
       bleibt: true, // ein Bericht ist lang: wer kurz den Reiter wechselt, liest an derselben Stelle weiter
+      reiter: (ziel, schluessel = '') => this.meetings.reiter(ziel, schluessel.split(' ')[0]), // Schluessel aus meetingsLage
       saetze: { zugang: 'Zugang zu den Meetings nicht geprueft', sprung: 'Sprung aus dem Blatt der Meetings verworfen' },
     }) : null;
 
@@ -605,11 +607,11 @@ class RowboatManager {
   }
 
   /** Haengt ein Blatt aus Sales an diesen Reiter; der Zustand geht als Push `kanal` an Rowboats Oberflaeche. */
-  _bereichBauen(anschluss, kanal, { bleibt, saetze }) {
+  _bereichBauen(anschluss, kanal, { bleibt, saetze, reiter = (ziel) => anschluss.reiter(ziel) }) {
     const bereich = new AnsichtBereich({
       ansicht: anschluss.ansicht,
       zugang: () => anschluss.zugang(),
-      reiter: (ziel) => anschluss.reiter(ziel),
+      reiter,
       sprung: (url) => this._zumSpaceReiter(url, 'sales', anschluss.link),
       aussen: (url) => (anschluss.aussen ? anschluss.aussen(url) : false),
       melden: (stand) => {
