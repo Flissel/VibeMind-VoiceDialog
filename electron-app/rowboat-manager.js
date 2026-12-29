@@ -38,9 +38,10 @@ const {
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { AnsichtBereich } = require('./ansicht-bereich');
 const { ansichtLegen } = require('./ansicht-lage');
-const { FREIGABEN_ARG, leereListe } = require('./freigaben');
+const { FREIGABEN_ARG } = require('./freigaben');
 const { KALENDER_ARG } = require('./kalender-ansicht');
 const { MEETINGS_ARG, blattZiel } = require('./meetings-blatt');
+const { leereListe } = require('./sales-liste');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, verweisPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 

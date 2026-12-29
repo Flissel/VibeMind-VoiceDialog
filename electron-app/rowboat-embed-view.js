@@ -10,9 +10,10 @@
 const { inspect } = require('node:util');
 
 const { flaechePruefen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
-const { KENNUNG, leereListe } = require('./freigaben');
+const { KENNUNG } = require('./freigaben');
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
 const { blattZiel } = require('./meetings-blatt');
+const { leereListe } = require('./sales-liste');
 
 /** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
 const KONZEPT_ZEIGEN_KANAL = 'konzept:gezeichnetZeigen';
