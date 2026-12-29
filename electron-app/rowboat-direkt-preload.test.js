@@ -92,6 +92,13 @@ test('Freigaben-Schalter: nur mit genau dem Startargument, unabhängig vom Kalen
   }
 });
 
+test('Meetings-Schalter: nur mit genau dem Startargument, sonst fehlt das Feld', () => {
+  assert.deepEqual({ ...lade(['electron', '--vibemind-meetings']).nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: false, vibemindMeetings: true });
+  for (const argv of [[], ['--vibemind-kalender', '--vibemind-freigaben'], ['--vibemind-meetings=an'], undefined]) {
+    assert.equal('vibemindMeetings' in lade(argv).nachName.featureFlags, false);
+  }
+});
+
 test('Kalender-Schalter: nur mit genau dem Startargument', () => {
   assert.deepEqual({ ...lade(['electron', '--vibemind-kalender']).nachName.featureFlags }, { spaces: false, konzeptGast: false, vibemindKalender: true });
   for (const argv of [[], ['--vibemind-kalender=an'], undefined]) {

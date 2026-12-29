@@ -579,38 +579,41 @@ test('ein Bild ohne Marke prüft den Kalender immer, auch wenn die Rechte gleich
     assert.equal(rufe.length, 2, 'dieselbe Marke mit denselben Rechten prüft nichts');
 });
 
-test('die Freigaben in Rowboat folgen denselben Bildern wie der Kalender', () => {
+test('Freigaben und Mitschriften in Rowboat folgen denselben Bildern wie der Kalender', () => {
     const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
     const grenze = erlaubnis();
     grenze.setzen(['ideas', 'sales']);
     const rufe = [];
-    const rowboat = { kalenderNeuPruefen() {}, freigabenNeuPruefen: (o = {}) => rufe.push([o.marke === true, [...grenze.liste()]]) };
+    const mitschriften = [];
+    const mit = (liste) => (o = {}) => liste.push([o.marke === true, [...grenze.liste()]]);
+    const rowboat = { kalenderNeuPruefen() {}, freigabenNeuPruefen: mit(rufe), meetingsNeuPruefen: mit(mitschriften) };
     beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, rowboat: () => rowboat, env: {}, alle: () => ['ideas', 'sales'] });
     sitzung.melde(markeB(['ideas', 'sales']));
     sitzung.melde(markeB(['ideas']));
     sitzung.melde({ ...bild('angemeldet', ['ideas']), organisation: null });
     assert.deepEqual(rufe, [[true, ['ideas', 'sales']], [false, ['ideas']], [false, ['ideas']]], 'nach den neuen Rechten');
+    assert.deepEqual(mitschriften, rufe);
 });
 
-test('fehlt die Marke kurz und kommt dieselbe zurück, prüfen die Freigaben noch einmal; der Kalender nicht', () => {
+test('fehlt die Marke kurz und kommt dieselbe zurück, prüfen Freigaben und Mitschriften noch einmal; der Kalender nicht', () => {
     const sitzung = fakeSitzung(bild('angemeldet', ['ideas', 'sales']));
     const grenze = erlaubnis();
     grenze.setzen(['ideas', 'sales']);
     const rufe = [];
-    const rowboat = { kalenderNeuPruefen: () => rufe.push('kalender'), freigabenNeuPruefen: (o = {}) => rufe.push(o.marke === true ? 'neue Marke' : 'freigaben') };
+    const rowboat = { kalenderNeuPruefen: () => rufe.push('kalender'), freigabenNeuPruefen: (o = {}) => rufe.push(o.marke === true ? 'neue Marke' : 'freigaben'), meetingsNeuPruefen: (o = {}) => rufe.push(o.marke === true ? 'neue Marke' : 'meetings') };
     beiAenderung({ sitzung, app: fakeApp(), erlaubnis: grenze, rowboat: () => rowboat, env: {}, alle: () => ['ideas', 'sales'] });
     const da = bild('angemeldet', ['ideas', 'sales']);
     sitzung.melde({ ...da, organisation: null });
-    assert.deepEqual(rufe.splice(0), ['kalender', 'freigaben']);
+    assert.deepEqual(rufe.splice(0), ['kalender', 'freigaben', 'meetings']);
     sitzung.melde(da);
-    assert.deepEqual(rufe.splice(0), ['freigaben']);
+    assert.deepEqual(rufe.splice(0), ['freigaben', 'meetings']);
     sitzung.melde(da);
     assert.deepEqual(rufe.splice(0), [], 'nur nach einer Lücke');
     sitzung.melde({ ...da, organisation: null });
     rufe.length = 0;
     sitzung.melde(markeB(['ideas', 'sales']));
     sitzung.melde(markeB(['ideas', 'sales']));
-    assert.deepEqual(rufe, ['kalender', 'neue Marke']);
+    assert.deepEqual(rufe, ['kalender', 'neue Marke', 'neue Marke']);
 });
 
 test('einrichten().folgen reicht Rowboat durch; ohne Rowboat bricht nichts', () => {

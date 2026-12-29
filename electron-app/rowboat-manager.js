@@ -27,16 +27,20 @@
  * die Liste der wartenden Freigaben fuer Rowboats Seite „Todos“ und das Freigabe-Blatt dazu. Rowboat nennt nur eine
  * Kennung, das Ziel kommt aus der Liste; der Zustand geht als Push freigaben:stand. `aussen(url)` oeffnet einen Link
  * des Blatts im System-Browser (AnsichtBereich); der Kalender hat keines.
+ *
+ * dependencies.meetings (beide Modi) = dasselbe mit { ansicht: meetingsAnsicht() } (meetings-blatt.js), ohne `aussen`:
+ * Bericht und Handbuch einer Mitschrift. Rowboat nennt Seite und Kennung; der Zustand geht als Push meetings:stand.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const {
-  APP_PARTITION, BROWSER_PANE_NOTE, FREIGABEN_STAND_KANAL, KALENDER_STAND_KANAL, attachEmbedIpc,
+  APP_PARTITION, BROWSER_PANE_NOTE, FREIGABEN_STAND_KANAL, KALENDER_STAND_KANAL, MEETINGS_STAND_KANAL, attachEmbedIpc,
 } = require('./rowboat-embed-view');
 const { anhaengenVerweigern, ohneGastbereich, rahmenGesperrt, rahmenNavigation, rahmenVerfolgen } = require('./konzept-rahmen');
 const { AnsichtBereich } = require('./ansicht-bereich');
 const { ansichtLegen } = require('./ansicht-lage');
 const { FREIGABEN_ARG, leereListe } = require('./freigaben');
 const { KALENDER_ARG } = require('./kalender-ansicht');
+const { MEETINGS_ARG, blattZiel } = require('./meetings-blatt');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, verweisPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
 
@@ -101,13 +105,14 @@ class RowboatManager {
       saetze: { zugang: 'Zugang zum Kalender nicht geprueft', sprung: 'Sprung aus dem Kalender verworfen' },
     }) : null;
     this.freigaben = dependencies.freigaben || null;
-    // Die angeklickte Freigabe: { kennung, ziel }. ziel null = von einer anderen Marke (freigabenNeuPruefen).
-    this._freigabe = null;
-    this._freigabenFehlten = false; // beim letzten freigabenNeuPruefen gab es keinen Zugang
     this._freigabenBereich = this.freigaben ? this._bereichBauen(this.freigaben, FREIGABEN_STAND_KANAL, {
-      ziel: () => this._freigabe.ziel,
       bleibt: true,
       saetze: { zugang: 'Zugang zu den Freigaben nicht geprueft', sprung: 'Sprung aus den Freigaben verworfen' },
+    }) : null;
+    this.meetings = dependencies.meetings || null;
+    this._meetingsBereich = this.meetings ? this._bereichBauen(this.meetings, MEETINGS_STAND_KANAL, {
+      bleibt: true, // ein Bericht ist lang: wer kurz den Reiter wechselt, liest an derselben Stelle weiter
+      saetze: { zugang: 'Zugang zu den Mitschriften nicht geprueft', sprung: 'Sprung aus einer Mitschrift verworfen' },
     }) : null;
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
@@ -131,13 +136,15 @@ class RowboatManager {
   }
 
   /**
-   * Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). Mit Kalender oder
-   * Freigaben kommt in beiden Modi deren Startargument dazu.
+   * Space-Haken der Direkt-Fassade (client.info.zusatzArgumente) oder null (Embed, nicht verbunden). Mit Kalender,
+   * Freigaben oder Meetings kommt in beiden Modi deren Startargument dazu.
    */
   _zusatzArgumente() {
     const info = this.client.connected ? this.client.info : null;
     const haken = info && Array.isArray(info.zusatzArgumente) ? [...info.zusatzArgumente] : null;
-    const blaetter = [...(this.kalender ? [KALENDER_ARG] : []), ...(this.freigaben ? [FREIGABEN_ARG] : [])];
+    const blaetter = [
+      ...(this.kalender ? [KALENDER_ARG] : []), ...(this.freigaben ? [FREIGABEN_ARG] : []), ...(this.meetings ? [MEETINGS_ARG] : []),
+    ];
     return info && blaetter.length ? [...(haken || []), ...blaetter] : haken;
   }
 
@@ -254,6 +261,8 @@ class RowboatManager {
         onFreigabenListe: () => this.freigabenListe(),
         onFreigabenLage: (kennung, lage, flaeche) => this.freigabenLage(kennung, lage, flaeche),
         onFreigabenAktion: (aktion) => this.freigabenAktion(aktion),
+        onMeetingsLage: (seite, kennung, lage, flaeche) => this.meetingsLage(seite, kennung, lage, flaeche),
+        onMeetingsAktion: (aktion) => this.meetingsAktion(aktion),
       });
       this.overlayResult = { ok: true, target: APP_URL };
       this.overlayReady = view.webContents.loadURL(APP_URL).then(
@@ -593,11 +602,10 @@ class RowboatManager {
   }
 
   /** Haengt ein Blatt aus Sales an diesen Reiter; der Zustand geht als Push `kanal` an Rowboats Oberflaeche. */
-  _bereichBauen(anschluss, kanal, { ziel, bleibt, saetze }) {
+  _bereichBauen(anschluss, kanal, { bleibt, saetze }) {
     const bereich = new AnsichtBereich({
       ansicht: anschluss.ansicht,
       zugang: () => anschluss.zugang(),
-      ziel,
       reiter: () => anschluss.reiter(),
       sprung: (url) => this._zumSpaceReiter(url, 'sales', anschluss.link),
       aussen: (url) => (anschluss.aussen ? anschluss.aussen(url) : false),
@@ -617,7 +625,6 @@ class RowboatManager {
 
   /** Rowboats Oberflaeche beginnt neu oder geht: kein Blatt bleibt offen. */
   _bereicheVergessen() {
-    this._freigabe = null;
     for (const bereich of this._bereiche) bereich.vergessen();
   }
 
@@ -642,21 +649,12 @@ class RowboatManager {
   }
 
   /**
-   * Rowboat meldet, wo das Blatt zur Freigabe `kennung` liegen soll. Eine andere Kennung als bisher oeffnet neu; eine,
-   * die nicht in der zuletzt geholten Liste stand, oeffnet nichts (false).
+   * Rowboat meldet, wo das Blatt zur Freigabe `kennung` liegen soll (AnsichtBereich.lageZu). Eine Kennung, die nicht in
+   * der zuletzt geholten Liste stand, oeffnet nichts (false).
    */
   freigabenLage(kennung, lage, flaeche) {
     if (!this.freigaben) return false;
-    const dieselbe = this._freigabe !== null && this._freigabe.kennung === kennung;
-    if (!dieselbe) {
-      if (lage === 'weg') return false; // ein spaetes „weg“ der vorigen nimmt der neuen nichts weg
-      this._freigabenBereich.vergessen();
-      const ziel = this.freigaben.liste.ziel(kennung);
-      this._freigabe = ziel === null ? null : { kennung, ziel };
-      if (ziel === null) return false;
-    }
-    if (lage === 'weg') this._freigabe = null;
-    return this._freigabenBereich.lage(lage, flaeche);
+    return this._freigabenBereich.lageZu(kennung, () => this.freigaben.liste.ziel(kennung), lage, flaeche);
   }
 
   /** Knoepfe im Hinweis des Freigabe-Blatts (AnsichtBereich.aktion). */
@@ -665,21 +663,31 @@ class RowboatManager {
   }
 
   /**
-   * Anmeldung oder Marke hat sich geaendert. Mit neuer Marke oder ohne Zugang gilt nichts Geholtes mehr: Liste und Ziel
-   * sind vergessen, und Rowboat bekommt immer „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
-   * Ein offenes Blatt schliesst und oeffnet nicht wieder, auch wenn die neue Marke dieselbe Kennung hat. Rowboat bekommt
-   * dafuer das Wort des Zugangs, sonst „andere-marke“. Kommt der Zugang mit derselben Marke zurueck, bekommt Rowboat noch
-   * einmal „laedt“, und ein Blatt, das es noch zeigen will, oeffnet neu.
+   * Anmeldung oder Marke hat sich geaendert (AnsichtBereich.wahlNeuPruefen). Die Liste gilt dann nicht mehr, und Rowboat
+   * bekommt immer zuerst „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
    */
-  freigabenNeuPruefen({ marke = false } = {}) {
+  freigabenNeuPruefen(wie) {
     if (!this.freigaben) return;
-    const ohneZugang = Boolean(this._freigabenBereich.pruefen().stand);
-    if (!marke && !ohneZugang && !this._freigabenFehlten) return;
-    this._freigabenFehlten = ohneZugang;
-    this.freigaben.liste.leeren();
-    if (marke && this._freigabe) this._freigabe.ziel = null;
-    this._freigabenBereich.melden('laedt');
-    this._freigabenBereich.neuPruefen({ marke: true });
+    this._freigabenBereich.wahlNeuPruefen(wie, () => {
+      this.freigaben.liste.leeren();
+      this._freigabenBereich.melden('laedt');
+    });
+  }
+
+  /** Rowboat meldet, wo Bericht oder Handbuch (`seite`) der Mitschrift `kennung` liegen soll (AnsichtBereich.lageZu). */
+  meetingsLage(seite, kennung, lage, flaeche) {
+    if (!this._meetingsBereich) return false;
+    return this._meetingsBereich.lageZu(`${seite} ${kennung}`, () => blattZiel(seite, kennung), lage, flaeche);
+  }
+
+  /** Knoepfe im Hinweis des Blatts einer Mitschrift (AnsichtBereich.aktion). */
+  async meetingsAktion(aktion) {
+    return this._meetingsBereich ? this._meetingsBereich.aktion(aktion) : false;
+  }
+
+  /** Anmeldung oder Marke hat sich geaendert (AnsichtBereich.wahlNeuPruefen). */
+  meetingsNeuPruefen(wie) {
+    if (this._meetingsBereich) this._meetingsBereich.wahlNeuPruefen(wie);
   }
 
   /** Rowboats Seite (nicht die Statuskarte) ist fertig geladen und verbunden. */

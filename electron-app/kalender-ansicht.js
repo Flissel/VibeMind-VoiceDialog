@@ -1,8 +1,8 @@
 /**
  * Das Kalenderblatt von Sales in Rowboats Bereich „Kalender“: eine zweite Ansicht in der Sitzung des Sales-Reiters.
  * Welche Seiten sie zeigen und was sie laden darf, sagen ihre `regeln`; ohne Angabe sind es die des Kalenders
- * (KALENDER_REGELN). Das Freigabe-Blatt (freigaben.js) ist dieselbe Ansicht mit eigenen Regeln. Beide koennen zugleich in
- * der Sitzung bestehen.
+ * (KALENDER_REGELN). Das Freigabe-Blatt (freigaben.js) und das Blatt einer Mitschrift (meetings-blatt.js) sind dieselbe
+ * Ansicht mit eigenen Regeln. Alle koennen zugleich in der Sitzung bestehen.
  *
  * - eigene BrowserView ohne Preload, sandbox, contextIsolation, kein nodeIntegration, kein webviewTag;
  * - Anmeldung und Marke kommen aus demselben Kopfzeilen-Hoerer wie beim Reiter (external-spaces.js, zweiteAnsicht);

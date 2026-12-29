@@ -10,6 +10,7 @@
 const { flaechePruefen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
 const { KENNUNG, leereListe } = require('./freigaben');
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
+const { blattZiel } = require('./meetings-blatt');
 
 /** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
 const KONZEPT_ZEIGEN_KANAL = 'konzept:gezeichnetZeigen';
@@ -26,6 +27,11 @@ const FREIGABEN_LAGE_KANAL = 'freigaben:lage';
 const FREIGABEN_AKTION_KANAL = 'freigaben:aktion';
 /** Push von voice an Rowboat: { stand } wie beim Kalender. */
 const FREIGABEN_STAND_KANAL = 'freigaben:stand';
+/** Wo Bericht oder Handbuch einer Mitschrift liegen soll und die Wahl im Hinweis: ebenfalls nur fuer voice. */
+const MEETINGS_LAGE_KANAL = 'meetings:lage';
+const MEETINGS_AKTION_KANAL = 'meetings:aktion';
+/** Push von voice an Rowboat: { stand } wie beim Kalender. */
+const MEETINGS_STAND_KANAL = 'meetings:stand';
 const BLATT_AKTIONEN = ['in-sales', 'erneut'];
 
 /**
@@ -47,26 +53,25 @@ function konzeptGezeichnetLage(args, onKonzeptLage) {
   return { ok: meldung !== null && onKonzeptLage(pfad, meldung.lage, meldung.flaeche) === true };
 }
 
-/** Lage-Meldung des Kalenders pruefen und weitergeben; Unbrauchbares aendert nichts (ok false). */
-function kalenderLage(args, onKalenderLage) {
+/**
+ * Lage-Meldung eines Blatts aus Sales pruefen und weitergeben; Unbrauchbares aendert nichts (ok false). `wahl(args)`:
+ * welche Seite gemeint ist, als Liste fuer die ersten Werte von onLage; null = nicht zu gebrauchen.
+ */
+function blattLage(args, onLage, wahl = () => []) {
   const meldung = lagePruefen(args);
-  if (meldung === null || typeof onKalenderLage !== 'function') return { ok: false };
-  return { ok: onKalenderLage(meldung.lage, meldung.flaeche) === true };
+  const gewaehlt = meldung === null ? null : wahl(args);
+  if (gewaehlt === null || typeof onLage !== 'function') return { ok: false };
+  return { ok: onLage(...gewaehlt, meldung.lage, meldung.flaeche) === true };
 }
 
-/** „In Sales oeffnen“ oder „Erneut versuchen“ (Kalender, Freigaben); nur diese zwei Woerter, nie eine Adresse. */
+const freigabeWahl = ({ kennung }) => (typeof kennung === 'string' && KENNUNG.test(kennung) ? [kennung] : null);
+const meetingsWahl = ({ seite, kennung }) => (blattZiel(seite, kennung) === null ? null : [seite, kennung]);
+
+/** „In Sales oeffnen“ oder „Erneut versuchen“ (jedes Blatt aus Sales); nur diese zwei Woerter, nie eine Adresse. */
 async function blattAktion(args, onAktion) {
   const aktion = args && typeof args === 'object' ? args.aktion : undefined;
   if (!BLATT_AKTIONEN.includes(aktion) || typeof onAktion !== 'function') return { ok: false };
   return { ok: (await onAktion(aktion)) === true };
-}
-
-/** Lage-Meldung des Freigabe-Blatts: wie beim Kalender, dazu die Kennung der Freigabe. */
-function freigabenLage(args, onFreigabenLage) {
-  const meldung = lagePruefen(args);
-  if (meldung === null || typeof onFreigabenLage !== 'function') return { ok: false };
-  if (typeof args.kennung !== 'string' || !KENNUNG.test(args.kennung)) return { ok: false };
-  return { ok: onFreigabenLage(args.kennung, meldung.lage, meldung.flaeche) === true };
 }
 
 const APP_PARTITION = 'persist:rowboat-embed';
@@ -78,20 +83,23 @@ const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
 function attachEmbedIpc(webContents, client, channels, {
   onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage, onKalenderLage, onKalenderAktion,
-  onFreigabenListe, onFreigabenLage, onFreigabenAktion,
+  onFreigabenListe, onFreigabenLage, onFreigabenAktion, onMeetingsLage, onMeetingsAktion,
 } = {}) {
-  // Kanaele fuer Konzept, Kalender und Freigaben sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
+  // Kanaele fuer Konzept, Kalender, Freigaben und Meetings sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
   const eigene = [
     KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL, KALENDER_LAGE_KANAL, KALENDER_AKTION_KANAL,
     FREIGABEN_LISTE_KANAL, FREIGABEN_LAGE_KANAL, FREIGABEN_AKTION_KANAL,
+    MEETINGS_LAGE_KANAL, MEETINGS_AKTION_KANAL,
   ];
   webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetZeigen(args, onKonzeptZeigen)));
   webContents.ipc.handle(KONZEPT_LAGE_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetLage(args, onKonzeptLage)));
-  webContents.ipc.handle(KALENDER_LAGE_KANAL, nurHauptrahmen(webContents, (args) => kalenderLage(args, onKalenderLage)));
+  webContents.ipc.handle(KALENDER_LAGE_KANAL, nurHauptrahmen(webContents, (args) => blattLage(args, onKalenderLage)));
   webContents.ipc.handle(KALENDER_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onKalenderAktion)));
   webContents.ipc.handle(FREIGABEN_LISTE_KANAL, nurHauptrahmen(webContents, () => (onFreigabenListe ? onFreigabenListe() : leereListe('kein-zugang'))));
-  webContents.ipc.handle(FREIGABEN_LAGE_KANAL, nurHauptrahmen(webContents, (args) => freigabenLage(args, onFreigabenLage)));
+  webContents.ipc.handle(FREIGABEN_LAGE_KANAL, nurHauptrahmen(webContents, (args) => blattLage(args, onFreigabenLage, freigabeWahl)));
   webContents.ipc.handle(FREIGABEN_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onFreigabenAktion)));
+  webContents.ipc.handle(MEETINGS_LAGE_KANAL, nurHauptrahmen(webContents, (args) => blattLage(args, onMeetingsLage, meetingsWahl)));
+  webContents.ipc.handle(MEETINGS_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onMeetingsAktion)));
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
     webContents.ipc.handle(channel, (_event, args) => {
@@ -166,6 +174,7 @@ module.exports = {
   FREIGABEN_STAND_KANAL,
   KALENDER_AKTION_KANAL, KALENDER_LAGE_KANAL, KALENDER_STAND_KANAL,
   KONZEPT_LAGE_KANAL, KONZEPT_ZEIGEN_KANAL,
+  MEETINGS_STAND_KANAL,
   konzeptGezeichnetLage, konzeptGezeichnetZeigen,
   APP_PARTITION, APP_SCHEME_PRIVILEGES, BROWSER_PANE_NOTE, EMBED_ALLOWED_PERMISSIONS,
   attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol,

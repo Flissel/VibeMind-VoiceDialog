@@ -77,6 +77,8 @@ const { KonzeptAnsicht } = require('./konzept-ansicht');
 const { KalenderAnsicht, kalenderAn } = require('./kalender-ansicht');
 // Was in Sales auf Freigabe wartet, in Rowboats Seite „Todos“, nur mit ROWBOAT_FREIGABEN=an
 const { FreigabenListe, freigabeAnsicht, freigabenAn } = require('./freigaben');
+// Bericht und Handbuch einer Mitschrift aus Sales ueber Rowboat, nur mit ROWBOAT_MEETINGS=an
+const { meetingsAn, meetingsAnsicht } = require('./meetings-blatt');
 const { ergebnisOeffnen } = require('./ergebnis-oeffnen');
 
 // SWE Design (Factory Space) Integration
@@ -3274,6 +3276,7 @@ app.whenReady().then(async () => {
         });
         if (rowboatStapel.modus === 'embed') rowboatEmbedClient = rowboatStapel.client;
         const freigabenDabei = freigabenAn(process.env, { anmeldung: anmeldung.an });
+        const meetingsDabei = meetingsAn(process.env, { anmeldung: anmeldung.an });
         const kalenderDabei = kalenderAn(process.env, { anmeldung: anmeldung.an });
         rowboatManager = new RowboatManager(mainWindow, {
             client: rowboatStapel.client,
@@ -3320,6 +3323,15 @@ app.whenReady().then(async () => {
                         finden: (url) => (externalSpaces ? externalSpaces.reiterFuerLink(url) || externalSpaces.reiterFuerKalender(url) : null),
                         oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad) || bringExternalSpaceToFront(id, pfad, { kalender: true }),
                     },
+                },
+            } : {}),
+            // Bericht und Handbuch einer Mitschrift aus Sales (meetings-blatt.js); ein Link daraus geht wie spaceLink
+            ...(meetingsDabei ? {
+                meetings: {
+                    ansicht: meetingsAnsicht({ BrowserView, logger: console }),
+                    zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
+                    // steht /mitschriften nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
+                    reiter: async () => bringExternalSpaceToFront('sales', '/mitschriften') || ERGEBNIS_WEGE.space('sales'),
                 },
             } : {}),
         });

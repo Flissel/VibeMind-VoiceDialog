@@ -14,7 +14,7 @@
  *
  * Pushes an die Ansicht: kern (kommen ueber die WS, Manifest serverPush), eigen (schickt VibeMind selbst:
  * app:openUrl beim Klick auf eine Benachrichtigung und fuer den Space-Wechsel, menu:command fuer „Ueber“,
- * kalender:stand und freigaben:stand fuer die Blaetter aus Sales)
+ * kalender:stand, freigaben:stand und meetings:stand fuer die Blaetter aus Sales)
  * und kommtNicht (Electron-Hauptprozess von Rowboat, entfaellt hier).
  */
 const manifest = require('./rowboat-kanal-manifest.json');
@@ -88,6 +88,8 @@ const ABGELEHNT = Object.freeze([
   'meeting-prep:resolve',
   'meeting:checkScreenPermission', 'meeting:notifyNotesReady', 'meeting:openScreenRecordingSettings', 'meeting:setRecordingState',
   'meetingDetect:action', 'meetingDetect:getPayload',
+  // meetings (Mitschriften aus Sales): beantwortet attachEmbedIpc vor dem Router, wie kalender und konzept
+  'meetings:aktion', 'meetings:lage',
   // models (Empfehlungs-Dialog: checkRecommendationUpdate ist ein Stummel mit shouldShow false)
   'models:markRecommendationSeen', 'models:resolveRecommendationUpdate',
   // permissions, power
@@ -129,7 +131,7 @@ const ABGELEHNT = Object.freeze([
 ]);
 
 /** Pushes, die VibeMind selbst an die Ansicht schickt (nicht ueber die WS). */
-const EIGENE_PUSHES = Object.freeze(['app:openUrl', 'freigaben:stand', 'kalender:stand', 'menu:command']);
+const EIGENE_PUSHES = Object.freeze(['app:openUrl', 'freigaben:stand', 'kalender:stand', 'meetings:stand', 'menu:command']);
 
 /** Pushes aus Rowboats Electron-Hauptprozess; im Direkt-Modus gibt es keinen Absender. */
 const KOMMT_NICHT_PUSHES = Object.freeze([

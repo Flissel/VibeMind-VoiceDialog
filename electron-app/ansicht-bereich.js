@@ -9,20 +9,23 @@ const { ansichtLegen } = require('./ansicht-lage');
 
 class AnsichtBereich {
   /**
-   * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }. `ziel()`: welche Seite das
-   * Blatt zeigen soll (undefined: es hat nur eine; null: sie gehoerte zu einer anderen Marke).
+   * `ansicht`: die KalenderAnsicht. `zugang()`: Zugang fuer oeffnen() oder { stand }.
    * `reiter()`: holt den Sales-Reiter nach vorn, true = da. `sprung(url)`: true = der Reiter nimmt die Seite.
    * `aussen(url)`: oeffnet sie im System-Browser, true = offen; ohne geht nichts dorthin.
    * `melden(stand)`: das Wort an Rowboat. `fenster()`, `reiterFlaeche()`, `sichtbar()`: Fenster, Flaeche und
-   * Sichtbarkeit des Rowboat-Reiters. `bleibt`: verlaesst die Person den Reiter, bleibt die Seite geladen (dort koennte
-   * getippter Text stehen), sonst schliesst sie. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
+   * Sichtbarkeit des Rowboat-Reiters. `bleibt`: verlaesst die Person den Reiter, bleibt die Seite geladen (getippter
+   * Text und Lesestelle), sonst schliesst sie. `saetze`: { zugang, sprung } fuers Protokoll (`log`), nie eine Adresse.
    */
-  constructor({ ansicht, zugang, ziel = () => undefined, reiter, sprung, aussen = () => false, melden, fenster, reiterFlaeche, sichtbar, bleibt = false, saetze, log }) {
-    Object.assign(this, { ansicht, zugang, ziel, reiter, sprung, aussen, melden, fenster, reiterFlaeche, sichtbar, bleibt, saetze, log });
+  constructor({ ansicht, zugang, reiter, sprung, aussen = () => false, melden, fenster, reiterFlaeche, sichtbar, bleibt = false, saetze, log }) {
+    Object.assign(this, { ansicht, zugang, reiter, sprung, aussen, melden, fenster, reiterFlaeche, sichtbar, bleibt, saetze, log });
     // Wo Rowboat das Blatt zuletzt haben wollte: { verdeckt, flaeche }. null = sein Bereich ist nicht vorn.
     this._lage = null;
     // Ein Fehler (oder kein Zugang) steht in Rowboats Bereich: nicht von selbst neu oeffnen.
     this._fehler = false;
+    // Was die Person in Rowboat gewaehlt hat (lageZu): { schluessel, ziel }. null = nichts, oder das Blatt hat nur eine
+    // Seite. ziel null = es gehoerte zu einer anderen Marke.
+    this._wahl = null;
+    this._ohneZugang = false; // beim letzten wahlNeuPruefen gab es keinen Zugang
     this._lauf = null; // das letzte Oeffnen; Meldungen eines frueheren bewirken nichts
   }
 
@@ -40,6 +43,21 @@ class AnsichtBereich {
     this._lage = { verdeckt: lage === 'verdeckt', flaeche: flaeche || bisher };
     this.folgen();
     return true;
+  }
+
+  /**
+   * lage() fuer ein Blatt mit mehreren Seiten: `schluessel` nennt die gewaehlte, `finden()` ihren Weg oder null. Ein
+   * anderer Schluessel als bisher oeffnet neu; ohne Weg oeffnet nichts (false).
+   */
+  lageZu(schluessel, finden, lage, flaeche) {
+    if (this._wahl === null || this._wahl.schluessel !== schluessel) {
+      if (lage === 'weg') return false; // ein spaetes „weg“ der vorigen nimmt der neuen nichts weg
+      this.vergessen();
+      const ziel = finden();
+      if (ziel === null) return false;
+      this._wahl = { schluessel, ziel };
+    }
+    return this.lage(lage, flaeche);
   }
 
   /** Knoepfe im Hinweis: „In Sales oeffnen“ (der Reiter kommt nach vorn) oder „Erneut versuchen“. */
@@ -72,6 +90,21 @@ class AnsichtBereich {
     if (!stand) return;
     this.schliessen();
     this._melden(stand);
+  }
+
+  /**
+   * neuPruefen() fuer ein Blatt mit mehreren Seiten. Mit neuer Marke oder ohne Zugang schliesst es, und Rowboat bekommt
+   * das Wort des Zugangs, sonst „andere-marke“: die Kennung gehoert zur alten Marke, auch wenn die neue dieselbe hat.
+   * Kommt der Zugang mit derselben Marke zurueck, oeffnet ein Blatt, das Rowboat noch zeigen will, neu. `vorher()` laeuft
+   * in jedem dieser Faelle vor der ersten Meldung.
+   */
+  wahlNeuPruefen({ marke = false } = {}, vorher = () => {}) {
+    const ohneZugang = Boolean(this.pruefen().stand);
+    if (!marke && !ohneZugang && !this._ohneZugang) return;
+    this._ohneZugang = ohneZugang;
+    if (marke && this._wahl) this._wahl.ziel = null;
+    vorher();
+    this.neuPruefen({ marke: true });
   }
 
   /** Ein Fehler gilt nicht mehr: neu oeffnen, wenn das Blatt zu sehen sein soll. */
@@ -109,6 +142,7 @@ class AnsichtBereich {
   /** Der Bereich ist nicht mehr vorn oder Rowboats Oberflaeche beginnt neu; sie meldet ihn dann selbst wieder. */
   vergessen() {
     this._lage = null;
+    this._wahl = null;
     this._fehler = false;
     this.schliessen();
   }
@@ -134,7 +168,7 @@ class AnsichtBereich {
       this._melden(zugang.stand);
       return;
     }
-    const ziel = this.ziel();
+    const ziel = this._wahl ? this._wahl.ziel : undefined;
     if (ziel === null) {
       this._melden('andere-marke');
       return;
