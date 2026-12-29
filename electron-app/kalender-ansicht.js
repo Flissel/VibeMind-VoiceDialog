@@ -115,9 +115,9 @@ function standAusAntwort({ code, grund }) {
  * `teilErlaubt(url, origins, methode)` alles andere, `unterrahmen` ob es Rahmen in der Seite geben darf (dann gilt
  * teilErlaubt auch fuer sie), `mitRahmen(url, origins)` die berichtigte Adresse eines verhinderten Sprungs oder null,
  * `standAusAntwort({ code, grund, eigeneSeite })` null, wenn die Antwort gezeigt werden darf (`eigeneSeite`: nach SEITE_KOPF). `userAgent`: Zusatz am Ende des
- * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins)`: darf der Link eines neuen Fensters in den
- * System-Browser? Ohne diese Regel nie. `nachAnhaengen`: Skript, das jede neue Seite einmal bekommt, sobald sie zum ersten
- * Mal am Fenster haengt.
+ * User-Agents, nur fuer diese Ansicht. `nachAussen(url, origins, seite)`: darf der Link eines neuen Fensters auf
+ * der Seite `seite` in den System-Browser? Ohne diese Regel nie. `nachAnhaengen`: Skript, das jede neue Seite einmal
+ * bekommt, sobald sie zum ersten Mal am Fenster haengt.
  */
 const KALENDER_REGELN = Object.freeze({
   adresse: kalenderAdresse, seiteErlaubt, teilErlaubt, mitRahmen, unterrahmen: false, standAusAntwort,
@@ -213,7 +213,7 @@ class KalenderAnsicht {
     const { regeln } = this;
     const v = {
       regeln, fenster, melden, sprung, legen, origins: zugang.origins, view: null, wc: null, session: null, nummer: null,
-      code: null, eigeneSeite: false, seite: 0, angehaengt: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
+      code: null, adresse: '', eigeneSeite: false, seite: 0, angehaengt: 0, bereit: false, haengt: false, zu: false, abgestuerzt: false, wecker: null,
       fehler: (stand) => this._fehler(v, stand),
     };
     this.v = v;
@@ -283,7 +283,7 @@ class KalenderAnsicht {
     // Nur hier geht es nach aussen: Ohne Skripte in der Seite entsteht ein neues Fenster nur durch einen Klick,
     // will-navigate dagegen kommt auch, wenn die Seite sich selbst weiterschickt.
     wc.setWindowOpenHandler(({ url, postBody }) => {
-      if (this.v === v) v.sprung(url, Boolean(regeln.nachAussen) && !postBody && regeln.nachAussen(url, v.origins));
+      if (this.v === v) v.sprung(url, Boolean(regeln.nachAussen) && !postBody && regeln.nachAussen(url, v.origins, v.adresse));
       return { action: 'deny' };
     });
     wc.on('did-navigate', nurOffen((_event, url, code) => {
@@ -291,6 +291,7 @@ class KalenderAnsicht {
       const war = v.bereit;
       v.seite += 1;
       v.code = code;
+      v.adresse = url;
       v.bereit = false;
       this._haengen(v, false);
       const stand = regeln.seiteErlaubt(url, v.origins) ? regeln.standAusAntwort({ code, grund: '', eigeneSeite: v.eigeneSeite }) : standAusZiel(url, v.origins);

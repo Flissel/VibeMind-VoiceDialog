@@ -77,8 +77,9 @@ const { KonzeptAnsicht } = require('./konzept-ansicht');
 const { KalenderAnsicht, kalenderAn } = require('./kalender-ansicht');
 // Was in Sales auf Freigabe wartet, in Rowboats Seite „Todos“, nur mit ROWBOAT_FREIGABEN=an
 const { FreigabenListe, freigabeAnsicht, freigabenAn } = require('./freigaben');
-// Bericht und Handbuch einer Mitschrift aus Sales ueber Rowboat, nur mit ROWBOAT_MEETINGS=an
+// Mitschriften und kommende Termine aus Sales in Rowboats Seite „Meetings“, nur mit ROWBOAT_MEETINGS=an
 const { meetingsAn, meetingsAnsicht } = require('./meetings-blatt');
+const { TermineListe } = require('./meetings-termine');
 const { ergebnisOeffnen } = require('./ergebnis-oeffnen');
 
 // SWE Design (Factory Space) Integration
@@ -3325,13 +3326,27 @@ app.whenReady().then(async () => {
                     },
                 },
             } : {}),
-            // Bericht und Handbuch einer Mitschrift aus Sales (meetings-blatt.js); ein Link daraus geht wie spaceLink
+            // Meetings aus Sales: das Blatt fuer Mitschriften und Termine (meetings-blatt.js), dazu die Liste der Termine
             ...(meetingsDabei ? {
                 meetings: {
                     ansicht: meetingsAnsicht({ BrowserView, logger: console }),
                     zugang: () => (externalSpaces ? externalSpaces.zweiteAnsicht('sales') : { stand: 'nicht-erreichbar' }),
-                    // steht /mitschriften nicht in SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
-                    reiter: async () => bringExternalSpaceToFront('sales', '/mitschriften') || ERGEBNIS_WEGE.space('sales'),
+                    termine: new TermineListe({
+                        lesen: async (pfad) => (externalSpaces ? externalSpaces.jsonLesen('sales', pfad) : { stand: 'nicht-erreichbar' }),
+                        logger: console,
+                    }),
+                    // ein Termin zeigt dort seine Seite, eine Mitschrift /mitschriften; steht der Pfad nicht in
+                    // SALES_UI_PATHS, oeffnet wenigstens der Reiter selbst
+                    reiter: async (ziel) => (String(ziel).startsWith('/termine/')
+                        ? bringExternalSpaceToFront('sales', ziel, { kalender: true })
+                        : bringExternalSpaceToFront('sales', '/mitschriften')) || ERGEBNIS_WEGE.space('sales'),
+                    // „Beitreten“ auf der Seite eines Termins (nachAussen in meetings-blatt.js)
+                    aussen: ERGEBNIS_WEGE.adresse,
+                    // Links des Blatts wie bei den Freigaben: mit Suchteil oder mit kodierten Zeichen im Pfad
+                    link: {
+                        finden: (url) => (externalSpaces ? externalSpaces.reiterFuerLink(url) || externalSpaces.reiterFuerKalender(url) : null),
+                        oeffnen: (id, pfad) => bringExternalSpaceToFront(id, pfad) || bringExternalSpaceToFront(id, pfad, { kalender: true }),
+                    },
                 },
             } : {}),
         });

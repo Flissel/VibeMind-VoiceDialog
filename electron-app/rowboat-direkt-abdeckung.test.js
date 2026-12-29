@@ -78,8 +78,8 @@ test('Zaehlung je Klasse (fuer den Bericht) und Summe = invoke', T, (t) => {
   assert.equal(Object.values(push).reduce((a, b) => a + b, 0), manifest.push.length);
   assert.equal(zaehlung.kern, manifest.server.length);
   assert.equal(zaehlung.turns, 2);
-  assert.equal(manifest.invoke.length, 457);
-  assert.deepEqual(zaehlung, { kern: 315, turns: 2, stummel: 11, voice: 11, abgelehnt: 118 });
+  assert.equal(manifest.invoke.length, 458);
+  assert.deepEqual(zaehlung, { kern: 315, turns: 2, stummel: 11, voice: 11, abgelehnt: 119 });
 });
 
 test('P5b: die Datei-Kanaele zaehlen als voice, spreadsheet und dialog:openFiles bleiben abgelehnt', T, () => {

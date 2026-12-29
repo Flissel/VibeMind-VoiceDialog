@@ -193,6 +193,7 @@
     "meetingDetect:getPayload",
     "meetings:aktion",
     "meetings:lage",
+    "meetings:termine",
     "migration:check-composio-google",
     "models:checkRecommendationUpdate",
     "models:getConfig",

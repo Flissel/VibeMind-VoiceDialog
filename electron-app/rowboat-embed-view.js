@@ -12,7 +12,7 @@ const { inspect } = require('node:util');
 const { flaechePruefen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
 const { KENNUNG } = require('./freigaben');
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
-const { blattZiel } = require('./meetings-blatt');
+const { wahlGueltig } = require('./meetings-blatt');
 const { leereListe } = require('./sales-liste');
 
 /** „Gezeichnet“ aus Rowboats Lesefassung: beantwortet voice selbst, geht nie als invoke an Rowboat. */
@@ -30,7 +30,8 @@ const FREIGABEN_LAGE_KANAL = 'freigaben:lage';
 const FREIGABEN_AKTION_KANAL = 'freigaben:aktion';
 /** Push von voice an Rowboat: { stand } wie beim Kalender. */
 const FREIGABEN_STAND_KANAL = 'freigaben:stand';
-/** Wo Bericht oder Handbuch einer Mitschrift liegen soll und die Wahl im Hinweis: ebenfalls nur fuer voice. */
+/** Die kommenden Termine, wo das Blatt der Meetings liegen soll und die Wahl im Hinweis: ebenfalls nur fuer voice. */
+const MEETINGS_TERMINE_KANAL = 'meetings:termine';
 const MEETINGS_LAGE_KANAL = 'meetings:lage';
 const MEETINGS_AKTION_KANAL = 'meetings:aktion';
 /** Push von voice an Rowboat: { stand } wie beim Kalender. */
@@ -68,7 +69,7 @@ function blattLage(args, onLage, wahl = () => []) {
 }
 
 const freigabeWahl = ({ kennung }) => (typeof kennung === 'string' && KENNUNG.test(kennung) ? [kennung] : null);
-const meetingsWahl = ({ seite, kennung }) => (blattZiel(seite, kennung) === null ? null : [seite, kennung]);
+const meetingsWahl = ({ seite, kennung }) => (wahlGueltig(seite, kennung) ? [seite, kennung] : null);
 
 /** „In Sales oeffnen“ oder „Erneut versuchen“ (jedes Blatt aus Sales); nur diese zwei Woerter, nie eine Adresse. */
 async function blattAktion(args, onAktion) {
@@ -102,13 +103,13 @@ const BROWSER_PANE_NOTE = 'Der Browser-Bereich laeuft nur im Rowboat-Fenster.';
 
 function attachEmbedIpc(webContents, client, channels, {
   onBrowserPane, consumePendingUrl, onKonzeptZeigen, onKonzeptLage, onKalenderLage, onKalenderAktion,
-  onFreigabenListe, onFreigabenLage, onFreigabenAktion, onMeetingsLage, onMeetingsAktion,
+  onFreigabenListe, onFreigabenLage, onFreigabenAktion, onMeetingsTermine, onMeetingsLage, onMeetingsAktion,
 } = {}) {
   // Kanaele fuer Konzept, Kalender, Freigaben und Meetings sind immer da (auch wenn Rowboat sie nicht meldet) und werden nie weitergereicht.
   const eigene = [
     KONZEPT_ZEIGEN_KANAL, KONZEPT_LAGE_KANAL, KALENDER_LAGE_KANAL, KALENDER_AKTION_KANAL,
     FREIGABEN_LISTE_KANAL, FREIGABEN_LAGE_KANAL, FREIGABEN_AKTION_KANAL,
-    MEETINGS_LAGE_KANAL, MEETINGS_AKTION_KANAL,
+    MEETINGS_TERMINE_KANAL, MEETINGS_LAGE_KANAL, MEETINGS_AKTION_KANAL,
   ];
   webContents.ipc.handle(KONZEPT_ZEIGEN_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetZeigen(args, onKonzeptZeigen)));
   webContents.ipc.handle(KONZEPT_LAGE_KANAL, nurHauptrahmen(webContents, (args) => konzeptGezeichnetLage(args, onKonzeptLage)));
@@ -117,6 +118,7 @@ function attachEmbedIpc(webContents, client, channels, {
   webContents.ipc.handle(FREIGABEN_LISTE_KANAL, nurHauptrahmen(webContents, () => (onFreigabenListe ? onFreigabenListe() : leereListe('kein-zugang'))));
   webContents.ipc.handle(FREIGABEN_LAGE_KANAL, nurHauptrahmen(webContents, (args) => blattLage(args, onFreigabenLage, freigabeWahl)));
   webContents.ipc.handle(FREIGABEN_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onFreigabenAktion)));
+  webContents.ipc.handle(MEETINGS_TERMINE_KANAL, nurHauptrahmen(webContents, () => (onMeetingsTermine ? onMeetingsTermine() : leereListe('kein-zugang'))));
   webContents.ipc.handle(MEETINGS_LAGE_KANAL, nurHauptrahmen(webContents, (args) => blattLage(args, onMeetingsLage, meetingsWahl)));
   webContents.ipc.handle(MEETINGS_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onMeetingsAktion)));
   const weiter = channels.filter((channel) => !eigene.includes(channel));

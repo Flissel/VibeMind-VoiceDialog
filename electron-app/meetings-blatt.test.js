@@ -1,4 +1,4 @@
-/** Bericht und Handbuch einer Mitschrift über Rowboat: Regeln, Kanäle, Blatt mit der echten Ansicht. Alle Adressen und Kennungen sind erfunden. */
+/** Bericht und Handbuch einer Mitschrift und die Seiten eines Termins über Rowboat: Regeln, Kanäle, Blatt mit der echten Ansicht. Alle Adressen und Kennungen sind erfunden. */
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
@@ -7,7 +7,9 @@ const test = require('node:test');
 
 const { FREIGABE_REGELN } = require('./freigaben');
 const { MEETINGS_ARG, MEETINGS_REGELN, MEETINGS_SCHALTER, blattZiel, meetingsAn, meetingsAnsicht } = require('./meetings-blatt');
+const { TermineListe } = require('./meetings-termine');
 const RowboatManager = require('./rowboat-manager');
+const { leereListe } = require('./sales-liste');
 
 const S = 'https://sales.example.test';
 const ID = '3f2b8c1e-0a4d-4c6b-9e7f-1234567890ab';
@@ -15,6 +17,12 @@ const ID2 = '00000000-1111-4222-8333-444444444444';
 const FLAECHE = { x: 272, y: 80, width: 900, height: 600 };
 const EIGEN = { 'X-VibeMind-Seite': ['ohne-rahmen'] };
 const adresse = (seite = 'bericht', kennung = ID) => `${S}/mitschriften/blatt?kennung=${kennung}&seite=${seite}`;
+/** Zwei Termine: einer kommt, einer ist in Aufnahme. */
+const [T1, T2] = ['a0000000-0000-5000-8000-000000000001', 'a0000000-0000-5000-8000-000000000002'];
+const AKTE = '/termine/eins%40kalender.example.test';
+const STEUERUNG = '/termine/zwei%40kalender.example.test/live';
+const termin = (kennung, ziel, stand = 'kommt') => ({ kennung, titel: 'Erstgespräch', beginn: '2026-12-30T09:00:00+00:00', ende: '2026-12-30T10:00:00+00:00', stand, ziel });
+const TERMINE = [termin(T2, STEUERUNG, 'laeuft'), termin(T1, AKTE)];
 const takt = () => new Promise((r) => setImmediate(r));
 
 // ---- Regeln ----
@@ -36,7 +44,11 @@ test('das Ziel ergibt sich nur aus einer bekannten Seite und einer Kennung', () 
   for (const kennung of ['', '7', ID.toUpperCase(), `${ID}0`, `${ID}\n`, ` ${ID}`, ID.replaceAll('-', ''), `${ID}&download=1`, `../${ID}`, [ID], null, undefined]) assert.equal(blattZiel('bericht', kennung), null, String(kennung));
 });
 
-test('Hauptrahmen: genau diese zwei Seiten einer Mitschrift, sonst nichts', () => {
+test('ein Termin hat keinen Weg aus der Kennung allein: ihn kennt nur die Liste', () => {
+  assert.equal(blattZiel('termin', ID), null);
+});
+
+test('Hauptrahmen: genau diese zwei Seiten einer Mitschrift, von anderen Bereichen nichts', () => {
   const erlaubt = (url) => MEETINGS_REGELN.seiteErlaubt(url, [S]);
   for (const url of [adresse(), adresse('handbuch'), `${adresse('handbuch')}#k3`]) assert.equal(erlaubt(url), true, url);
   const q = `kennung=${ID}&seite=bericht`;
@@ -49,13 +61,46 @@ test('Hauptrahmen: genau diese zwei Seiten einer Mitschrift, sonst nichts', () =
   for (const url of [adresse().replace('sales.', 'fremd.'), adresse().replace('https:', 'http:'), adresse().replace('//', '//a:b@'), `data:text/html,${adresse()}`, 'about:blank', '', null]) assert.equal(erlaubt(url), false, String(url));
 });
 
-test('Bestandteile nur data:, keine Rahmen, nichts nach außen; Kennung im User-Agent und Antworten wie bei den Freigaben', () => {
+test('Hauptrahmen: Akte und Steuerseite eines Termins, nur mit den Suchteilen reiter und m, keine Datei, nichts Kodiertes, was Sales anders läse', () => {
+  const erlaubt = (pfad, origins = [S]) => MEETINGS_REGELN.seiteErlaubt(pfad.startsWith('/') ? S + pfad : pfad, origins);
+  for (const pfad of [AKTE, STEUERUNG, `${AKTE}/live`, '/termine/a_b-c.d~e', '/termine/%C3%BC%23%3A%2B1', `${AKTE}?reiter=bildschirm`, `${AKTE}?m=kein_bot_gesperrt`, `${AKTE}?reiter=bildschirm&m=bild_unbekannt`,
+    `${AKTE}?m=x&reiter=y`, `${STEUERUNG}?m=nicht_aktiv`, `${AKTE}#bilder`, `${AKTE}?`]) assert.equal(erlaubt(pfad), true, pfad);
+  for (const pfad of ['/termine', '/termine/', '/termine?reiter=details', '/termine//live', `${AKTE}/`, `${AKTE}/live/`, `${AKTE}/x`, `${AKTE}/live/x`, `${AKTE}/bilder.json`, `${AKTE}/live.json`, `${AKTE}/bild/${ID}.jpg`,
+    '/termine/kommende.json', '/termine/kommende%2Ejson', '/termine/kommende.%6Ason', '/termine/x.JSON', '/termine/live.js', '/termine/x.js', '/termine/x.jpg', '/termine/x.json/live',
+    '/termine/a%2fb', '/termine/a%2Fb/live', '/termine/a%5cb', '/termine/a%2eb', '/termine/a%252fb', '/termine/a%00b', '/termine/a%0ab', '/termine/a%7f', '/termine/a%ff', '/termine/a%', '/termine/../kontakte/1', '/termine/%2e%2e/kontakte',
+    '/Termine/a', '/xtermine/a', '/x/termine/a',
+    ...['x=1', 'reiter=a&x=1', 'reiter=a&reiter=b', 'm=a&m=a', 'm=a&%6D=b', 'q=a', '=', 'download=1', 'Reiter=a', 'rahmen=ohne'].flatMap((q) => [`${AKTE}?${q}`, `${STEUERUNG}?${q}`])]) assert.equal(erlaubt(pfad), false, pfad);
+  for (const url of [`https://fremd.example.test${AKTE}`, `http://sales.example.test${AKTE}`, `https://a:b@sales.example.test${AKTE}`, `data:text/html,${AKTE}`]) assert.equal(erlaubt(url), false, url);
+});
+
+test('Bestandteile eines Termins: nur seine zwei Skripte, seine Daten und Bilder, nur gelesen', () => {
+  const darf = (pfad, methode = 'GET') => MEETINGS_REGELN.teilErlaubt(pfad.startsWith('/') ? S + pfad : pfad, [S], methode);
+  const gut = ['/termine/live.js', '/static/termin_bilder/bilder.js', `${AKTE}/live.json`, `${AKTE}/bilder.json`, `${AKTE}/bilder.json?q=Preise%20%26%20Plan`, `${AKTE}/bild/${ID}.jpg`];
+  for (const pfad of gut) {
+    assert.equal(darf(pfad), true, pfad);
+    for (const methode of ['POST', 'PUT', 'DELETE', 'HEAD', null]) assert.equal(darf(pfad, methode), false, `${methode} ${pfad}`);
+    assert.equal(darf(`https://fremd.example.test${pfad}`), false, pfad);
+  }
+  for (const pfad of [AKTE, `${AKTE}/live`, `${AKTE}.json`, '/termine/kommende.json', '/termine/x.js', '/static/termin_bilder/', '/static/termin_bilder/x.js', '/static/termin_bilder/%2e%2e/x.js', '/static/termin_bilder/bilder.js?x=1',
+    '/termine/live.js?x=1', `${AKTE}/live.json?x=1`, `${AKTE}/bilder.json?q=a&q=b`, `${AKTE}/bilder.json?q=a&x=1`, `${AKTE}/bilder.json?x=1`, `${AKTE}/bild/${ID}.jpg?x=1`, `${AKTE}/bild/${ID}.png`, `${AKTE}/bild/7.jpg`, `${AKTE}/bild/${ID.toUpperCase()}.jpg`,
+    `/termine/a/b/live.json`, `/termine/a%2fb/live.json`, `/termine/a%2fb/bild/${ID}.jpg`, `/termine/a%5cb/bilder.json`, '/termine//live.json', '/kontakte/bild.png', '/static/kalender/skript.js', '/marketing/schrift/a.woff2']) assert.equal(darf(pfad), false, pfad);
+});
+
+test('nach außen: nur von der Seite eines Termins, nur https und nie Sales selbst; ein Bericht öffnet weiter nichts', () => {
+  const { nachAussen } = MEETINGS_REGELN;
+  for (const seite of [S + AKTE, S + STEUERUNG]) {
+    assert.equal(nachAussen('https://meet.example.test/raum', [S], seite), true, seite);
+    for (const url of ['http://meet.example.test/raum', `${S}/kontakte/1`, 'https://a:b@meet.example.test/', 'javascript:alert(1)', 'file:///C:/x', '']) assert.equal(nachAussen(url, [S], seite), false, url);
+  }
+  for (const seite of [adresse(), adresse('handbuch'), 'https://fremd.example.test/termine/a', '', undefined]) assert.equal(nachAussen('https://meet.example.test/raum', [S], seite), false, String(seite));
+});
+
+test('Bestandteile einer Mitschrift nur data:, keine Rahmen; Kennung im User-Agent und Antworten wie bei den Freigaben', () => {
   for (const methode of ['GET', 'POST']) {
     assert.equal(MEETINGS_REGELN.teilErlaubt('data:image/png;base64,AAAA', [S], methode), true);
     for (const url of [`${S}/static/a.css`, `${S}/marketing/schrift/a.woff2`, adresse(), 'https://fremd.example.test/a.png', 'blob:x', null]) assert.equal(MEETINGS_REGELN.teilErlaubt(url, [S], methode), false, String(url));
   }
   assert.equal(MEETINGS_REGELN.unterrahmen, false);
-  assert.equal(MEETINGS_REGELN.nachAussen, undefined);
   assert.equal(MEETINGS_REGELN.userAgent, 'VibeMind-Ohne-Rahmen');
   assert.equal(MEETINGS_REGELN.userAgent, FREIGABE_REGELN.userAgent);
   assert.equal(MEETINGS_REGELN.standAusAntwort, FREIGABE_REGELN.standAusAntwort);
@@ -99,18 +144,21 @@ function aufbau({ mitMeetings = true, mitFreigaben = false, info = {} } = {}) {
     connected: true, info: { port: 1, token: 't', pid: 1, preloadPath: 'C:/rb/preload.js', ...info },
     invokeChannels: ['meetings:aktion', 'meetings:lage', 'todo:list'], invoke: async (kanal) => { kern.push(kanal); return null; },
   });
-  const lage = { zugang: { url: `${S}/`, origins: [S], partition: 'persist:space-sales', koepfe() {} }, reiter: 0, links: [] };
+  const antwortVon = (eintraege) => ({ url: `${S}/`, origins: [S], code: 200, koepfe: {}, daten: { eintraege, gesamt: eintraege.length, unvollstaendig: false } });
+  const lage = { antwort: antwortVon(TERMINE), aussen: [], ziele: [], zugang: { url: `${S}/`, origins: [S], partition: 'persist:space-sales', koepfe() {} }, reiter: 0, links: [] };
   const teile = { BrowserView, logger: { warn() {} }, uhr: { setTimeout: () => 1, clearTimeout() {} } };
   const r = new RowboatManager(mainWindow, {
     BrowserView, shell: { openExternal: async () => { throw new Error('nie in den Browser'); } }, dialog: {}, client, overlayDeps: { logger: { warn() {}, info() {} } },
     spaceLink: { finden: (url) => (url.startsWith(`${S}/`) ? { id: 'sales', pfad: url.slice(S.length) } : null), oeffnen: (id, pfad) => { lage.links.push([id, pfad]); return true; } },
     ...(mitFreigaben ? { freigaben: { ansicht: { schliessen() {}, verbergen() {}, offen: () => false }, liste: {}, zugang: () => lage.zugang, reiter: async () => true } } : {}),
-    ...(mitMeetings ? { meetings: { ansicht: meetingsAnsicht(teile), zugang: () => lage.zugang, reiter: async () => { lage.reiter += 1; return true; } } } : {}),
+    ...(mitMeetings ? { meetings: { ansicht: meetingsAnsicht(teile), zugang: () => lage.zugang, reiter: async (ziel) => { lage.reiter += 1; lage.ziele.push(ziel); return true; },
+      termine: new TermineListe({ lesen: async () => lage.antwort, logger: { warn() {} } }), aussen: async (url) => { lage.aussen.push(url); return true; } } } : {}),
   });
   r.show();
   const [rowboat] = views;
   const ruf = async (kanal, args, senderFrame = rowboat.webContents.mainFrame) => rowboat.handler.get(kanal)({ senderFrame }, args);
   const zeigen = (o = {}) => ruf('meetings:lage', { seite: 'bericht', kennung: ID, lage: 'sichtbar', flaeche: FLAECHE, ...o });
+  const zeigenTermin = (kennung = T1, o = {}) => zeigen({ seite: 'termin', kennung, ...o });
   const weg = (o = {}) => zeigen({ lage: 'weg', flaeche: undefined, ...o });
   const staende = () => gesendet.filter(([k]) => k === 'meetings:stand').map(([, p]) => p.stand);
   const blaetter = () => views.slice(1);
@@ -123,8 +171,8 @@ function aufbau({ mitMeetings = true, mitFreigaben = false, info = {} } = {}) {
     wc.emit('dom-ready');
     await takt();
   };
-  const darf = (url, resourceType) => { let a; h.anfrage({ webContentsId: blatt().webContents.id, resourceType, url, method: 'GET' }, (x) => { a = x; }); return a.cancel !== true; };
-  return { r, client, kern, lage, am, rowboat, ruf, zeigen, weg, staende, blaetter, blatt, antworten, darf };
+  const darf = (url, resourceType, method = 'GET') => { let a; h.anfrage({ webContentsId: blatt().webContents.id, resourceType, url, method }, (x) => { a = x; }); return a.cancel !== true; };
+  return { r, client, kern, lage, antwortVon, am, rowboat, ruf, zeigen, zeigenTermin, weg, staende, blaetter, blatt, antworten, darf };
 }
 
 test('Klick: lädt genau die Seite der Mitschrift und legt sie auf den Bereich, sobald sie geprüft ist', async () => {
@@ -215,17 +263,17 @@ test('„In Sales öffnen“ holt den Reiter, „Erneut versuchen“ lädt neu; 
   assert.deepEqual([h.blaetter().length, h.blatt().webContents.geladen[0][0]], [2, adresse()]);
   assert.deepEqual(await h.ruf('meetings:aktion', { aktion: 'in-sales' }), { ok: true });
   for (const args of [null, {}, { aktion: 'loeschen' }, { aktion: adresse() }]) assert.deepEqual(await h.ruf('meetings:aktion', args), { ok: false });
-  assert.equal(h.lage.reiter, 1);
+  assert.deepEqual(h.lage.ziele, [adresse().slice(S.length)], 'der Reiter bekommt den Weg der offenen Wahl');
 });
 
 test('Marke gewechselt: das Blatt schließt, „andere-marke“ bleibt stehen; neu geklickt öffnet es wieder', async () => {
   const h = aufbau();
   h.r.meetingsNeuPruefen({ marke: true });
-  assert.deepEqual(h.staende(), [], 'ohne Blatt gibt es nichts zu melden');
+  assert.deepEqual(h.staende(), ['laedt'], 'ohne Blatt nur für die Terminliste');
   await h.zeigen();
   await h.antworten();
   h.r.meetingsNeuPruefen({ marke: true });
-  assert.deepEqual([h.am.has(h.blatt()), h.staende()], [false, ['laedt', 'da', 'andere-marke']]);
+  assert.deepEqual([h.am.has(h.blatt()), h.staende()], [false, ['laedt', 'laedt', 'da', 'laedt', 'andere-marke']]);
   await h.zeigen();
   await h.ruf('meetings:aktion', { aktion: 'erneut' });
   h.r.hide();
@@ -270,17 +318,138 @@ test('der Kern sieht die Kanäle nie, in beiden Modi, auch ohne Schalter; nur Ro
     const h = aufbau({ mitMeetings });
     const da = { ok: mitMeetings };
     assert.deepEqual([await h.zeigen(), await h.weg(), await h.ruf('meetings:aktion', { aktion: 'in-sales' })], [da, da, da]);
-    for (const kanal of ['meetings:lage', 'meetings:aktion']) await assert.rejects(h.ruf(kanal, null, {}), /Oberflaeche/, kanal);
+    assert.equal((await h.ruf('meetings:termine')).stand, mitMeetings ? 'da' : 'kein-zugang');
+    for (const kanal of ['meetings:termine', 'meetings:lage', 'meetings:aktion']) await assert.rejects(h.ruf(kanal, null, {}), /Oberflaeche/, kanal);
     assert.deepEqual(h.kern, []);
     await h.ruf('todo:list', null);
     assert.deepEqual(h.kern, ['todo:list']);
     assert.doesNotThrow(() => { h.r.meetingsNeuPruefen({ marke: true }); h.r.destroy(); });
   }
-  for (const kanal of ['meetings:lage', 'meetings:aktion']) {
+  for (const kanal of ['meetings:termine', 'meetings:lage', 'meetings:aktion']) {
     assert.equal(router.klassifiziere(kanal), 'abgelehnt', kanal);
     assert.deepEqual([manifest.invoke.includes(kanal), manifest.server.includes(kanal)], [true, false], kanal);
   }
   assert.deepEqual([router.klassifizierePush('meetings:stand'), manifest.push.includes('meetings:stand'), manifest.serverPush.includes('meetings:stand')], ['eigen', true, false]);
+});
+
+// ---- Termine ----
+
+test('Termine: Rowboat bekommt keinen Weg, und ohne Schalter nur „kein-zugang“', async () => {
+  const h = aufbau();
+  const antwort = await h.ruf('meetings:termine', { seite: 'egal' });
+  const { ziel: _z, ...gezeigt } = TERMINE[0];
+  assert.deepEqual([antwort.stand, antwort.eintraege[0], antwort.gesamt, antwort.unvollstaendig], ['da', gezeigt, 2, false]);
+  assert.doesNotMatch(JSON.stringify(antwort), /ziel|\/termine|example/);
+  const ohne = aufbau({ mitMeetings: false });
+  assert.deepEqual(await ohne.ruf('meetings:termine'), leereListe('kein-zugang'));
+  assert.deepEqual(await ohne.zeigenTermin(), { ok: false });
+});
+
+test('Klick auf einen Termin: öffnet den gemerkten Weg; unbekannte, verschwundene und unbrauchbare Kennungen öffnen nichts', async () => {
+  const h = aufbau();
+  assert.deepEqual(await h.zeigenTermin(), { ok: false }, 'vor der ersten Liste ist keine bekannt');
+  await h.ruf('meetings:termine');
+  for (const kennung of [ID, T1.toUpperCase(), AKTE, '', [T1], null]) assert.deepEqual(await h.zeigenTermin(kennung), { ok: false }, String(kennung));
+  assert.deepEqual([h.blaetter().length, h.staende()], [0, []]);
+  assert.deepEqual(await h.zeigenTermin(), { ok: true });
+  assert.deepEqual(h.blatt().webContents.geladen, [[S + AKTE, 'Browser/1.0 VibeMind-Ohne-Rahmen']]);
+  await h.antworten();
+  assert.deepEqual([h.am.has(h.blatt()), h.staende()], [true, ['laedt', 'da']]);
+  h.lage.antwort = h.antwortVon([TERMINE[0]]);
+  await h.ruf('meetings:termine');
+  assert.deepEqual([await h.zeigenTermin(T1, { lage: 'verdeckt', flaeche: undefined }), h.blaetter().length], [{ ok: true }, 1], 'das offene Blatt hängt nicht an der Liste');
+  await h.zeigenTermin(T1, { lage: 'weg', flaeche: undefined });
+  assert.deepEqual([await h.zeigenTermin(), h.blaetter().length], [{ ok: false }, 1], 'zwischen Anzeigen und Klick verschwunden');
+  assert.deepEqual(await h.zeigenTermin(T2), { ok: true });
+  assert.equal(h.blatt().webContents.geladen[0][0], S + STEUERUNG);
+});
+
+test('Termin, Bericht und zurück, auch mit derselben Kennung: ein spätes „weg“ des vorigen nimmt dem neuen nichts weg', async () => {
+  const h = aufbau();
+  await h.ruf('meetings:termine');
+  const wegTermin = () => h.zeigenTermin(T1, { lage: 'weg', flaeche: undefined });
+  await h.zeigenTermin();
+  await h.antworten();
+  await h.zeigen({ kennung: T1 });
+  await h.antworten();
+  assert.deepEqual([await wegTermin(), h.am.has(h.blatt()), h.blatt().webContents.geladen[0][0]], [{ ok: false }, true, adresse('bericht', T1)]);
+  await h.zeigenTermin();
+  await h.antworten();
+  assert.deepEqual([await h.weg({ kennung: T1 }), h.am.has(h.blatt()), h.blatt().webContents.geladen[0][0]], [{ ok: false }, true, S + AKTE]);
+  assert.deepEqual([await wegTermin(), h.am.has(h.blatt()), h.blaetter().length], [{ ok: true }, false, 3]);
+});
+
+test('Knöpfe und Links eines Termins: seine Seiten bleiben im Blatt, das Meeting geht nach außen, andere Seiten in den Sales-Reiter', async () => {
+  const h = aufbau();
+  await h.ruf('meetings:termine');
+  await h.zeigenTermin();
+  await h.antworten();
+  const wc = h.blatt().webContents;
+  const klick = (url) => { let verhindert = false; wc.emit('will-navigate', { preventDefault() { verhindert = true; } }, url); return !verhindert; };
+  for (const pfad of [`${AKTE}?reiter=bildschirm&m=bild_unbekannt`, `${AKTE}?m=kein_bot_gesperrt`, `${AKTE}/live`]) {
+    assert.deepEqual([klick(S + pfad), h.darf(S + pfad, 'mainFrame', 'POST')], [true, true], pfad);
+    let verhindert = false;
+    wc.emit('will-redirect', { preventDefault() { verhindert = true; } }, S + pfad, false, true);
+    assert.equal(verhindert, false, pfad);
+  }
+  assert.deepEqual([h.darf(`${S}/termine/live.js`, 'script'), h.darf(`${S}${AKTE}/live.json`, 'xhr'), h.darf(`${S}${AKTE}/live.json`, 'ping', 'POST'), h.darf(S + AKTE, 'subFrame'), h.darf(`${S}${AKTE}/bilder.json`, 'subFrame')], [true, true, false, false, false]);
+  assert.equal(klick(`${S}/kontakte/7`), false);
+  for (const url of ['https://meet.example.test/raum', 'http://meet.example.test/raum']) assert.deepEqual(wc.fenster({ url }), { action: 'deny' });
+  assert.equal(klick('https://fremd.example.test/'), false);
+  await takt();
+  assert.deepEqual([h.lage.aussen, h.lage.links, h.am.has(h.blatt()), h.staende().at(-1)], [['https://meet.example.test/raum'], [['sales', '/kontakte/7']], true, 'da'], 'nur der Klick auf ein neues Fenster geht nach außen');
+
+  await h.zeigen();
+  await h.antworten();
+  h.blatt().webContents.fenster({ url: 'https://fremd.example.test/' });
+  await takt();
+  assert.equal(h.lage.aussen.length, 1, 'aus einem Bericht geht weiter nichts nach außen');
+});
+
+test('„Erneut versuchen“ nach einem Abbruch beim Abschicken lädt den gemerkten Weg und schickt nichts noch einmal ab', async () => {
+  const h = aufbau();
+  await h.ruf('meetings:termine');
+  await h.zeigenTermin(T2);
+  await h.antworten();
+  h.blatt().webContents.emit('did-fail-load', {}, -101, '', S + STEUERUNG, true);
+  assert.deepEqual([h.staende().at(-1), h.am.has(h.blatt())], ['nicht-erreichbar', false]);
+  await h.ruf('meetings:aktion', { aktion: 'erneut' });
+  assert.deepEqual(h.blaetter().map((b) => b.webContents.geladen[0][0]), [S + STEUERUNG, S + STEUERUNG]);
+  await h.ruf('meetings:aktion', { aktion: 'in-sales' });
+  assert.deepEqual(h.lage.ziele, [STEUERUNG], '„In Sales öffnen“ nennt dem Reiter den Weg dieses Termins');
+});
+
+test('Marke gewechselt: „lädt“ für die Liste, dann das Wort zum Blatt; alte Kennungen und Antworten von unterwegs gelten nicht mehr', async () => {
+  const h = aufbau();
+  await h.ruf('meetings:termine');
+  await h.zeigenTermin();
+  await h.antworten();
+  let fertig;
+  const alt = h.lage.antwort;
+  h.lage.antwort = new Promise((r) => { fertig = () => r(alt); });
+  const liste = h.ruf('meetings:termine');
+  h.r.meetingsNeuPruefen({ marke: true });
+  assert.deepEqual([h.am.has(h.blatt()), h.staende()], [false, ['laedt', 'da', 'laedt', 'andere-marke']]);
+  h.lage.antwort = h.antwortVon([termin(ID2, '/termine/neu')]);
+  fertig();
+  assert.deepEqual((await liste).eintraege.map((e) => e.kennung), [ID2]);
+  assert.deepEqual([await h.zeigenTermin(T2), await h.zeigenTermin(ID2)], [{ ok: false }, { ok: true }]);
+  assert.equal(h.blatt().webContents.geladen[0][0], `${S}/termine/neu`);
+});
+
+test('Zugang verloren und wieder da: jedes Mal heißt es „lädt“, sonst nie', async () => {
+  const h = aufbau();
+  await h.ruf('meetings:termine');
+  h.r.meetingsNeuPruefen();
+  assert.deepEqual(h.staende(), [], 'nichts geändert, nichts gemeldet');
+  const { zugang } = h.lage;
+  h.lage.zugang = { stand: 'kein-zugang' };
+  h.r.meetingsNeuPruefen();
+  assert.deepEqual([h.staende(), await h.zeigenTermin()], [['laedt'], { ok: false }]);
+  h.lage.zugang = zugang;
+  h.r.meetingsNeuPruefen();
+  h.r.meetingsNeuPruefen();
+  assert.deepEqual(h.staende(), ['laedt', 'laedt']);
 });
 
 test('Startargument nur mit Meetings, neben dem der Freigaben', () => {
@@ -292,7 +461,7 @@ test('Startargument nur mit Meetings, neben dem der Freigaben', () => {
 
 // ---- Anschluss in main.js ----
 
-test('main.js: hängt nur mit der Einstellung an Rowboat; „In Sales öffnen“ holt /mitschriften, sonst den Reiter selbst', async () => {
+test('main.js: hängt nur mit der Einstellung an Rowboat; „In Sales öffnen“ zeigt einen Termin oder /mitschriften, sonst den Reiter selbst', async () => {
   const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(main, /\n\s+const meetingsDabei = meetingsAn\(process\.env, \{ anmeldung: anmeldung\.an \}\);/);
   const start = main.indexOf('...(meetingsDabei ? {');
@@ -302,13 +471,38 @@ test('main.js: hängt nur mit der Einstellung an Rowboat; „In Sales öffnen“
   assert.deepEqual(bauen({ meetingsDabei: false }), {});
 
   const vorn = [];
+  const gelesen = [];
   const teile = {
-    meetingsDabei: true, BrowserView: class {}, console, meetingsAnsicht: () => 'ansicht', externalSpaces: { zweiteAnsicht: (id) => `Zugang ${id}` },
-    bringExternalSpaceToFront: (id, pfad) => { vorn.push([id, pfad]); return true; }, ERGEBNIS_WEGE: { space: async (id) => { vorn.push([id]); return true; } },
+    meetingsDabei: true, BrowserView: class {}, console: { warn() {} }, meetingsAnsicht: () => 'ansicht', TermineListe,
+    externalSpaces: { zweiteAnsicht: (id) => `Zugang ${id}`, jsonLesen: async (id, pfad) => { gelesen.push([id, pfad]); return { stand: 'anmelden' }; } },
+    bringExternalSpaceToFront: (id, pfad, o) => { vorn.push([id, pfad, ...(o ? [o] : [])]); return true; },
+    ERGEBNIS_WEGE: { space: async (id) => { vorn.push([id]); return true; }, adresse: async (url) => { vorn.push(['Browser', url]); return true; } },
   };
   const { meetings } = bauen(teile);
-  assert.deepEqual([meetings.ansicht, meetings.zugang(), await meetings.reiter(), meetings.aussen], ['ansicht', 'Zugang sales', true, undefined]);
+  assert.deepEqual([meetings.ansicht, meetings.zugang(), await meetings.reiter()], ['ansicht', 'Zugang sales', true]);
   assert.deepEqual(vorn.splice(0), [['sales', '/mitschriften']]);
+  assert.deepEqual([await meetings.termine.holen(), gelesen], [leereListe('anmelden'), [['sales', '/termine/kommende.json']]]);
+  for (const ziel of [adresse().slice(S.length), null]) await meetings.reiter(ziel);
+  assert.deepEqual(vorn.splice(0), [['sales', '/mitschriften'], ['sales', '/mitschriften']]);
+  for (const ziel of [AKTE, STEUERUNG]) await meetings.reiter(ziel);
+  assert.deepEqual(vorn.splice(0), [['sales', AKTE, { kalender: true }], ['sales', STEUERUNG, { kalender: true }]], 'mit kodierten Zeichen im Pfad, wie beim Kalender');
+  await meetings.aussen('https://meet.example.test/raum');
+  assert.deepEqual(vorn.splice(0), [['Browser', 'https://meet.example.test/raum']]);
   const ohne = bauen({ ...teile, externalSpaces: null, bringExternalSpaceToFront: () => false }).meetings;
-  assert.deepEqual([ohne.zugang(), await ohne.reiter(), vorn], [{ stand: 'nicht-erreichbar' }, true, [['sales']]]);
+  assert.deepEqual([ohne.zugang(), await ohne.reiter(), await ohne.reiter(AKTE), vorn], [{ stand: 'nicht-erreichbar' }, true, true, [['sales'], ['sales']]]);
+  assert.deepEqual([await ohne.termine.holen(), ohne.link.finden(`${S}/kontakte/1`)], [leereListe('nicht-erreichbar'), null]);
+
+  const { ExternalSpaceManager } = require('./external-spaces');
+  const manager = new ExternalSpaceManager(null, {
+    BrowserView: class {}, shell: {}, logger: { log() {}, info() {}, warn() {}, error() {} }, bearer: () => 'erfunden', marke: () => 'markeb', erlaubt: () => null,
+    env: { SALES_UI_URL: `${S}/`, SALES_ANMELDUNG: 'an', SALES_UI_PATHS: '/mitschriften,/termine,/kontakte' },
+  });
+  const nachVorn = (id, pfad, o = {}) => { const da = manager.goTo(id, pfad, o.kalender ? o : { query: true }); if (da) vorn.push([id, pfad]); return da; };
+  const echt = bauen({ ...teile, externalSpaces: manager, bringExternalSpaceToFront: nachVorn }).meetings;
+  vorn.length = 0;
+  await echt.reiter(STEUERUNG);
+  const springe = (url) => { const ziel = echt.link.finden(url); return Boolean(ziel) && echt.link.oeffnen(ziel.id, ziel.pfad); };
+  for (const pfad of ['/kontakte/7#verlauf', '/kontakte/a%40b', `${AKTE}/bild/${ID}.jpg`]) assert.equal(springe(S + pfad), true, pfad);
+  assert.deepEqual(vorn, [['sales', STEUERUNG], ['sales', '/kontakte/7#verlauf'], ['sales', '/kontakte/a%40b'], ['sales', `${AKTE}/bild/${ID}.jpg`]]);
+  for (const url of [`${S}/freigaben`, `${S}/kontakte/a%2fb`, 'https://fremd.example.test/kontakte/7']) assert.equal(springe(url), false, url);
 });

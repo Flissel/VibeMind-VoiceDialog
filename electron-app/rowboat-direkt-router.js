@@ -88,8 +88,8 @@ const ABGELEHNT = Object.freeze([
   'meeting-prep:resolve',
   'meeting:checkScreenPermission', 'meeting:notifyNotesReady', 'meeting:openScreenRecordingSettings', 'meeting:setRecordingState',
   'meetingDetect:action', 'meetingDetect:getPayload',
-  // meetings (Mitschriften aus Sales): beantwortet attachEmbedIpc vor dem Router, wie kalender und konzept
-  'meetings:aktion', 'meetings:lage',
+  // meetings (Mitschriften und Termine aus Sales): beantwortet attachEmbedIpc vor dem Router, wie kalender und konzept
+  'meetings:aktion', 'meetings:lage', 'meetings:termine',
   // models (Empfehlungs-Dialog: checkRecommendationUpdate ist ein Stummel mit shouldShow false)
   'models:markRecommendationSeen', 'models:resolveRecommendationUpdate',
   // permissions, power

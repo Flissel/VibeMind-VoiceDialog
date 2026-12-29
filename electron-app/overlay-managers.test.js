@@ -350,7 +350,7 @@ test('Rowboat: verbunden laedt app://-/index.html mit Rowboats Preload in eigene
   assert.equal(prefs.nodeIntegration, false);
   assert.deepEqual(h.views[0].loads[0], ['url', 'app://-/index.html']);
   // „Gezeichnet“, den Kalender, die Freigaben und die Mitschriften beantwortet voice selbst (immer da), der Rest geht an Rowboat.
-  assert.deepEqual([...h.views[0].ipcHandlers.keys()], ['konzept:gezeichnetZeigen', 'konzept:gezeichnetLage', 'kalender:lage', 'kalender:aktion', 'freigaben:liste', 'freigaben:lage', 'freigaben:aktion', 'meetings:lage', 'meetings:aktion', 'workspace:exists', 'browser:setVisible']);
+  assert.deepEqual([...h.views[0].ipcHandlers.keys()], ['konzept:gezeichnetZeigen', 'konzept:gezeichnetLage', 'kalender:lage', 'kalender:aktion', 'freigaben:liste', 'freigaben:lage', 'freigaben:aktion', 'meetings:termine', 'meetings:lage', 'meetings:aktion', 'workspace:exists', 'browser:setVisible']);
 });
 
 test('Rowboat: Verbindung kommt spaeter – Ansicht wird mit Preload neu gebaut und bleibt sichtbar', async () => {

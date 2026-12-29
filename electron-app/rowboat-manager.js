@@ -28,8 +28,9 @@
  * Kennung, das Ziel kommt aus der Liste; der Zustand geht als Push freigaben:stand. `aussen(url)` oeffnet einen Link
  * des Blatts im System-Browser (AnsichtBereich); der Kalender hat keines.
  *
- * dependencies.meetings (beide Modi) = dasselbe mit { ansicht: meetingsAnsicht() } (meetings-blatt.js), ohne `aussen`:
- * Bericht und Handbuch einer Mitschrift. Rowboat nennt Seite und Kennung; der Zustand geht als Push meetings:stand.
+ * dependencies.meetings (beide Modi) = dasselbe mit { ansicht: meetingsAnsicht(), termine: TermineListe } (meetings-blatt.js,
+ * meetings-termine.js): Bericht und Handbuch einer Mitschrift, die Liste der kommenden Termine und die Seiten eines Termins.
+ * Rowboat nennt Seite und Kennung; der Zustand geht als Push meetings:stand. `reiter(ziel)` bekommt den Weg der offenen Seite.
  */
 const { loadOverlay, loadStatus, resolveElectronParts } = require('./overlay-status');
 const {
@@ -40,7 +41,7 @@ const { AnsichtBereich } = require('./ansicht-bereich');
 const { ansichtLegen } = require('./ansicht-lage');
 const { FREIGABEN_ARG } = require('./freigaben');
 const { KALENDER_ARG } = require('./kalender-ansicht');
-const { MEETINGS_ARG, blattZiel } = require('./meetings-blatt');
+const { MEETINGS_ARG, TERMIN, blattZiel } = require('./meetings-blatt');
 const { leereListe } = require('./sales-liste');
 const { LEISTE_HOEHE, MAX_ZEICHEN, notizPfadPruefen, verweisPfadPruefen, videoAusNotiz } = require('./konzept-ansicht');
 const { wissenPfadPruefen } = require('./ergebnis-oeffnen');
@@ -113,7 +114,7 @@ class RowboatManager {
     this.meetings = dependencies.meetings || null;
     this._meetingsBereich = this.meetings ? this._bereichBauen(this.meetings, MEETINGS_STAND_KANAL, {
       bleibt: true, // ein Bericht ist lang: wer kurz den Reiter wechselt, liest an derselben Stelle weiter
-      saetze: { zugang: 'Zugang zu den Mitschriften nicht geprueft', sprung: 'Sprung aus einer Mitschrift verworfen' },
+      saetze: { zugang: 'Zugang zu den Meetings nicht geprueft', sprung: 'Sprung aus dem Blatt der Meetings verworfen' },
     }) : null;
 
     // Titlebar (32px) + space-nav tab bar (42px + 1px border)
@@ -262,6 +263,7 @@ class RowboatManager {
         onFreigabenListe: () => this.freigabenListe(),
         onFreigabenLage: (kennung, lage, flaeche) => this.freigabenLage(kennung, lage, flaeche),
         onFreigabenAktion: (aktion) => this.freigabenAktion(aktion),
+        onMeetingsTermine: () => this.meetingsTermine(),
         onMeetingsLage: (seite, kennung, lage, flaeche) => this.meetingsLage(seite, kennung, lage, flaeche),
         onMeetingsAktion: (aktion) => this.meetingsAktion(aktion),
       });
@@ -607,7 +609,7 @@ class RowboatManager {
     const bereich = new AnsichtBereich({
       ansicht: anschluss.ansicht,
       zugang: () => anschluss.zugang(),
-      reiter: () => anschluss.reiter(),
+      reiter: (ziel) => anschluss.reiter(ziel),
       sprung: (url) => this._zumSpaceReiter(url, 'sales', anschluss.link),
       aussen: (url) => (anschluss.aussen ? anschluss.aussen(url) : false),
       melden: (stand) => {
@@ -667,28 +669,39 @@ class RowboatManager {
    * Anmeldung oder Marke hat sich geaendert (AnsichtBereich.wahlNeuPruefen). Die Liste gilt dann nicht mehr, und Rowboat
    * bekommt immer zuerst „laedt“, auch ohne Blatt; darauf leert es seine Liste und holt sie neu.
    */
-  freigabenNeuPruefen(wie) {
-    if (!this.freigaben) return;
-    this._freigabenBereich.wahlNeuPruefen(wie, () => {
-      this.freigaben.liste.leeren();
-      this._freigabenBereich.melden('laedt');
+  _mitListeNeuPruefen(bereich, liste, wie) {
+    bereich.wahlNeuPruefen(wie, () => {
+      liste.leeren();
+      bereich.melden('laedt');
     });
   }
 
-  /** Rowboat meldet, wo Bericht oder Handbuch (`seite`) der Mitschrift `kennung` liegen soll (AnsichtBereich.lageZu). */
-  meetingsLage(seite, kennung, lage, flaeche) {
-    if (!this._meetingsBereich) return false;
-    return this._meetingsBereich.lageZu(`${seite} ${kennung}`, () => blattZiel(seite, kennung), lage, flaeche);
+  freigabenNeuPruefen(wie) {
+    if (this.freigaben) this._mitListeNeuPruefen(this._freigabenBereich, this.freigaben.liste, wie);
   }
 
-  /** Knoepfe im Hinweis des Blatts einer Mitschrift (AnsichtBereich.aktion). */
+  /** Die kommenden Termine aus Sales (TermineListe.holen); geht nur an Rowboats Oberflaeche, nie an den Kern. */
+  async meetingsTermine() {
+    return this.meetings ? this.meetings.termine.holen() : leereListe('kein-zugang');
+  }
+
+  /**
+   * Rowboat meldet, wo die Seite `seite` der Mitschrift oder des Termins `kennung` liegen soll (AnsichtBereich.lageZu).
+   * Ein Termin, der nicht in der zuletzt geholten Liste stand, oeffnet nichts (false).
+   */
+  meetingsLage(seite, kennung, lage, flaeche) {
+    if (!this.meetings) return false;
+    const finden = () => (seite === TERMIN ? this.meetings.termine.ziel(kennung) : blattZiel(seite, kennung));
+    return this._meetingsBereich.lageZu(`${seite} ${kennung}`, finden, lage, flaeche);
+  }
+
+  /** Knoepfe im Hinweis des Blatts der Meetings (AnsichtBereich.aktion). */
   async meetingsAktion(aktion) {
     return this._meetingsBereich ? this._meetingsBereich.aktion(aktion) : false;
   }
 
-  /** Anmeldung oder Marke hat sich geaendert (AnsichtBereich.wahlNeuPruefen). */
   meetingsNeuPruefen(wie) {
-    if (this._meetingsBereich) this._meetingsBereich.wahlNeuPruefen(wie);
+    if (this.meetings) this._mitListeNeuPruefen(this._meetingsBereich, this.meetings.termine, wie);
   }
 
   /** Rowboats Seite (nicht die Statuskarte) ist fertig geladen und verbunden. */
