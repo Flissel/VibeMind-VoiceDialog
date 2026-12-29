@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
+const { format } = require('node:util');
 
 const { APP_PARTITION, APP_SCHEME_PRIVILEGES, EMBED_ALLOWED_PERMISSIONS, KONZEPT_ZEIGEN_KANAL, attachEmbedIpc, configureEmbedSession, focusWindow, proxyAppRequest, registerAppProtocol } = require('./rowboat-embed-view');
 
@@ -25,6 +26,40 @@ function fakeClient(connected = true) {
   c.invoke = async (ch, args) => { c.calls.push([ch, args]); return { ok: true, ch }; };
   return c;
 }
+
+/** Was Electron tut, wenn ein Handler ablehnt: der Fehler geht samt Stapel auf die Konsole, sein Text an die Seite. */
+async function abgelehnt(fehler, kanal = 'workspace:readFile') {
+  const wc = fakeWebContents();
+  const client = fakeClient();
+  client.invoke = async () => { throw fehler; };
+  attachEmbedIpc(wc, client, [kanal]);
+  const err = await wc.handlers.get(kanal)({}, {}).then(() => null, (e) => e);
+  return { konsole: format(`Error occurred in handler for '${kanal}':`, err), seite: String(err), err };
+}
+
+test('ein Fehler zu einer Mitschrift: auf der Konsole nur Art und Fehlerwort, die Seite bekommt den ganzen Text', async () => {
+  for (const ort of ['<Arbeitsordner>\\knowledge\\Mitschriften\\Kurse\\2026-12-28 Probetitel.md', '<Arbeitsordner>/knowledge/mitschriften/Kurse/2026-12-28 Probetitel.md', 'knowledge/_konflikte/Mitschriften/Kurse/Probetitel.md']) {
+    const fehler = Object.assign(new TypeError(`ENOENT: no such file or directory, lstat '${ort}'`), { code: 'internal', status: 500 });
+    fehler.cause = new Error(`auch hier: ${ort}`);
+    const { konsole, seite, err } = await abgelehnt(fehler);
+    assert.equal(konsole, "Error occurred in handler for 'workspace:readFile': TypeError ENOENT");
+    assert.equal(seite, `TypeError: ENOENT: no such file or directory, lstat '${ort}'`);
+    assert.equal(err.code, 'internal');
+  }
+  const ohneWort = await abgelehnt(Object.assign(new Error("Not a file: 'knowledge/Mitschriften/Kurse/EILIG: Probetitel.md'"), { code: 'internal' }));
+  assert.equal(ohneWort.konsole, "Error occurred in handler for 'workspace:readFile': Error internal");
+  assert.equal((await abgelehnt(new Error('knowledge/Mitschriften/x.md'))).konsole, "Error occurred in handler for 'workspace:readFile': Error");
+});
+
+test('jeder andere Fehler steht wie bisher auf der Konsole', async () => {
+  for (const text of ["ENOENT: no such file or directory, open '<Arbeitsordner>/knowledge/Notes/a.md'", 'embed_unsupported: x', "open 'knowledge/Meine-Mitschriften/a.md'"]) {
+    const fehler = Object.assign(new Error(text), { code: 'internal' });
+    const vorher = format(fehler);
+    const { konsole, err } = await abgelehnt(fehler);
+    assert.equal(err, fehler);
+    assert.equal(konsole, `Error occurred in handler for 'workspace:readFile': ${vorher}`);
+  }
+});
 
 test('jeder Kanal bekommt einen Handler auf genau dieser Ansicht, Aufrufe gehen an den Client', async () => {
   const wc = fakeWebContents();

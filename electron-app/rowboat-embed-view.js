@@ -7,6 +7,8 @@
  * - app:// (Oberflaeche, Workspace-Dateien, Vorschauen) laeuft in der eigenen Sitzung
  *   APP_PARTITION und wird hier im Hauptprozess mit dem Token weitergeleitet.
  */
+const { inspect } = require('node:util');
+
 const { flaechePruefen, lagePruefen, nurHauptrahmen } = require('./ansicht-lage');
 const { KENNUNG, leereListe } = require('./freigaben');
 const { konzeptOeffnenPfad, rueckhaltAnmelden } = require('./konzept-rahmen');
@@ -74,6 +76,22 @@ async function blattAktion(args, onAktion) {
   return { ok: (await onAktion(aktion)) === true };
 }
 
+/** Ein Pfad unter einem Ordner „Mitschriften“, in jeder Tiefe und Schreibung; dieselbe Regel wie im Protokoll von Rowboats Server. */
+const MITSCHRIFT_PFAD = /(?:^|[^\p{L}\p{N}_.-])mitschriften[\\/]/iu;
+
+/**
+ * Electron schreibt jeden abgelehnten Aufruf samt Meldung und Stapel auf die Konsole der App. Nennt er den Pfad einer
+ * Mitschrift und damit ihren Titel, steht dort nur Art und Fehlerwort. Die Meldung selbst bleibt: Rowboats Oberflaeche
+ * bekommt sie als Text und liest daraus, was geschah.
+ */
+function ohneMitschriftImProtokoll(err) {
+  if (err instanceof Error && MITSCHRIFT_PFAD.test(`${err.message}\n${err.stack}`)) {
+    const wort = /^E[A-Z0-9]+(?=:)/.exec(err.message)?.[0] || err.code;
+    Object.defineProperty(err, inspect.custom, { value: () => [err.name, wort].filter(Boolean).join(' '), configurable: true });
+  }
+  return err;
+}
+
 const APP_PARTITION = 'persist:rowboat-embed';
 const APP_SCHEME_PRIVILEGES = {
   scheme: 'app',
@@ -102,7 +120,7 @@ function attachEmbedIpc(webContents, client, channels, {
   webContents.ipc.handle(MEETINGS_AKTION_KANAL, nurHauptrahmen(webContents, (args) => blattAktion(args, onMeetingsAktion)));
   const weiter = channels.filter((channel) => !eigene.includes(channel));
   for (const channel of weiter) {
-    webContents.ipc.handle(channel, (_event, args) => {
+    webContents.ipc.handle(channel, async (_event, args) => {
       if (channel === 'app:consumePendingDeepLink' && consumePendingUrl) {
         // Link, der ankam, bevor die Ansicht Rowboats Push hoeren konnte: voice antwortet selbst, einmalig.
         const url = consumePendingUrl();
@@ -111,7 +129,11 @@ function attachEmbedIpc(webContents, client, channels, {
       if (channel === 'browser:setVisible' && args && args.visible === true && onBrowserPane) onBrowserPane();
       // Dritter Wert: die absendende Ansicht. Der Embed-Client nimmt nur (channel, args); die Direkt-Fassade
       // prueft damit lokale Lesepfade je Ansicht (P6).
-      return client.invoke(channel, args, webContents);
+      try {
+        return await client.invoke(channel, args, webContents);
+      } catch (err) {
+        throw ohneMitschriftImProtokoll(err);
+      }
     });
   }
   const onPush = (channel, payload) => {
