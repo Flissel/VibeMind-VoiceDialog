@@ -7,9 +7,9 @@
  *   VIBEMIND_ROWBOAT_RENDERER_DIST / --dist=   absoluter Pfad zum Renderer-Build
  *   ROWBOAT_E2E_BILD / --bild=       Ziel des Bildschirmfotos (optional)
  *   ELECTRON_BIN, NODE_PATH          wie beim Beweis (Electron-Programm, Ort von `ws`)
- *   --beweis=kalender | freigaben    statt dessen kalender-beweis.js oder freigaben-beweis.js (Blaetter aus Sales in
- *                                    Rowboat). Nur dann gelten
- *     --bilder=<Ordner>              Ziel der zwei Aufnahmen (Vorgabe: neuer Ordner unter os.tmpdir(), bleibt liegen)
+ *   --beweis=kalender | freigaben | meetings    statt dessen kalender-beweis.js, freigaben-beweis.js oder
+ *                                    meetings-beweis.js (Blaetter aus Sales in Rowboat). Nur dann gelten
+ *     --bilder=<Ordner>              Ziel der Aufnahmen (Vorgabe: neuer Ordner unter os.tmpdir(), bleibt liegen)
  *     --preload=<Datei>              Preload der Einbettung (Vorgabe: ../preload/dist/preload.js neben dem Server)
  *     und vor dem Start muessen 6 GB frei sein
  *
@@ -41,7 +41,7 @@ const LAUFPRUEFUNG = require(path.join(__dirname, '..', 'rowboat-direkt-laufprue
 
 const MIN_FREI_BYTES = 3.5 * 1024 ** 3;
 /** Beweise fuer Blaetter aus Sales (blatt-beweis.js) */
-const BLAETTER = ['kalender', 'freigaben'];
+const BLAETTER = ['kalender', 'freigaben', 'meetings'];
 const MIN_FREI_BLATT_BYTES = 6 * 1024 ** 3;
 const KERN_START_MS = 90_000;
 

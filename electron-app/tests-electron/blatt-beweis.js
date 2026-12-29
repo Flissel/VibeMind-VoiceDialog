@@ -1,5 +1,6 @@
 /**
- * Gemeinsames der Ende-zu-Ende-Beweise fuer Blaetter aus Sales in Rowboat (kalender-beweis.js, freigaben-beweis.js).
+ * Gemeinsames der Ende-zu-Ende-Beweise fuer Blaetter aus Sales in Rowboat (kalender-beweis.js, freigaben-beweis.js,
+ * meetings-beweis.js).
  *
  * Der echte Rowboat-Renderer laeuft ueber den Direkt-Stapel gegen den Wegwerf-Kern des Laufs (rowboat-direkt-e2e-lauf.js).
  * Echt sind RowboatManager, die Ansichten, ExternalSpaceManager, die Direkt-Fassade und beiAenderung (Markenwechsel);
@@ -495,7 +496,7 @@ while ($null -ne ($z = [Console]::In.ReadLine())) {
       p.ansicht = ansicht;
       return ansicht;
     };
-    /** Baut RowboatManager wie main.js; `blaetter`: { kalender, freigaben } nach Bedarf. */
+    /** Baut RowboatManager wie main.js; `blaetter`: { kalender, freigaben, meetings } nach Bedarf. */
     p.managerBauen = (blaetter) => {
       p.rowboat = new RowboatManager(fenster, {
         BrowserView, shell, dialog: { showMessageBox: async () => ({ response: 1 }) },
