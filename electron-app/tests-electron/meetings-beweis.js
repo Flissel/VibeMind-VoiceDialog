@@ -1,30 +1,41 @@
 /**
- * Ende-zu-Ende-Beweis fuer die Mitschriften aus Sales in Rowboat (meetings-blatt.js): Notizen, Blatt, Anmerkungen.
+ * Ende-zu-Ende-Beweis fuer die Meetings aus Sales in Rowboat (meetings-blatt.js, meetings-termine.js): Notizen,
+ * Anmerkungen, kommende Termine und das Blatt dazu.
  *
  * Was laeuft, wie es gestartet wird und was dabei echt ist, steht in blatt-beweis.js. Starten ueber den Lauf:
  *   node tests-electron/rowboat-direkt-e2e-lauf.js --beweis=meetings --server=… --dist=…
- * Zwei Teile, je mit eigenem frischem Profil:
+ * Drei Teile, je mit eigenem frischem Profil:
  *   ohne       erst ohne ROWBOAT_MEETINGS, danach mit, im selben Prozess: der Sales-Reiter bleibt, wie er war
- *   meetings   alle anderen Pruefungen
+ *   meetings   die Mitschriften
+ *   termine    Liste, Akte und Steuerseite eines Termins. Rowboats Oberflaeche spielt hier nur ihre Kanaele: die Probe
+ *              ruft meetings:termine und meetings:lage aus ihrer Seite, statt auf die Liste zu klicken.
  * Die Notizen liegen im Workdir des Wegwerf-Kerns, gebaut wie die des Laufs in vibemind-os
  * (spaces/rowboat/geschaeftsdaten/mitschriften.py) und geschrieben wie dort: Zwischendatei, dann umbenannt.
  * Die Attrappe von Sales haelt sich an ui_mitschriften.py: Kennzeichen nur mit dem Zusatz im User-Agent, dieselben Koepfe,
- * dieselbe Richtlinie fuer den Inhalt (CSP). Eine Seite kommt absichtlich ohne sie: dort schuetzt nur die App.
+ * dieselbe Richtlinie fuer den Inhalt (CSP). Eine Seite kommt absichtlich ohne sie: dort schuetzt nur die App. Die Seiten
+ * eines Termins halten sich an ui_termin.py und ui_termin_live.py: Knoepfe als Formular, Antwort 303 auf dieselbe Seite.
  * Alle Inhalte sind erfunden.
+ *
+ * Reisst eine schon benutzte Verbindung ohne Antwort ab, schickt Chromiums Netzschicht die Anfrage selbst noch einmal, auch
+ * einen Knopf (POST). Die App sieht davon nichts, auch nicht ueber webRequest; im Sales-Reiter ist es genauso. 10f prueft
+ * den Abbruch deshalb auf frischen Verbindungen, 10g misst ihn auf benutzten und nennt, wie oft der Knopf ankam.
  */
 'use strict';
 
 const path = require('node:path');
 const fs = require('node:fs');
 
+const { openExternal } = require('../external-link');
 const { MEETINGS_ARG, meetingsAn, meetingsAnsicht } = require('../meetings-blatt');
+const { TermineListe } = require('../meetings-termine');
 const { beweis } = require('./blatt-beweis');
 
 const BILD_LISTE = 'bild-liste.png';
 const BILD_NOTIZ = 'bild-notiz.png';
 const BILD_BERICHT = 'bild-bericht.png';
+const BILD_TERMIN = 'bild-termin.png';
 
-beweis({ datei: __filename, name: 'MEETINGS', teile: ['ohne', 'meetings'], pruefungen: 20, bilder: [BILD_LISTE, BILD_NOTIZ, BILD_BERICHT], lauf });
+beweis({ datei: __filename, name: 'MEETINGS', teile: ['ohne', 'meetings', 'termine'], pruefungen: 28, bilder: [BILD_LISTE, BILD_NOTIZ, BILD_BERICHT, BILD_TERMIN], lauf });
 
 // ---------- Notizen ----------
 
@@ -58,6 +69,14 @@ const notizText = (n, kurzfassung = 'Es ging um die Planung.') => {
     + '## Meine Zusagen\n\n- Schickt die Unterlagen (bis 05.01.2027)\n\n## Zusagen der Gegenseite\n\n- Prüft den Entwurf\n\n## Nächste Schritte\n\n- Termin finden\n\n'
     + '## Offene Fragen\n\n- Welcher Raum?\n\n## Themen\n\n### Planung\n\nDer Ablauf steht.\n\n## Ideen\n\n- Kurze Videos\n\n## Beteiligte\n\n- Gast - Leitung\n';
 };
+
+// ---------- Termine ----------
+
+const MEETING = 'https://meet.example.test/raum?pwd=1';
+const FOTO = 'e5000000-0000-4000-8000-000000000005';
+const AKTE = { kennung: 'f6000000-0000-5000-8000-000000000006', titel: 'Erstgespräch', stand: 'kommt', ziel: '/termine/eins%40kalender.example.test' };
+const LAEUFT = { kennung: 'f7000000-0000-5000-8000-000000000007', titel: 'Kursabend', stand: 'laeuft', ziel: '/termine/zwei%40kalender.example.test/live' };
+const TERMINE = [LAEUFT, AKTE].map((t) => ({ ...t, beginn: '2026-12-30T09:00:00+00:00', ende: '2026-12-30T10:00:00+00:00' }));
 
 async function lauf(k) {
   const {
@@ -128,9 +147,12 @@ async function lauf(k) {
    * `boese`: Kennung -> CSP der Seite, die BOESES enthaelt ('' = keine).
    */
   async function mitschriftenAttrappe() {
-    const s = { antwort: 'gut', boese: new Map() };
-    return salesAttrappe(s, ({ url, req, eintrag, html, antworten }) => {
+    const s = { antwort: 'gut', boese: new Map(), termine: { markea: TERMINE }, bot: 'kommt', aufnahme: 'laeuft', abbrechen: false, frisch: false };
+    return salesAttrappe(s, ({ url, req, eintrag, marke, html, antworten }) => {
       const ohneRahmen = String(req.headers['user-agent']).endsWith(` ${ZUSATZ}`);
+      if (url.pathname.startsWith('/termine/') || url.pathname.startsWith('/static/termin_bilder/')) {
+        return terminSeiten(s, { url, req, marke, ohneRahmen, html, antworten });
+      }
       const eigeneSeite = (code, titel, text, koepfe = {}) => html(code, `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${titel}</title><style>${CSS}</style></head>`
         + `<body${ohneRahmen ? ' class="ohne-rahmen"' : ''}><h1>${titel}</h1><p class="fehler">${text}</p><p class="abbrechen"><a href="/freigaben">Zurück zur Freigabe-Inbox</a></p></body></html>`,
       { 'content-security-policy': CSP_SEITE, ...(ohneRahmen ? { 'x-vibemind-seite': 'ohne-rahmen' } : {}), ...koepfe });
@@ -161,6 +183,52 @@ async function lauf(k) {
     });
   }
 
+  /** Die Seiten eines Termins und was sie nachladen; false = gibt es nicht. `s.frisch`: jede Verbindung nur einmal benutzen. */
+  function terminSeiten(s, { url, req, marke, ohneRahmen, ...senden }) {
+    const antworten = (code, typ, inhalt, koepfe = {}) => senden.antworten(code, typ, inhalt, { ...(s.frisch ? { connection: 'close' } : {}), ...koepfe });
+    const html = (code, inhalt, koepfe) => antworten(code, 'text/html; charset=utf-8', inhalt, koepfe);
+    const json = (daten) => antworten(200, 'application/json', JSON.stringify(daten));
+    const skript = (text) => antworten(200, 'text/javascript; charset=utf-8', text);
+    const { pathname } = url;
+    if (pathname === '/termine/kommende.json') {
+      const eintraege = s.termine[marke] || [];
+      return json({ eintraege, gesamt: eintraege.length, unvollstaendig: false });
+    }
+    // live.js fragt in Sales alle 3 s, hier schneller
+    if (pathname === '/termine/live.js') {
+      return skript("setInterval(async () => { const a = await fetch(location.pathname + '.json'); if (a.ok) document.getElementById('stand').textContent = (await a.json()).stand; }, 250);");
+    }
+    if (pathname === '/static/termin_bilder/bilder.js') {
+      return skript("fetch(location.pathname + '/bilder.json?q=Plan').then((a) => a.json()).then((d) => { document.getElementById('treffer').textContent = d.anzahl; });");
+    }
+    const seite = (titel, inhalt) => html(200, `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${titel}</title><style>${CSS}</style></head>`
+      + `<body${ohneRahmen ? ' class="ohne-rahmen"' : ''}><h1>${titel}</h1>${url.searchParams.has('m') ? '<p id="meldung">Gespeichert.</p>' : ''}${inhalt}</body></html>`,
+    { 'content-security-policy': `${CSP_SEITE}; script-src 'self'; connect-src 'self'`, ...(ohneRahmen ? { 'x-vibemind-seite': 'ohne-rahmen' } : {}) });
+    const knopf = (weg, aktion, text) => `<form method="post" action="${weg}"><input type="hidden" name="aktion" value="${aktion}"><button class="${aktion}">${text}</button></form>`;
+    if (pathname === LAEUFT.ziel) {
+      if (req.method !== 'POST') {
+        return seite(LAEUFT.titel, `<p id="stand">${s.aufnahme}</p>${knopf(LAEUFT.ziel, 'pause', 'Pause')}${knopf(LAEUFT.ziel, 'notbremse', 'Notbremse')}<script src="/termine/live.js" defer></script>`);
+      }
+      if (s.abbrechen) { req.socket.destroy(); return true; } // angekommen, aber die Antwort bleibt aus
+      s.aufnahme = 'pausiert';
+      return html(303, '', { location: `${LAEUFT.ziel}?m=pause` });
+    }
+    if (pathname === `${LAEUFT.ziel}.json`) return json({ stand: s.aufnahme });
+    if (pathname === AKTE.ziel) {
+      if (req.method === 'POST') {
+        s.bot = 'ohne-bot';
+        return html(303, '', { location: `${AKTE.ziel}?reiter=bildschirm&m=kein_bot` });
+      }
+      return seite(AKTE.titel, `<p id="bot">${s.bot}</p>${knopf(AKTE.ziel, 'kein_bot', 'Kein Bot')}<p><a class="beitreten" href="${MEETING}" target="_blank" rel="noopener">Beitreten</a>
+        <a class="kontakt" href="/kontakte/1">Kontakt</a> <a class="hier" href="${FREMD}/hier">fremd</a></p>
+        <a class="foto" href="${AKTE.ziel}/bild/${FOTO}.jpg" target="_blank" rel="noopener"><img class="foto" src="${AKTE.ziel}/bild/${FOTO}.jpg" alt=""></a>
+        <img class="andere" src="/kontakte/bild.png" alt=""><p id="treffer"></p><script src="/static/termin_bilder/bilder.js" defer></script>`);
+    }
+    if (pathname === `${AKTE.ziel}/bilder.json`) return json({ anzahl: 3 });
+    if (pathname === `${AKTE.ziel}/bild/${FOTO}.jpg`) return antworten(200, 'image/png', Buffer.from(PUNKT.split(',')[1], 'base64'));
+    return false;
+  }
+
   // ---------- App im Kleinen ----------
 
   const KNOPF = (text) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '${text}' && b.getBoundingClientRect().width > 0)`;
@@ -171,7 +239,7 @@ async function lauf(k) {
   const HINWEIS = 'Mitschrift aus Sales, hier nur zum Lesen.';
   const KNOEPFE = ['Bericht öffnen', 'Handbuch öffnen', 'Anmerkung schreiben'];
 
-  /** Das Blatt der Mitschriften an Rowboat, verdrahtet wie in main.js. */
+  /** Das Blatt der Meetings und die Liste der Termine an Rowboat, verdrahtet wie in main.js. */
   async function meetingsAufbauen(sales, env) {
     const p = await aufbauen(sales, { env: { SALES_UI_PATHS: '/kalender,/kontakte,/freigaben,/termine,/mitschriften', ...env }, flaeche: 'mitschrift-flaeche' });
     p.rowboatBauen = () => {
@@ -179,7 +247,13 @@ async function lauf(k) {
       p.managerBauen(meetingsAn(p.env, { anmeldung: true }) ? { meetings: {
         ansicht: p.mitschreiben(meetingsAnsicht({ BrowserView: p.Mitschreiber, logger: p.blattLog })),
         zugang: () => p.externe.zweiteAnsicht('sales'),
-        reiter: async () => p.nachVorn('sales', '/mitschriften') || p.zeigeSales(),
+        termine: new TermineListe({ lesen: async (pfad) => p.externe.jsonLesen('sales', pfad), logger: p.blattLog }),
+        reiter: async (ziel) => (String(ziel).startsWith('/termine/') ? p.nachVorn('sales', ziel, { kalender: true }) : p.nachVorn('sales', '/mitschriften')) || p.zeigeSales(),
+        aussen: async (url) => (await openExternal(p.shell, url)).success,
+        link: {
+          finden: (url) => p.externe.reiterFuerLink(url) || p.externe.reiterFuerKalender(url),
+          oeffnen: (id, pfad) => p.nachVorn(id, pfad) || p.nachVorn(id, pfad, { kalender: true }),
+        },
       } } : {});
     };
     p.meetings = () => klick(p.rb(), NAV('meetings'), 'Eintrag Meetings');
@@ -242,6 +316,8 @@ async function lauf(k) {
       const schalter = await js(p.rb(), 'window.featureFlags.vibemindMeetings === true');
       const lage = await js(p.rb(), `window.ipc.invoke('meetings:lage', { seite: 'bericht', kennung: '${KURS.kennung}', lage: 'sichtbar', flaeche: { x: 300, y: 100, width: 500, height: 400 } })`);
       const aktion = await js(p.rb(), "window.ipc.invoke('meetings:aktion', { aktion: 'in-sales' })");
+      const termine = await js(p.rb(), "window.ipc.invoke('meetings:termine')");
+      f.ist(`Termine ${JSON.stringify(termine)}`, gleich(termine, { stand: 'kein-zugang', eintraege: [], gesamt: 0, unvollstaendig: false }));
       f.ist('Schalter in Rowboat aus', schalter === false);
       f.ist(`Lage ${JSON.stringify(lage)}, Aktion ${JSON.stringify(aktion)}`, lage.ok === false && aktion.ok === false && !p.zweite());
       f.ist('nichts bei Sales angefragt', sales.anfragen.length === 0);
@@ -780,7 +856,181 @@ async function lauf(k) {
     });
   }
 
+  // ---------- Lauf „termine“ ----------
+
+  async function laufTermine(p) {
+    const { sales } = p;
+    p.rowboatBauen();
+    p.zeigeRowboat();
+    await p.rowboatBereit();
+    // Die Startseite: dort meldet Rowboats eigene Oberflaeche keine Lage fuer dieses Blatt
+    await klick(p.rb(), NAV('home'), 'Bereich home');
+    await js(p.rb(), "window.probeStaende = [], window.ipc.on('meetings:stand', (s) => window.probeStaende.push(s.stand)), true");
+    const FLAECHE = { x: 320, y: 90, width: 700, height: 520 };
+    const rufe = (kanal, eingabe) => js(p.rb(), `window.ipc.invoke('${kanal}'${eingabe ? `, ${JSON.stringify(eingabe)}` : ''})`);
+    const holen = () => rufe('meetings:termine');
+    const lage = (t, wo = 'sichtbar') => rufe('meetings:lage', { seite: 'termin', kennung: t.kennung, lage: wo, ...(wo === 'sichtbar' ? { flaeche: FLAECHE } : {}) });
+    const staende = () => js(p.rb(), 'window.probeStaende.splice(0)');
+    const da = (was) => warteBis(was, async () => p.zweite() && p.ansicht.bereit()
+      && (await js(p.zweite().webContents, "performance.getEntriesByType('paint').length > 0")) && p.zweite().webContents);
+    const zeige = async (t) => {
+      const antwort = await lage(t);
+      if (!antwort.ok) throw new Error(`${t.titel}: die App nimmt die Kennung nicht`);
+      return da(`${t.titel} im Blatt`);
+    };
+    const weg = async (t) => { await lage(t, 'weg'); await p.blattZu(); };
+    const posts = (pfad) => sales.anfragen.filter((a) => a.methode === 'POST' && a.pfad === pfad);
+    const text = (wc, id) => js(wc, `document.getElementById('${id}')?.textContent ?? null`);
+
+    await pruefe('10a', async () => {
+      const f = fragen();
+      f.ist('vor der ersten Liste oeffnet keine Kennung', (await lage(AKTE)).ok === false && !p.zweite());
+      const liste = await holen();
+      const soll = TERMINE.map(({ kennung, titel, beginn, ende, stand }) => ({ kennung, titel, beginn, ende, stand }));
+      f.ist(`Liste ${JSON.stringify(liste)}`, gleich(liste, { stand: 'da', eintraege: soll, gesamt: 2, unvollstaendig: false }));
+      f.ist('ohne Weg und Adresse', !/ziel|termine|example|127\.0/.test(JSON.stringify(liste)));
+      f.ist(`eine Anfrage: ${sales.anfragen.map((a) => a.weg)}`, gleich(sales.anfragen.map((a) => `${a.methode} ${a.weg}`), ['GET /termine/kommende.json']) && angemeldet(sales.anfragen[0]));
+      f.ist('fremde Kennung oeffnet nichts', (await lage({ kennung: KURS.kennung })).ok === false && !p.zweite());
+      return f.ergebnis('meetings:termine: Kennung, Titel, Zeiten und Stand, kein Weg; geholt mit der Anmeldung des Reiters');
+    });
+
+    await pruefe('10b', async () => {
+      const f = fragen();
+      const ab = sales.anfragen.length;
+      const wc = await zeige(AKTE);
+      await warteBis('Skript der Akte', async () => (await text(wc, 'treffer')) === '3');
+      const bilder = await js(wc, "['foto', 'andere'].map((k) => document.querySelector(`img.${k}`).naturalWidth)");
+      f.ist(`Bild des Termins da, ein anderes nicht (${bilder})`, gleich(bilder, [1, 0]));
+      const geholt = sales.anfragen.slice(ab).map((a) => `${a.methode} ${a.weg}`).sort();
+      f.ist(`geholt: ${geholt}`, gleich(geholt, [`GET ${AKTE.ziel}`, `GET ${AKTE.ziel}/bild/${FOTO}.jpg`, `GET ${AKTE.ziel}/bilder.json?q=Plan`, 'GET /static/termin_bilder/bilder.js'].sort()));
+      f.ist('alles mit Zusatz und Anmeldung', sales.anfragen.slice(ab).every((a) => a.koepfe['user-agent'].endsWith(` ${ZUSATZ}`) && angemeldet(a)));
+      const o = p.rowboat.rowboatView.getBounds();
+      const kasten = await kastenImBild(p, (b) => b !== null, path.join(BILDER, BILD_TERMIN));
+      f.ist(`im Fensterbild ${JSON.stringify(kasten)}`, kasten && Math.abs(kasten.x - o.x - FLAECHE.x) <= 1 && Math.abs(kasten.y - o.y - FLAECHE.y) <= 1);
+      const rechte = await rechteFragen(wc);
+      f.ist(`Rechte ${JSON.stringify(rechte)}`, Object.values(rechte).every((r) => r === 'denied'));
+      const geladen = await herunterladen(p, wc, "'/kontakte/liste.csv'");
+      f.ist(`Download ${JSON.stringify(geladen)}`, geladen.inhalt === null && geladen.stand !== 'completed');
+      return f.ergebnis('Akte im Blatt mit ihrem Skript, ihrer Bildersuche und ihrem Bild, sonst nichts geladen; Rechte und Downloads abgelehnt');
+    });
+
+    await pruefe('10c', async () => {
+      const f = fragen();
+      const wc = p.zweite().webContents;
+      await klick(wc, "document.querySelector('button.kein_bot')", 'Kein Bot');
+      await warteBis('nach der 303', async () => (await text(wc, 'meldung')) === 'Gespeichert.' && (await text(wc, 'bot')) === 'ohne-bot');
+      await warte(500);
+      f.ist(`„Kein Bot“ kam ${posts(AKTE.ziel).length} mal an`, posts(AKTE.ziel).length === 1 && angemeldet(posts(AKTE.ziel)[0]));
+      f.ist('dasselbe Blatt bleibt', p.zweite() && p.zweite().webContents === wc && (await js(wc, 'location.search')) === '?reiter=bildschirm&m=kein_bot');
+      return f.ergebnis('„Kein Bot“ kommt genau einmal an; die 303 mit reiter und m bleibt im Blatt');
+    });
+
+    await pruefe('10d', async () => {
+      const f = fragen();
+      const wc = await da('Akte');
+      const fenster = BrowserWindow.getAllWindows().length;
+      p.geoeffnet.length = 0;
+      await klick(wc, "document.querySelector('a.beitreten')", 'Beitreten');
+      await warteBis('Oeffner gerufen', () => p.geoeffnet.length > 0);
+      await warte(500);
+      f.ist(`Oeffner bekam ${p.geoeffnet}`, gleich(p.geoeffnet, [MEETING]));
+      await klick(wc, "document.querySelector('a.hier')", 'fremder Link ohne neues Fenster');
+      await warte(500);
+      f.ist('ein Link ohne neues Fenster geht nirgends hin', p.geoeffnet.length === 1 && fremd.anfragen.length === 0);
+      f.ist('Blatt bleibt, kein Fenster', p.zweite() && p.zweite().webContents === wc && BrowserWindow.getAllWindows().length === fenster);
+      await klick(wc, "document.querySelector('a.kontakt')", 'Kontakt');
+      await warteBis('Reiter auf /kontakte/1', () => js(p.reiter(), "location.pathname === '/kontakte/1'"));
+      p.zeigeRowboat();
+      f.ist('danach dasselbe Blatt', (await da('Akte nach der Rueckkehr')) === wc);
+      f.ist('„In Sales öffnen“', (await rufe('meetings:aktion', { aktion: 'in-sales' })).ok === true);
+      await warteBis('Reiter auf der Akte', () => js(p.reiter(), `location.pathname === '${AKTE.ziel}' && document.readyState === 'complete'`));
+      f.ist('im Reiter ohne Zusatz', !sales.anfragen.findLast((a) => a.weg === AKTE.ziel).koepfe['user-agent'].includes(ZUSATZ));
+      p.zeigeRowboat();
+      await weg(AKTE);
+      return f.ergebnis('„Beitreten“ genau einmal beim Oeffner, das Blatt bleibt; Kontakt in den Reiter; „In Sales öffnen“ zeigt dort diese Akte');
+    });
+
+    await pruefe('10e', async () => {
+      const f = fragen();
+      const wc = await zeige(LAEUFT);
+      const nr = await js(wc, 'window.probeNr = 7');
+      sales.aufnahme = 'wartet';
+      await warteBis('Steuerseite zieht nach', async () => (await text(wc, 'stand')) === 'wartet');
+      f.ist('ohne neu zu laden', (await js(wc, 'window.probeNr')) === nr);
+      await klick(wc, "document.querySelector('button.pause')", 'Pause');
+      await warteBis('nach der 303', async () => (await text(wc, 'meldung')) === 'Gespeichert.' && (await text(wc, 'stand')) === 'pausiert');
+      await warte(700);
+      f.ist(`Pause kam ${posts(LAEUFT.ziel).length} mal an`, posts(LAEUFT.ziel).length === 1);
+      f.ist('dasselbe Blatt', p.zweite() && p.zweite().webContents === wc);
+      return f.ergebnis('Steuerseite zieht den Stand von selbst nach; Pause kommt genau einmal an');
+    });
+
+    /** Drueckt „Notbremse“, und die Verbindung reisst ohne Antwort ab; danach „Erneut versuchen“. Gibt, wie oft der Knopf ankam. */
+    const abbruch = async (f) => {
+      const wc = await da('Steuerseite');
+      const ab = posts(LAEUFT.ziel).length;
+      const erste = p.staende.length;
+      const begonnen = []; // jede Navigation des Blatts, auch das Leeren beim Schliessen
+      wc.on('did-start-navigation', (e) => { if (e.isMainFrame) begonnen.push(e.url.replace(sales.url, '')); });
+      sales.abbrechen = true;
+      await klick(wc, "document.querySelector('button.notbremse')", 'Notbremse');
+      await warteBis('Blatt zu nach dem Abbruch', () => !p.zweite() && !p.ansicht.offen());
+      await warte(1200);
+      f.ist(`gemeldet ${p.staende.slice(erste)}`, p.staende.at(-1) === 'nicht-erreichbar');
+      f.ist(`das Blatt schickt einmal ab (${begonnen})`, begonnen.filter((ort) => ort !== 'about:blank').length === 1);
+      const angekommen = posts(LAEUFT.ziel).length - ab;
+      sales.abbrechen = false;
+      const nr = sales.anfragen.length;
+      await rufe('meetings:aktion', { aktion: 'erneut' });
+      const neu = await da('Steuerseite nach „Erneut versuchen“');
+      await warte(700);
+      const seiten = sales.anfragen.slice(nr).filter((a) => a.pfad === LAEUFT.ziel).map((a) => `${a.methode} ${a.weg}`);
+      f.ist(`„Erneut versuchen“ holt ${seiten}`, gleich(seiten, [`GET ${LAEUFT.ziel}`]) && (await text(neu, 'stand')) === 'pausiert');
+      f.ist('dabei kein Knopf mehr', posts(LAEUFT.ziel).length - ab === angekommen);
+      return angekommen;
+    };
+
+    await pruefe('10f', async () => {
+      const f = fragen();
+      await weg(LAEUFT);
+      await sales.aus();
+      await sales.an();
+      sales.frisch = true;
+      await zeige(LAEUFT);
+      const angekommen = await abbruch(f);
+      f.ist(`der Knopf kam ${angekommen} mal an`, angekommen === 1);
+      return f.ergebnis('Abbruch beim Abschicken auf frischer Verbindung: Blatt zu, der Knopf kam einmal an; „Erneut versuchen“ liest nur');
+    });
+
+    await pruefe('10g', async () => {
+      const f = fragen();
+      sales.frisch = false;
+      await weg(LAEUFT);
+      await zeige(LAEUFT);
+      await warte(800); // live.json haelt Verbindungen offen
+      const angekommen = await abbruch(f);
+      f.ist('der Knopf kam an', angekommen >= 1);
+      return f.ergebnis(`Abbruch auf benutzter Verbindung: die App schickt einmal ab und wiederholt nichts; GEMESSEN: ${angekommen} mal angekommen, Wiederholungen von Chromium selbst`);
+    });
+
+    await pruefe('10h', async () => {
+      const f = fragen();
+      sales.termine.markeb = [];
+      await staende();
+      p.sitzung.wechseln('markeb');
+      f.ist('Blatt im selben Moment abgenommen', !p.zweite());
+      await warte(300);
+      const gemeldet = await staende();
+      f.ist(`Rowboat hoert ${gemeldet}`, gleich(gemeldet, ['laedt', 'andere-marke']));
+      f.ist('alte Kennung oeffnet nichts', (await lage(AKTE)).ok === false);
+      const liste = await holen();
+      f.ist(`neue Liste ${JSON.stringify(liste)}`, liste.stand === 'da' && liste.eintraege.length === 0 && sales.anfragen.at(-1).marke === 'markeb');
+      f.ist(`Protokoll nennt nichts (${JSON.stringify(p.protokoll)})`, !p.protokoll.some((z) => /127\.0\.0\.1|https?:|\/termine|%40|Erstgespr|Kursabend|[0-9a-f]{8}-[0-9a-f]{4}-/.test(z)));
+      return f.ergebnis('Markenwechsel: Blatt sofort weg, erst „laedt“, dann „andere-marke“; alte Kennungen gelten nicht mehr; Protokoll nennt nur Zustaende');
+    });
+  }
+
   const sales = await mitschriftenAttrappe();
   const p = await meetingsAufbauen(sales, TEIL === 'ohne' ? {} : { ROWBOAT_MEETINGS: 'an' });
-  await (TEIL === 'ohne' ? laufOhne(p) : laufMeetings(p));
+  await ({ ohne: laufOhne, meetings: laufMeetings, termine: laufTermine })[TEIL](p);
 }
