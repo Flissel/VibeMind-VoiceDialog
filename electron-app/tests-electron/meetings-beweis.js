@@ -24,7 +24,7 @@ const BILD_LISTE = 'bild-liste.png';
 const BILD_NOTIZ = 'bild-notiz.png';
 const BILD_BERICHT = 'bild-bericht.png';
 
-beweis({ datei: __filename, name: 'MEETINGS', teile: ['ohne', 'meetings'], pruefungen: 19, bilder: [BILD_LISTE, BILD_NOTIZ, BILD_BERICHT], lauf });
+beweis({ datei: __filename, name: 'MEETINGS', teile: ['ohne', 'meetings'], pruefungen: 20, bilder: [BILD_LISTE, BILD_NOTIZ, BILD_BERICHT], lauf });
 
 // ---------- Notizen ----------
 
@@ -271,8 +271,22 @@ async function lauf(k) {
 
   // ---------- Lauf „meetings“ ----------
 
+  /** Schreibt ab jetzt mit, was der Hauptprozess ausgibt (auch Electron selbst, ueber console); ohne die Zeilen der Probe. */
+  function ausgabeMitschreiben() {
+    const zeilen = [];
+    for (const strom of [process.stdout, process.stderr]) {
+      const schreibenAlt = strom.write.bind(strom);
+      strom.write = (stueck, ...rest) => {
+        if (!/^(MEETINGS|TEIL) /.test(String(stueck))) zeilen.push(String(stueck));
+        return schreibenAlt(stueck, ...rest);
+      };
+    }
+    return () => zeilen.join('');
+  }
+
   async function laufMeetings(p) {
     const { sales } = p;
+    const ausgabe = ausgabeMitschreiben();
     p.rowboatBauen();
     p.zeigeRowboat();
     await p.rowboatBereit();
@@ -731,6 +745,25 @@ async function lauf(k) {
         await p.meetings();
       }
       return f.ergebnis('Pfeil zurueck und ein alter Verweis zeigen eine geloeschte Notiz nicht mehr, sondern den Satz');
+    });
+
+    await pruefe('8e', async () => {
+      const f = fragen();
+      const pfad = pfadVon(PLANUNG);
+      f.ist('Mitschrift ist geloescht', !gibtEs(pfad));
+      const kern = () => lesen('kern-ausgabe.log');
+      const [kernAb, ausgabeAb] = [kern().length, ausgabe().length];
+      await p.oeffnePfad(pfad);
+      // Beide muessen den gescheiterten Aufruf festgehalten haben; sonst sagt es nichts, dass kein Titel dasteht
+      await warteBis('Fehler im Protokoll des Kerns', () => kern().slice(kernAb).includes('rpc workspace:readFile failed'));
+      await warteBis('Fehler in der Ausgabe der App', () => ausgabe().slice(ausgabeAb).includes("handler for 'workspace:readFile'"));
+      await warte(500);
+      const verraet = (text) => text.split(/\r?\n/).filter((z) => /Mitschriften[\\/]/i.test(z) || NOTIZEN.some((n) => z.includes(n.name) || z.includes(n.titel) || z.includes(n.kennung)));
+      // ueber den ganzen Teil, nicht nur dieses Oeffnen
+      f.ist(`Kern: ${JSON.stringify(verraet(kern()))}`, verraet(kern()).length === 0);
+      f.ist(`App: ${JSON.stringify(verraet(ausgabe()))}`, verraet(ausgabe()).length === 0);
+      const zeile = (text, was) => text.split(/\r?\n/).find((z) => z.includes(was));
+      return f.ergebnis(`geloeschte Mitschrift geoeffnet: weder der Kern („${zeile(kern().slice(kernAb), 'readFile failed')}“) noch die App („${zeile(ausgabe().slice(ausgabeAb), 'readFile')}“) nennt Titel, Pfad oder Kennung`);
     });
 
     await pruefe('9', async () => {

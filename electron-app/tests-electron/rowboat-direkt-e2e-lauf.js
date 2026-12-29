@@ -21,6 +21,7 @@
  *   - Telemetrie aus (ROWBOAT_TELEMETRY_DISABLED, DO_NOT_TRACK, ROWBOAT_CREDITS=0)
  *   - models.dev-Abruf beim Start entfaellt: config/models.dev.json ist vorbelegt und frisch
  *   - zur Sicherheit zeigt jeder Proxy-faehige Abruf nach aussen ins Leere (NODE_USE_ENV_PROXY, Proxy 127.0.0.1:9)
+ *   - seine Ausgabe steht waehrend des Laufs auch in <workdir>/kern-ausgabe.log, damit ein Beweis sie pruefen kann
  *   - das Owner-Token erzeugt der Kern selbst in <workdir>/server-key; es wird nie ausgegeben
  * Vor dem Electron-Lauf muessen bei laufendem Kern mindestens 3,5 GB frei sein, sonst bricht der Lauf ab.
  *
@@ -173,6 +174,7 @@ async function main() {
   const startUm = Date.now();
   const kern = spawn(process.execPath, [standalone], { cwd: path.resolve(SERVER), env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const mitschreiben = (quelle) => (chunk) => {
+    fs.appendFileSync(path.join(workdir, 'kern-ausgabe.log'), chunk);
     for (const z of String(chunk).split(/\r?\n/)) if (z.trim()) kernLog.push(`[kern ${quelle}] ${z}`);
   };
   kern.stdout.on('data', mitschreiben('out'));
