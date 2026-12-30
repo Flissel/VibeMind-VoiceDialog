@@ -180,3 +180,19 @@ test('the chat stands below every view, once', async () => {
     p.go('projekte');
     assert.equal(p.chat.children.length, 2);
 });
+
+test('Termine, Recherche and Minibook say that they belong to no organisation', async () => {
+    const p = page([{ sections: [pmCard('2 aktive Projekte.', { board: BOARD, heute: HEUTE }), ...one.sections] }]);
+    p.reads[0](); await flush();
+    // The cards that carry the sentence, one entry per paragraph.
+    const carriers = () => p.inView()
+        .filter((el) => el.tag === 'p' && el.textContent === 'Gehört zu keiner Organisation.')
+        .map((el) => el.parent.dataset.id);
+    assert.deepEqual(carriers(), ['schedule'], 'Heute');
+    assert.ok(p.inView().filter((el) => el.textContent === 'Gehört zu keiner Organisation.')
+        .every((el) => el.className === 'text ohne-organisation'));
+    p.go('weiteres');
+    assert.deepEqual(carriers(), ['schedule', 'research', 'minibook']);
+    p.go('projekte');
+    assert.deepEqual(carriers(), []);
+});

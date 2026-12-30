@@ -26,6 +26,7 @@
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
   .ok .dot { background: var(--ok); } .leer .dot { background: var(--dim); } .aus .dot { background: var(--warn); } .fehler .dot { background: var(--bad); }
   .text { color: var(--dim); margin: 0 0 10px; }
+  .ohne-organisation { color: var(--dim); font-size: 13px; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
   li small, .karte small { display: block; color: var(--dim); }
@@ -139,6 +140,7 @@
     const karte = element('section', bereich.state);
     karte.dataset.id = bereich.id;
     karte.append(kopfzeile(bereich), element('p', 'text', standsatz(bereich)));
+    karte.append(element('p', 'text ohne-organisation', 'Gehört zu keiner Organisation.'));
     if (bereich.items && bereich.items.length) karte.append(liste(bereich.items));
     return karte;
   }
