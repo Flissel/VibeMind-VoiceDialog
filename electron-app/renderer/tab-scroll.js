@@ -77,7 +77,7 @@
         }, { passive: false });
 
         const showActive = () => {
-            const tab = strip.querySelector('.space-tab.active');
+            const tab = strip.querySelector('.space-tab.active, .gruppe-tab.active');
             if (tab) {
                 const left = scrollFor(tab.offsetLeft - strip.offsetLeft, tab.offsetWidth, strip.scrollLeft, strip.clientWidth);
                 if (left !== strip.scrollLeft) scrollTo(left);

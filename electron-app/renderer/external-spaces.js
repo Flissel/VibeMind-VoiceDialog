@@ -95,22 +95,31 @@
         return { group, ring, sign };
     }
 
+    /** True for a space that shows as a sub-page of a group (gruppen-leiste.js), not in the strip. */
+    const istUnterseite = (space) => Boolean(space.gruppe && root.VibeGruppen);
+
     function addTab(doc, space, onClick) {
         if (doc.getElementById('tab-' + space.id)) return null;
         const tab = doc.createElement('button');
         tab.className = 'space-tab';
         tab.id = 'tab-' + space.id;
         tab.dataset.space = space.id;
+        const name = istUnterseite(space) ? space.gruppe.seite : space.label;
         const icon = doc.createElement('span');
         icon.className = 'space-icon';
         icon.textContent = space.icon;
         const label = doc.createElement('span');
         label.className = 'space-name';
-        label.textContent = space.label;
+        label.textContent = name;
         tab.append(icon, label);
-        tab.title = space.configured ? space.label : space.label + ' (keine Adresse hinterlegt)';
+        tab.title = space.configured ? name : name + ' (keine Adresse hinterlegt)';
         tab.onclick = onClick;
-        const tabs = doc.querySelectorAll('.space-tab[data-space]');
+        if (istUnterseite(space)) {
+            root.VibeGruppen.aufnehmen(space, tab);
+            return tab;
+        }
+        const tabs = Array.from(doc.querySelectorAll('.space-tab[data-space]'))
+            .filter((other) => !(other.closest && other.closest('#gruppen-leiste')));
         if (!tabs.length) return null;
         tabs[tabs.length - 1].after(tab);
         return tab;
@@ -130,9 +139,10 @@
         app.spaces[space.id] = entry;
         app.scene.add(entry.group);
         if (root.VibeSceneKit) root.VibeSceneKit.polishObject(THREE, entry.group);
+        const options = istUnterseite(space) ? { quick: true, quelle: 'unterseite' } : { quelle: 'tab' };
         addTab(root.document, space, () => {
-            if (root.spaceNavigator) root.spaceNavigator.switchSpace(space.id, { quelle: 'tab' });
-            else app.navigateToSpace(space.id, { quelle: 'tab' });
+            if (root.spaceNavigator) root.spaceNavigator.switchSpace(space.id, options);
+            else app.navigateToSpace(space.id, options);
         });
         return entry;
     }

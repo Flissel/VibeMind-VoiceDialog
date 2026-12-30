@@ -39,6 +39,7 @@
     display: none;
 }
 
+.space-tabs-frame .gruppe-tab,
 .space-tabs-frame .space-tab {
     flex-shrink: 0;
     white-space: nowrap;
@@ -71,6 +72,7 @@
     background: rgba(100, 150, 255, 0.2);
 }
 
+.gruppe-tab,
 .space-tab {
     display: flex;
     align-items: center;
@@ -86,15 +88,18 @@
 }
 
 /* A tab switched off (space-switches.js) stays in the page but is not shown. */
+.gruppe-tab[hidden],
 .space-tab[hidden] {
     display: none !important;
 }
 
+.gruppe-tab:hover,
 .space-tab:hover {
     background: rgba(var(--space-accent-rgb), 0.10);
     color: rgba(200, 220, 255, 0.9);
 }
 
+.gruppe-tab.active,
 .space-tab.active {
     background: rgba(var(--space-accent-rgb), 0.15);
     border-color: rgba(var(--space-accent-rgb), 0.35);
@@ -102,10 +107,12 @@
 }
 
 /* A task of the Brain runs / ended in this space (task-navigate.js sets data-task). */
+.gruppe-tab[data-task],
 .space-tab[data-task] {
     position: relative;
 }
 
+.gruppe-tab[data-task]::after,
 .space-tab[data-task]::after {
     content: '';
     position: absolute;
@@ -118,15 +125,18 @@
     box-shadow: 0 0 6px rgba(106, 169, 255, 0.9);
 }
 
+.gruppe-tab[data-task="running"]::after,
 .space-tab[data-task="running"]::after {
     animation: task-pulse 1.1s ease-in-out infinite;
 }
 
+.gruppe-tab[data-task="done"]::after,
 .space-tab[data-task="done"]::after {
     background: #44ff88;
     box-shadow: 0 0 6px rgba(68, 255, 136, 0.9);
 }
 
+.gruppe-tab[data-task="failed"]::after,
 .space-tab[data-task="failed"]::after {
     background: #ff6e6e;
     box-shadow: 0 0 6px rgba(255, 110, 110, 0.9);
