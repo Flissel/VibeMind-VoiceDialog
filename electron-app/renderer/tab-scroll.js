@@ -86,7 +86,7 @@
         };
         // tabs are added later (external spaces) and change state: follow them
         if (typeof win.MutationObserver === 'function') {
-            new win.MutationObserver(showActive).observe(strip, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+            new win.MutationObserver(showActive).observe(strip, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
         }
         if (typeof win.addEventListener === 'function') win.addEventListener('resize', showActive);
         showActive();

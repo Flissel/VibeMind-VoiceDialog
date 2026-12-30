@@ -398,6 +398,71 @@ test('an unknown space is refused before anything moves', () => {
     assert.deepEqual(calls, [['error', '[Multiverse] Unknown space:', 'orders']]);
 });
 
+/** The two cases of index.html that carry out a switch told by the backend, on the page of `w`. */
+function toldBy(w) {
+    const html = read('renderer', 'index.html');
+    const cut = (from, to) => {
+        const start = html.indexOf(`case '${from}':`);
+        const end = html.indexOf(`case '${to}':`, start);
+        assert.ok(start > 0 && end > start, from);
+        return html.slice(start, end);
+    };
+    const context = vm.createContext({ window: w.window, document: w.document, console: { log() {} }, showTranscript() {} });
+    const cases = cut('space_changed', 'space_suggestion') + cut('navigate_space', 'select_item');
+    return vm.runInContext(`(message) => { switch (message.type) { ${cases} } }`, context);
+}
+
+/** Portfolio is open, Aufträge hidden; `syncs` are the calls of syncSpace from here on. */
+function onPortfolio(navigate) {
+    const w = world({ observer: true, navigate });
+    w.add(space('orders'), space('portfolio'), space('sales'));
+    apply(w.app, w.document, ['orders']);
+    const name = w.document.createElement('span');
+    name.id = 'current-space-name';
+    w.body.append(name);
+    w.app.getSpaceInfo = (id) => ({ icon: 'A', name: 'Raum ' + id });
+    w.app.currentSpace = 'portfolio';
+    const { spaceNavigator } = w.window;
+    spaceNavigator.syncSpace('portfolio');
+    w.deliver();
+    assert.deepEqual(shown(w), { active: ['tab-portfolio'], bar: true, group: true });
+    const syncs = [];
+    const { syncSpace } = spaceNavigator;
+    spaceNavigator.syncSpace = (id) => { syncs.push(id); syncSpace(id); };
+    const tell = toldBy(w);
+    return { w, name, syncs, tell: (type, id) => { tell({ type, space: id }); w.deliver(); } };
+}
+
+for (const type of ['space_changed', 'navigate_space']) {
+    test(`${type}: a refused switch leaves the open sub-page as it is`, () => {
+        for (const ziel of ['orders', 'gibt-es-nicht']) {
+            const moves = [];
+            const { w, name, tell } = onPortfolio((id) => { moves.push(id); return false; });
+            tell(type, ziel);
+            assert.deepEqual(moves, [ziel]);
+            assert.deepEqual(shown(w), { active: ['tab-portfolio'], bar: true, group: true }, ziel);
+            assert.equal(w.window.currentSpace, 'portfolio');
+            assert.equal(name.textContent, 'Raum portfolio');
+        }
+    });
+
+    test(`${type}: an accepted switch leaves the bar`, () => {
+        const { w, syncs, tell } = onPortfolio(() => true);
+        tell(type, 'sales');
+        assert.deepEqual(shown(w), { active: ['tab-sales'], bar: false, group: false });
+        assert.equal(w.window.currentSpace, 'sales');
+        assert.deepEqual(syncs, []);
+    });
+
+    test(`${type}: while a move runs its arrival syncs, not the refusal`, () => {
+        const { w, syncs, tell } = onPortfolio(() => false);
+        w.app.isNavigating = true;
+        tell(type, 'sales');
+        assert.deepEqual(syncs, []);
+        assert.equal(w.window.currentSpace, 'sales');
+    });
+}
+
 test('a custom space added after the group goes to the strip', () => {
     const w = world();
     w.add(space('orders'));

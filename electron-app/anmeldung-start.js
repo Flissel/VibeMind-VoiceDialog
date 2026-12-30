@@ -104,7 +104,8 @@ function markeVon(bild) {
  *
  * The same brand: spaces only ever shrink (a new one shows after the next start). Another brand
  * (organisationWechseln): its spaces replace the list, wider ones too, an open custom space of the old
- * brand closes, the brand-aware pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
+ * brand closes, Aufträge closes when the new brand is not the home brand, the brand-aware
+ * pages, the Verwaltung tab, the Coding page (`coding`, dashboard-manager.js) and
  * "Aus dem Marketing" of the Video Studio (`video`, video-quellen.js) load again, and the main window is told;
  * the app does not start again. The calendar in Rowboat (`rowboat`, rowboat-manager.js) loads again with the
  * brand; when only spaces fell away or a picture names no brand, it checks whether it may stay. The approvals

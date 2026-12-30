@@ -44,10 +44,15 @@ function nav(windowWidth, tabs = 14) {
     const parent = make('nav');
     parent.append(strip);
     const doc = { querySelector: (sel) => (sel === '.space-nav-tabs' ? strip : null), createElement: make };
-    const win = { addEventListener(type, fn) { listeners[type] = fn; } };
+    const observer = {};
+    class MutationObserver {
+        constructor(fn) { observer.fn = fn; }
+        observe(target, options) { Object.assign(observer, { target, options }); }
+    }
+    const win = { addEventListener(type, fn) { listeners[type] = fn; }, MutationObserver };
     const ui = install(doc, win);
     const visible = (tab) => tab.offsetLeft >= strip.scrollLeft - 1 && tab.offsetLeft + tab.offsetWidth <= strip.scrollLeft + strip.clientWidth + 1;
-    return { strip, tabs: all, ui, visible, resize: () => listeners.resize && listeners.resize() };
+    return { strip, tabs: all, ui, visible, observer, resize: () => listeners.resize && listeners.resize() };
 }
 
 for (const width of [1280, 1400, 1920]) {
@@ -88,6 +93,20 @@ test('the active tab is scrolled into view, also when it is chosen by voice or a
     n.tabs[0].classList.add('active'); last.classList.remove('active');
     n.ui.showActive();
     assert.ok(n.visible(n.tabs[0]));
+});
+
+test('the arrows follow a tab that is hidden or shown again', () => {
+    const n = nav(1400);
+    assert.equal(n.observer.target, n.strip);
+    assert.equal(n.observer.options.subtree, true);
+    assert.deepEqual([...n.observer.options.attributeFilter].sort(), ['class', 'hidden']);
+    assert.equal(n.ui.frame.classList.contains('overflowing'), true);
+    n.strip.scrollWidth = n.strip.clientWidth; // what is left after a tab went fits
+    n.observer.fn();
+    assert.equal(n.ui.frame.classList.contains('overflowing'), false);
+    n.strip.scrollWidth = STRIP;
+    n.observer.fn();
+    assert.equal(n.ui.frame.classList.contains('overflowing'), true);
 });
 
 test('arrow numbers', () => {

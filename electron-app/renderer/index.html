@@ -1468,7 +1468,11 @@
                         // TRIGGER ANIMATED NAVIGATION in MultiverseApp
                         if (window.multiverseApp) {
                             console.log('[Space] Triggering animated navigation to:', message.space);
-                            window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
+                            const moved = window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
+                            // Refused and no move running: tabs, bar and indicator show the space on screen.
+                            if (moved === false && !window.multiverseApp.isNavigating) {
+                                window.spaceNavigator.syncSpace(window.multiverseApp.currentSpace);
+                            }
                         }
 
                         // Show/hide Brain Dashboard BrowserView
@@ -1506,12 +1510,15 @@
                     // Voice command: navigate to space
                     console.log('[Voice Nav] Navigate to space:', message.space);
                     if (message.space && window.multiverseApp) {
-                        window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
+                        const moved = window.multiverseApp.navigateToSpace(message.space, { quelle: 'python' });
                         window.currentSpace = message.space;
                         // Update UI tabs
                         document.querySelectorAll('.space-tab').forEach(tab => {
                             tab.classList.toggle('active', tab.dataset.space === message.space);
                         });
+                        if (moved === false && !window.multiverseApp.isNavigating) {
+                            window.spaceNavigator.syncSpace(window.multiverseApp.currentSpace);
+                        }
                     }
                     break;
                     

@@ -145,6 +145,16 @@ test('the brand switch of the session reaches Aufträge: page told, view gone', 
     assert.equal(manager.views.has('orders'), false);
     assert.equal(alt.closed, true);
     assert.equal(manager.visibleId, null);
+
+    // back on the home brand: the page hears of it, and the entry opens with a new view
+    sitzung.melde(bild(HEIM_MARKE));
+    const letzte = electron.sent.map(([, nachricht]) => nachricht).filter((n) => n.type === 'space_switches_changed');
+    assert.equal(letzte.length, 2);
+    assert.ok(!letzte[1].hidden.includes('orders'));
+    assert.equal(manager.show('orders'), true);
+    const neu = manager.views.get('orders').view;
+    assert.notEqual(neu, alt);
+    assert.equal(neu.closed, false);
 });
 
 // ---- the four handlers of the page (orders-ipc.js) ----
@@ -193,6 +203,13 @@ function handler(externalSpaces, { warten } = {}) {
 }
 
 const seite = (manager) => manager.views.get('orders').view.webContents;
+
+test('the modules export what the handlers load when nothing is handed in', () => {
+    assert.equal(typeof require('./orders-data').readOrders, 'function');
+    const { createPmProject, createPmChat } = require('./pm-data');
+    assert.equal(typeof createPmProject, 'function');
+    assert.equal(typeof createPmChat, 'function');
+});
 
 test('the four handlers answer the page of Aufträge on the home brand', async () => {
     const { manager } = aufbau();
