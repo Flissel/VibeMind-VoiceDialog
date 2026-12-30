@@ -159,7 +159,7 @@ async function lauf(k) {
    * `boese`: Kennung -> CSP der Seite, die BOESES enthaelt ('' = keine).
    */
   async function mitschriftenAttrappe() {
-    const s = { antwort: 'gut', boese: new Map(), termine: { markea: TERMINE }, keinBot: false, bildschirm: false, gestartet: false, aufnahme: 'laeuft', abbrechen: 0, frisch: false };
+    const s = { antwort: 'gut', boese: new Map(), termine: { markea: TERMINE }, keinBot: false, bildschirm: false, gestartet: false, status: 'laeuft', zustand: 'an', abbrechen: 0, frisch: false };
     return salesAttrappe(s, ({ url, req, eintrag, marke, html, antworten }) => {
       const ohneRahmen = String(req.headers['user-agent']).endsWith(` ${ZUSATZ}`);
       if (['/termine/', '/static/termin_bilder/', '/marketing/'].some((anfang) => url.pathname.startsWith(anfang))) {
@@ -195,6 +195,23 @@ async function lauf(k) {
     });
   }
 
+  // Die Steuerseite wie in Sales: was je Zustand dasteht und bei welchem welcher Knopf zu sehen ist
+  const IN_AUFNAHME = ['wartet_auf_einlass', 'laeuft'];
+  const ZUSTAENDE = {
+    an: '● Aufnahme läuft', wird_pausiert: '⏳ Wird pausiert …', pausiert: '⏸ Pausiert seit 09:30',
+    wird_fortgesetzt: '⏳ Wird fortgesetzt …', notbremse_angefordert: '■ Notbremse angefordert – Bot wird entfernt …',
+  };
+  const LIVE_KNOEPFE = [
+    { aktion: 'pause', text: '⏸ Pause', bei: ['an', 'wird_fortgesetzt'], danach: 'wird_pausiert' },
+    { aktion: 'weiter', text: '▶ Weiter', bei: ['pausiert', 'wird_pausiert'], danach: 'wird_fortgesetzt' },
+    { aktion: 'notbremse', text: '■ Notbremse', bei: ['an', 'wird_pausiert', 'pausiert', 'wird_fortgesetzt'], danach: 'notbremse_angefordert' },
+  ];
+  const NICHT_MEHR = 'Die Aufnahme läuft nicht mehr.';
+  const zustandText = ({ status, zustand }) => {
+    if (!IN_AUFNAHME.includes(status)) return NICHT_MEHR;
+    return status === 'wartet_auf_einlass' && zustand === 'an' ? 'Bot wartet auf Einlass' : ZUSTAENDE[zustand];
+  };
+
   /** Die Seiten eines Termins und was sie nachladen; false = gibt es nicht. `s.frisch`: jede Verbindung nur einmal benutzen. */
   function terminSeiten(s, { url, req, marke, ohneRahmen, ...senden }) {
     const antworten = (code, typ, inhalt, koepfe = {}) => senden.antworten(code, typ, inhalt, { ...(s.frisch ? { connection: 'close' } : {}), ...koepfe });
@@ -208,7 +225,16 @@ async function lauf(k) {
     }
     // live.js fragt in Sales alle 3 s, hier schneller
     if (pathname === '/termine/live.js') {
-      return skript("setInterval(async () => { const a = await fetch(location.pathname + '.json'); if (a.ok) document.getElementById('stand').textContent = (await a.json()).stand; }, 250);");
+      return skript(`setInterval(async () => {
+        const a = await fetch(document.getElementById('live').dataset.json);
+        if (!a.ok) return;
+        const d = await a.json();
+        const zustand = ${JSON.stringify(IN_AUFNAHME)}.includes(d.status) ? d.zustand : '';
+        const stand = document.getElementById('live-zustand');
+        stand.textContent = d.zustand_text;
+        stand.dataset.zustand = zustand;
+        for (const form of document.querySelectorAll('form.live-knopf')) form.hidden = !form.dataset.bei.split(' ').includes(zustand);
+      }, 250);`);
     }
     if (pathname === '/static/termin_bilder/bilder.js') {
       return skript("fetch(location.pathname + '/bilder.json?q=Plan').then((a) => a.json()).then((d) => { document.getElementById('treffer').textContent = d.anzahl; });");
@@ -217,10 +243,11 @@ async function lauf(k) {
     const meldung = url.searchParams.get('m');
     const seite = (titel, inhalt) => html(200, `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${titel}</title><style>${CSS}
         @font-face { font-family: Sales; src: url(/marketing/schrift/probe.woff2) } @font-face { font-family: Andere; src: url(/marketing/probe.woff2) }
-        body { font-family: Sales, sans-serif } h1 { font-family: Andere, sans-serif }</style></head>`
+        body { font-family: Sales, sans-serif } h1 { font-family: Andere, sans-serif }
+        form.aktion { display: inline-flex } form.aktion[hidden] { display: none }</style></head>`
       + `<body${ohneRahmen ? ' class="ohne-rahmen"' : ''}>${meldung ? `<div id="meldung">${meldung}</div>` : ''}<h1>${titel}</h1>${inhalt}</body></html>`,
     { 'content-security-policy': `${CSP_SEITE}; script-src 'self'; connect-src 'self'`, ...(ohneRahmen ? { 'x-vibemind-seite': 'ohne-rahmen' } : {}) });
-    const knopf = (weg, aktion, text, wert = '') => `<form method="post" action="${weg}"><input type="hidden" name="csrf" value="${CSRF}"><input type="hidden" name="aktion" value="${aktion}">`
+    const knopf = (weg, aktion, text, wert = '', form = 'class="aktion"') => `<form method="post" action="${weg}" ${form}><input type="hidden" name="csrf" value="${CSRF}"><input type="hidden" name="aktion" value="${aktion}">`
       + `${wert ? `<input type="hidden" name="wert" value="${wert}">` : ''}<button type="submit" class="${aktion}">${text}</button></form>`;
     const umschalter = (aktion, text, an) => knopf(AKTE.ziel, aktion, `${text}: ${an ? 'an' : 'aus'}`, an ? 'aus' : 'an');
     /** Wie Sales: erst ausfuehren, dann 303 auf `ausfuehren(form)`. Mit `s.abbrechen` reisst die Verbindung vor der Antwort ab, so oft. */
@@ -241,14 +268,20 @@ async function lauf(k) {
     if (pathname === LAEUFT.ziel) {
       if (req.method === 'POST') {
         return absenden((form) => {
-          if (!['laeuft', 'pausiert'].includes(s.aufnahme)) return `${LAEUFT.ziel}?m=nicht_aktiv`;
-          s.aufnahme = { pause: 'pausiert', notbremse: 'beendet' }[form.get('aktion')];
+          if (!IN_AUFNAHME.includes(s.status)) return `${LAEUFT.ziel}?m=nicht_aktiv`;
+          if (s.zustand === 'notbremse_angefordert') return `${LAEUFT.ziel}?m=notbremse`;
+          s.zustand = LIVE_KNOEPFE.find((k) => k.aktion === form.get('aktion')).danach;
           return LAEUFT.ziel;
         });
       }
-      return seite(`Live: ${LAEUFT.titel}`, `<p id="stand">${s.aufnahme}</p>${knopf(LAEUFT.ziel, 'pause', 'Pause')}${knopf(LAEUFT.ziel, 'notbremse', 'Notbremse')}<script src="/termine/live.js" defer></script>`);
+      const titel = `Live: ${LAEUFT.titel}`;
+      if (!IN_AUFNAHME.includes(s.status)) return seite(titel, `<p>${zustandText(s)}</p><p class="meta">Hier gibt es nichts zu steuern.</p>`);
+      const knoepfe = LIVE_KNOEPFE.map(({ aktion, text, bei }) => knopf(LAEUFT.ziel, aktion, text, '',
+        `class="aktion live-knopf" data-bei="${bei.join(' ')}"${bei.includes(s.zustand) ? '' : ' hidden'}`)).join('');
+      return seite(titel, `<div id="live" data-json="${LAEUFT.ziel}.json"><p id="live-zustand" data-zustand="${s.zustand}" role="status">${zustandText(s)}</p>${knoepfe}</div>
+        <script src="/termine/live.js" defer></script>`);
     }
-    if (pathname === `${LAEUFT.ziel}.json`) return json({ stand: s.aufnahme });
+    if (pathname === `${LAEUFT.ziel}.json`) return json({ status: s.status, zustand: s.zustand, zustand_text: zustandText(s) });
     if (pathname === AKTE.ziel) {
       if (req.method === 'POST') {
         return absenden((form) => {
@@ -264,7 +297,9 @@ async function lauf(k) {
           return AKTE.ziel + (parameter.length ? `?${parameter.join('&')}` : '');
         });
       }
-      return seite(AKTE.titel, `${umschalter('kein_bot', 'Kein Bot', s.keinBot)}${umschalter('bildschirm', 'Bildschirm auswerten', s.bildschirm)}
+      const uhr = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      return seite(AKTE.titel, `<p class="termin-status">Stand ${uhr} Uhr · <a class="aktualisieren" href="${AKTE.ziel}?reiter=${url.searchParams.get('reiter') || 'details'}">Aktualisieren</a></p>
+        ${umschalter('kein_bot', 'Kein Bot', s.keinBot)}${umschalter('bildschirm', 'Bildschirm auswerten', s.bildschirm)}
         <p><a class="beitreten" href="${MEETING}" target="_blank" rel="noopener">Beitreten</a> <a class="kontakt" href="/kontakte/1">Kontakt</a> <a class="hier" href="${FREMD}/hier">fremd</a></p>
         <a class="foto" href="${AKTE.ziel}/bild/${FOTO}.jpg" target="_blank" rel="noopener"><img class="foto" src="${AKTE.ziel}/bild/${FOTO}.jpg" alt=""></a>
         <img class="andere" src="/kontakte/bild.png" alt=""><p id="treffer"></p><script src="/static/termin_bilder/bilder.js" defer></script>`);
@@ -939,7 +974,12 @@ async function lauf(k) {
     const geholt = (ab = 0) => sales.anfragen.slice(ab).filter((a) => a.pfad === '/termine/kommende.json');
     const posts = (pfad) => sales.anfragen.filter((a) => a.methode === 'POST' && a.pfad === pfad);
     const text = (wc, wahl) => js(wc, `document.querySelector('${wahl}')?.textContent ?? null`);
-    const bild = async (datei) => { await warte(300); return kastenImBild(p, () => true, path.join(BILDER, datei)); };
+    const bild = async (datei, passt) => { await warte(300); return kastenImBild(p, passt, path.join(BILDER, datei)); };
+    const blattDa = (kasten) => kasten !== null;
+    /** Was die Steuerseite sagt und welche Knoepfe wirklich zu sehen sind. */
+    const steuerung = (wc) => js(wc, `[document.getElementById('live-zustand')?.textContent ?? null,
+      ...[...document.querySelectorAll('form.live-knopf button')].filter((b) => b.getBoundingClientRect().width > 0).map((b) => b.textContent)]`);
+    const steuerungWird = (wc, ...soll) => warteBis(`Steuerseite ${soll}`, async () => gleich(await steuerung(wc), soll));
 
     await pruefe('10a', async () => {
       const f = fragen();
@@ -964,7 +1004,7 @@ async function lauf(k) {
       f.ist('kein Weg in der Seite', !(await js(p.rb(), '/\\/termine\\/|kalender\\.example/.test(document.documentElement.outerHTML)')));
       f.ist(`bei Sales nur die Liste: ${sales.anfragen.slice(ab).map((x) => x.weg)}`, sales.anfragen.slice(ab).every((x) => x.pfad === '/termine/kommende.json') && geholt(ab).length >= 1);
       f.ist('die Mitschriften stehen weiter darunter', (await p.liste()).length === NOTIZEN.length + 1);
-      f.ist('kein Blatt', !p.zweite() && (await bild(BILD_TERMINE)) === null);
+      f.ist('kein Blatt', !p.zweite() && (await bild(BILD_TERMINE, keiner)) === null);
       return f.ergebnis(`„Meetings“ ueber die Seitenleiste: Kommende Termine ${JSON.stringify(a.tage)}`);
     });
 
@@ -981,7 +1021,7 @@ async function lauf(k) {
       await messen('Fenster 1180x760');
       p.fenster.setSize(...groesse);
       await messen('wieder gross');
-      await bild(BILD_AKTE);
+      f.ist('Akte im Fensterbild', blattDa(await bild(BILD_AKTE, blattDa)));
       const bilder = await js(wc, "['foto', 'andere'].map((k) => document.querySelector(`img.${k}`).naturalWidth)");
       f.ist(`Bild des Termins da, ein anderes nicht (${bilder})`, gleich(bilder, [1, 0]));
       const schriften = await js(wc, "Promise.all(['Sales', 'Andere'].map((n) => document.fonts.load(`16px ${n}`).then((l) => l[0].status, (e) => e.name)))");
@@ -1013,7 +1053,12 @@ async function lauf(k) {
       sales.gestartet = false;
       await da('Akte nach den Knoepfen');
       f.ist(`${posts(AKTE.ziel).length} Klicks kamen an, dasselbe Blatt`, posts(AKTE.ziel).length === 4 && p.zweite().webContents === wc);
-      return f.ergebnis('„Kein Bot“ kommt genau einmal an und steht dann auf „an“; jede Rueckleitung (ohne Suchteil, reiter, m, beide) bleibt im Blatt');
+      f.ist('Stand mit Uhrzeit', /^Stand \d\d:\d\d Uhr · Aktualisieren$/.test(await text(wc, '.termin-status')));
+      sales.bildschirm = false;
+      await klick(wc, "document.querySelector('a.aktualisieren')", 'Aktualisieren');
+      await steht('bildschirm', 'Bildschirm auswerten: aus', '?reiter=details');
+      f.ist('auch danach dasselbe Blatt', (await da('Akte nach „Aktualisieren“')) === wc);
+      return f.ergebnis('„Kein Bot“ kommt genau einmal an und steht dann auf „an“; jede Rueckleitung (ohne Suchteil, reiter, m, beide) und „Aktualisieren“ bleiben im Blatt');
     });
 
     await pruefe('10e', async () => {
@@ -1083,18 +1128,32 @@ async function lauf(k) {
       const wc = await oeffne(LAEUFT);
       f.ist('Termin in Aufnahme oeffnet die Steuerseite', (await js(wc, 'location.pathname')) === LAEUFT.ziel);
       await lageMessen(p, FLAECHE, f, [])('Steuerseite');
-      await bild(BILD_STEUERSEITE);
+      await steuerungWird(wc, '● Aufnahme läuft', '⏸ Pause', '■ Notbremse');
+      f.ist('Steuerseite im Fensterbild', blattDa(await bild(BILD_STEUERSEITE, blattDa)));
       const nr = await js(wc, 'window.probeNr = 7');
-      sales.aufnahme = 'pausiert';
-      await warteBis('Steuerseite zieht nach', async () => (await text(wc, '#stand')) === 'pausiert');
+      sales.zustand = 'pausiert';
+      await steuerungWird(wc, '⏸ Pausiert seit 09:30', '▶ Weiter', '■ Notbremse');
+      sales.zustand = 'an';
+      sales.status = 'wartet_auf_einlass';
+      await steuerungWird(wc, 'Bot wartet auf Einlass', '⏸ Pause', '■ Notbremse');
+      sales.status = 'fertig';
+      await steuerungWird(wc, NICHT_MEHR);
+      sales.status = 'laeuft';
+      await steuerungWird(wc, '● Aufnahme läuft', '⏸ Pause', '■ Notbremse');
       f.ist('ohne neu zu laden', (await js(wc, 'window.probeNr')) === nr);
-      sales.aufnahme = 'laeuft';
       await klick(wc, "document.querySelector('button.pause')", 'Pause');
-      await warteBis('nach der 303', async () => (await js(wc, 'window.probeNr === undefined && document.readyState === "complete"')) && (await text(wc, '#stand')) === 'pausiert');
+      await warteBis('nach der 303', () => js(wc, 'window.probeNr === undefined && document.readyState === "complete"'));
+      await steuerungWird(wc, '⏳ Wird pausiert …', '▶ Weiter', '■ Notbremse');
       await warte(700);
       f.ist(`Pause kam ${posts(LAEUFT.ziel).length} mal an`, posts(LAEUFT.ziel).length === 1);
+      await klick(wc, "document.querySelector('button.weiter')", 'Weiter');
+      await steuerungWird(wc, '⏳ Wird fortgesetzt …', '⏸ Pause', '■ Notbremse');
       f.ist('dasselbe Blatt', p.zweite() && p.zweite().webContents === wc && (await js(wc, 'location.search')) === '');
-      return f.ergebnis('Steuerseite in der Flaeche, zieht den Stand von selbst nach; Pause kommt genau einmal an');
+      sales.status = 'fertig';
+      await zurueck();
+      const danach = await js(await oeffne(LAEUFT), 'document.body.innerText');
+      f.ist('nach dem Ende neu geoeffnet: nichts zu steuern', danach.includes(NICHT_MEHR) && danach.includes('Hier gibt es nichts zu steuern.'));
+      return f.ergebnis('Steuerseite in der Flaeche, zieht Text und Knoepfe von selbst nach (laeuft, pausiert, wartet auf Einlass, beendet ohne Knopf); Pause kommt genau einmal an, Weiter auch');
     });
 
     /**
@@ -1132,11 +1191,12 @@ async function lauf(k) {
       await sales.aus();
       await sales.an();
       sales.frisch = true;
-      sales.aufnahme = 'laeuft';
+      Object.assign(sales, { status: 'laeuft', zustand: 'an' });
       await oeffne(LAEUFT);
       const angekommen = await abbruch(f, LAEUFT.ziel, 'notbremse');
       f.ist(`der Knopf kam ${angekommen} mal an`, angekommen === 1);
-      f.ist('danach steht der neue Stand da', (await text(p.zweite().webContents, '#stand')) === 'beendet');
+      const neu = await steuerung(p.zweite().webContents);
+      f.ist(`danach steht der neue Stand da (${neu})`, gleich(neu, [ZUSTAENDE.notbremse_angefordert]));
       sales.frisch = false;
       await zurueck();
       return f.ergebnis('Abbruch beim Abschicken auf frischer Verbindung: Blatt zu, Rowboat sagt, dass es unklar ist, der Knopf kam einmal an; „Erneut versuchen“ liest nur');
@@ -1144,11 +1204,11 @@ async function lauf(k) {
 
     await pruefe('10j', async () => {
       const f = fragen();
-      sales.aufnahme = 'laeuft';
+      Object.assign(sales, { status: 'laeuft', zustand: 'an' });
       await oeffne(LAEUFT);
       await warte(800); // live.json haelt Verbindungen offen
       const notbremse = await abbruch(f, LAEUFT.ziel, 'notbremse');
-      f.ist('die Notbremse kam an', notbremse >= 1 && sales.aufnahme === 'beendet');
+      f.ist('die Notbremse kam an', notbremse >= 1 && sales.zustand === 'notbremse_angefordert');
       await zurueck();
       /** „Kein Bot“ steht auf „aus“ und wird auf einer eben benutzten Verbindung gedrueckt. */
       const akte = async () => {
