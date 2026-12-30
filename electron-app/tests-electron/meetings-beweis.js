@@ -1169,7 +1169,7 @@ async function lauf(k) {
       sales.abbrechen = Infinity;
       await klick(wc, `document.querySelector('button.${knopf}')`, knopf);
       await warteBis('Blatt zu nach dem Abbruch', () => !p.zweite() && !p.ansicht.offen());
-      await satzMit('Sales ist nicht erreichbar. Hast du gerade Pause');
+      await satzMit('Sales ist nicht erreichbar. Hast du gerade einen Knopf gedrückt');
       await warte(1200);
       f.ist(`gemeldet ${p.staende.slice(erste)}`, p.staende.at(-1) === 'nicht-erreichbar');
       f.ist(`das Blatt schickt einmal ab (${begonnen})`, begonnen.filter((ort) => ort !== 'about:blank').length === 1);
