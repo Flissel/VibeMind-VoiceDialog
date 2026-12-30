@@ -2636,7 +2636,7 @@ test('main process: the chat of Abrechnung only answers its own column', () => {
     assert.match(main, /const abrechnungChatLog = \(line\) => require\('\.\/protokoll-datei'\)\.protokollZeile\('info', line\);/,
         'the log goes to the log file only, without console.log');
     assert.match(main, /require\('\.\/abrechnung-chat'\)\.createAbrechnungChat\(\{ env: process\.env, log: abrechnungChatLog \}\)/);
-    assert.ok(main.indexOf("ipcMain.handle('abrechnung:chat-state'") > main.indexOf("ipcMain.handle('orders:pm-chat-send'"), 'next to the handlers of Aufträge');
+    assert.ok(main.indexOf("ipcMain.handle('abrechnung:chat-state'") > main.indexOf('registerOrders('), 'next to the handlers of Aufträge');
 });
 
 // ---- Marken (Welle 1a, Fix-Runde 1): the Abrechnung column talks to an agent that knows no brand, so it is

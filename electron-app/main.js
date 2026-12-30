@@ -2284,23 +2284,8 @@ function setupIpcHandlers() {
         if (vomHauptfenster(event) && anmeldung) anmeldung.markeMenue(mainWindow);
     });
 
-    // The local page "Auftraege" reads the project manager (pm-data.js) and Schedule, Research and
-    // Minibook through the brain; it chats with the project manager. Only that page may ask; the
-    // keys of the project manager stay here and never reach the page.
-    const fromOrdersPage = (event) => Boolean(externalSpaces) && externalSpaces.ownsPage('orders', event.sender);
-    ipcMain.handle('orders:read', (event, teil) => (fromOrdersPage(event)
-        ? require('./orders-data').readOrders({ teil: teil === 'pm' ? 'pm' : undefined })
-        : { sections: [] }));
-    let pmProject = null;
-    ipcMain.handle('orders:pm-project', (event, slug) => (fromOrdersPage(event)
-        ? (pmProject || (pmProject = require('./pm-data').createPmProject()))(slug)
-        : { ok: false, text: 'Nicht erlaubt.' }));
-    let pmChat = null;
-    const pmChatOf = () => pmChat || (pmChat = require('./pm-data').createPmChat({ log: (line) => console.warn(line) }));
-    ipcMain.handle('orders:pm-chat-state', (event) => (fromOrdersPage(event) ? pmChatOf().state() : { aktiv: false, text: '' }));
-    ipcMain.handle('orders:pm-chat-send', (event, text) => (fromOrdersPage(event)
-        ? pmChatOf().send(text)
-        : { ok: false, text: 'Nicht erlaubt.' }));
+    // The channels of the local page "Auftraege" (orders-ipc.js).
+    require('./orders-ipc').registerOrders({ ipcMain, externalSpaces: () => externalSpaces, log: (line) => console.warn(line) });
 
     // The chat column of the tab "Abrechnung" talks with the OpenFang agent "abrechnung" (abrechnung-chat.js).
     // Only that column may ask, and only while the person may use the tab; the page of the service has no

@@ -379,5 +379,5 @@ test('the bridge and the main process: one project is read only for the page Auf
     const preload = fs.readFileSync(path.join(__dirname, 'auftraege-preload.js'), 'utf8');
     assert.match(preload, /pmProjekt: \(slug\) => ipcRenderer\.invoke\('orders:pm-project', String\(slug\)\)/);
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-    assert.match(main, /ipcMain\.handle\('orders:pm-project', \(event, slug\) => \(fromOrdersPage\(event\)/);
+    assert.match(main, /require\('\.\/orders-ipc'\)\.registerOrders\(\{ ipcMain, externalSpaces: \(\) => externalSpaces,/);
 });

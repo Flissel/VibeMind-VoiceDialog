@@ -101,12 +101,8 @@ test('the entry is a local page with its own narrow bridge, and tasks of these s
     assert.equal((preload.match(/ipcRenderer\.\w+\(/g) || []).length, 4);
     assert.doesNotMatch(preload, /PM_|process\.env/, 'no key reaches the page');
     const main = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
-    for (const name of ['orders:read', 'orders:pm-chat-state', 'orders:pm-chat-send']) {
-        assert.ok(main.includes(`ipcMain.handle('${name}', (event`), name);
-        const line = main.slice(main.indexOf(`ipcMain.handle('${name}'`)).split('\n')[0];
-        assert.match(line, /=> \(fromOrdersPage\(event\)/, name + ' only from the page of the entry');
-    }
-    assert.match(main, /const fromOrdersPage = \(event\) => Boolean\(externalSpaces\) && externalSpaces\.ownsPage\('orders', event\.sender\);/);
+    assert.ok(main.includes("require('./orders-ipc').registerOrders({ ipcMain, externalSpaces: () => externalSpaces, log: (line) => console.warn(line) });"), 'main.js connects the handlers');
+    assert.ok(!main.includes("ipcMain.handle('orders:"), 'all handlers of the page are in orders-ipc.js');
     assert.equal(entry.agent.role, 'Projektmanager, Termine, Recherche, Minibook');
 });
 

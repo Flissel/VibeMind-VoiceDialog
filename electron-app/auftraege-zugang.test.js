@@ -5,6 +5,7 @@ const { NUR_HEIMMARKE, heimGesperrt, verborgeneBereiche } = require('./zugang-be
 const { describeForRenderer, allSpaceIds, ExternalSpaceManager } = require('./external-spaces');
 const { beiAenderung, erlaubnis } = require('./anmeldung-start');
 const { HEIM_MARKE } = require('./custom-spaces');
+const { registerOrders } = require('./orders-ipc');
 
 test('Aufträge: with the sign-in on only on the home brand, with it off as before', () => {
     assert.deepEqual([...NUR_HEIMMARKE], ['orders']);
@@ -36,6 +37,7 @@ function fakeElectron() {
             this.closed = false;
             this.webContents = {
                 on() {}, setWindowOpenHandler() {}, insertCSS: () => Promise.resolve(),
+                getURL: () => 'file:///app/auftraege/index.html',
                 session: { webRequest: { onBeforeSendHeaders() {} } },
                 isDestroyed: () => this.closed, close: () => { this.closed = true; },
             };
@@ -143,4 +145,132 @@ test('the brand switch of the session reaches Aufträge: page told, view gone', 
     assert.equal(manager.views.has('orders'), false);
     assert.equal(alt.closed, true);
     assert.equal(manager.visibleId, null);
+});
+
+// ---- the four handlers of the page (orders-ipc.js) ----
+
+const NEIN = {
+    'orders:read': { sections: [] },
+    'orders:pm-project': { ok: false, text: 'Nicht erlaubt.' },
+    'orders:pm-chat-state': { aktiv: false, text: '' },
+    'orders:pm-chat-send': { ok: false, text: 'Nicht erlaubt.' },
+};
+const KANAELE = Object.keys(NEIN);
+const JA = {
+    'orders:read': { sections: [{ id: 'pm' }] },
+    'orders:pm-project': { ok: true, projekt: { slug: 'demo' } },
+    'orders:pm-chat-state': { aktiv: true, text: '' },
+    'orders:pm-chat-send': { ok: true, antwort: 'Gern.' },
+};
+const KEIN_RUF = { lesen: [], projekt: [], stand: 0, senden: [], projektGebaut: 0, chatGebaut: 0 };
+
+/**
+ * The handlers on a stand-in of ipcMain, with a reader, a project and a chat that note what they are asked.
+ * `warten`: what the three slow ones return instead of their answer.
+ */
+function handler(externalSpaces, { warten } = {}) {
+    const kanaele = new Map();
+    const rufe = structuredClone(KEIN_RUF);
+    const antwort = (kanal) => (warten ? warten() : Promise.resolve(JA[kanal]));
+    registerOrders({
+        ipcMain: { handle: (name, fn) => { assert.ok(!kanaele.has(name), name); kanaele.set(name, fn); } },
+        externalSpaces,
+        readOrders: (frage) => { rufe.lesen.push(frage); return antwort('orders:read'); },
+        createPmProject: () => {
+            rufe.projektGebaut += 1;
+            return (slug) => { rufe.projekt.push(slug); return antwort('orders:pm-project'); };
+        },
+        createPmChat: () => {
+            rufe.chatGebaut += 1;
+            return {
+                state: () => { rufe.stand += 1; return JA['orders:pm-chat-state']; },
+                send: (text) => { rufe.senden.push(text); return antwort('orders:pm-chat-send'); },
+            };
+        },
+    });
+    assert.deepEqual([...kanaele.keys()].sort(), [...KANAELE].sort());
+    return { rufe, frage: async (kanal, sender, wert) => kanaele.get(kanal)({ sender }, wert) };
+}
+
+const seite = (manager) => manager.views.get('orders').view.webContents;
+
+test('the four handlers answer the page of Aufträge on the home brand', async () => {
+    const { manager } = aufbau();
+    manager.show('orders');
+    const { rufe, frage } = handler(() => manager);
+    const sender = seite(manager);
+    assert.deepEqual(rufe, KEIN_RUF, 'nothing is built before the first call');
+    for (const teil of ['pm', 'alles', undefined]) {
+        assert.deepEqual(await frage('orders:read', sender, teil), JA['orders:read']);
+    }
+    assert.deepEqual(rufe.lesen, [{ teil: 'pm' }, { teil: undefined }, { teil: undefined }]);
+    for (let runde = 0; runde < 2; runde += 1) {
+        assert.deepEqual(await frage('orders:pm-project', sender, 'demo'), JA['orders:pm-project']);
+        assert.deepEqual(await frage('orders:pm-chat-state', sender), JA['orders:pm-chat-state']);
+        assert.deepEqual(await frage('orders:pm-chat-send', sender, 'Hallo'), JA['orders:pm-chat-send']);
+    }
+    assert.deepEqual(rufe.projekt, ['demo', 'demo']);
+    assert.deepEqual(rufe.senden, ['Hallo', 'Hallo']);
+    assert.equal(rufe.stand, 2);
+    assert.equal(rufe.projektGebaut, 1, 'one reader for all calls');
+    assert.equal(rufe.chatGebaut, 1, 'one chat for all calls');
+});
+
+test('on another brand all four refuse, also for the page itself', async () => {
+    const { manager, state } = aufbau();
+    manager.show('orders');
+    const { rufe, frage } = handler(() => manager);
+    const sender = seite(manager);
+    state.slug = 'markeb';
+    assert.equal(manager.ownsPage('orders', sender), true, 'the view is still there');
+    for (const kanal of KANAELE) assert.deepEqual(await frage(kanal, sender, 'pm'), NEIN[kanal], kanal);
+    assert.deepEqual(rufe, KEIN_RUF);
+});
+
+test('an answer that arrives after the switch is dropped', async () => {
+    for (const kanal of ['orders:read', 'orders:pm-project', 'orders:pm-chat-send']) {
+        for (const ausgang of ['antwort', 'fehler']) {
+            const { manager, state } = aufbau();
+            manager.show('orders');
+            const offen = Promise.withResolvers();
+            const { rufe, frage } = handler(() => manager, { warten: () => offen.promise });
+            const antwort = frage(kanal, seite(manager), 'demo');
+            assert.equal(rufe.lesen.length + rufe.projekt.length + rufe.senden.length, 1, `${kanal} is on its way`);
+            state.slug = 'markeb';
+            if (ausgang === 'antwort') offen.resolve(JA[kanal]);
+            else offen.reject(new Error('Einzelheit'));
+            assert.deepEqual(await antwort, NEIN[kanal], `${kanal}, ${ausgang}`);
+        }
+    }
+});
+
+test('an error reaches the page while it may ask', async () => {
+    const { manager } = aufbau();
+    manager.show('orders');
+    const { frage } = handler(() => manager, { warten: () => Promise.reject(new Error('Einzelheit')) });
+    for (const kanal of ['orders:read', 'orders:pm-project', 'orders:pm-chat-send']) {
+        await assert.rejects(frage(kanal, seite(manager), 'demo'), /Einzelheit/, kanal);
+    }
+});
+
+test('with the sign-in off all four answer as before', async () => {
+    const { manager } = aufbau({ slug: null, erlaubt: () => null });
+    manager.show('orders');
+    const { frage } = handler(() => manager);
+    for (const kanal of KANAELE) assert.deepEqual(await frage(kanal, seite(manager), 'demo'), JA[kanal], kanal);
+});
+
+test('another sender or no manager is refused', async () => {
+    const { manager } = aufbau();
+    manager.show('orders');
+    manager.show('sales');
+    const mit = handler(() => manager);
+    const ohne = handler(() => null);
+    const andere = [manager.views.get('sales').view.webContents, { getURL: () => 'file:///app/auftraege/index.html' }, undefined];
+    for (const kanal of KANAELE) {
+        for (const sender of andere) assert.deepEqual(await mit.frage(kanal, sender, 'demo'), NEIN[kanal], kanal);
+        assert.deepEqual(await ohne.frage(kanal, seite(manager), 'demo'), NEIN[kanal], kanal);
+    }
+    assert.deepEqual(mit.rufe, KEIN_RUF);
+    assert.deepEqual(ohne.rufe, KEIN_RUF);
 });
