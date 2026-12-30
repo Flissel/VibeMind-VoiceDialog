@@ -16,6 +16,9 @@
  * A custom space (id custom-...) belongs to one brand, its org (custom-spaces.js; none means vibemind). It is
  * shown only while that brand is active, whatever the areas say; with no active brand (`marke` '', also with
  * the sign-in off) the app goes by vibemind. A custom id the file does not name is hidden.
+ *
+ * The spaces of NUR_HEIMMARKE (Auftraege) belong to the home brand (HEIM_MARKE): with the sign-in on they show
+ * only while it is active, and with no active brand they are hidden. With the sign-in off they show like every other space.
  */
 const { hiddenSpaces } = require('./space-switches');
 const { HEIM_MARKE } = require('./custom-spaces');
@@ -23,11 +26,22 @@ const { HEIM_MARKE } = require('./custom-spaces');
 /** Spaces given by the role of the person, never by the areas of the organisation. */
 const ROLLEN_BEREICHE = Object.freeze(['verwaltung']);
 
+/** Spaces that show, with the sign-in on, only while the home brand is active. */
+const NUR_HEIMMARKE = Object.freeze(['orders']);
+
 const istRolle = (id) => ROLLEN_BEREICHE.includes(id);
 const ohneAnmeldung = (erlaubt) => erlaubt === null || erlaubt === undefined;
 const istCustom = (id) => typeof id === 'string' && id.startsWith('custom-');
 /** The brand the app goes by: the active one, or vibemind while there is none. */
 const aktiveMarke = (marke) => (typeof marke === 'string' && marke ? marke : HEIM_MARKE);
+
+/**
+ * True when the sign-in is on and the space belongs to the home brand alone, but `marke` is not that brand.
+ * No active brand ('') counts as another one here, unlike in aktiveMarke. Says nothing about `erlaubt` itself.
+ */
+function heimGesperrt(id, erlaubt, marke) {
+  return !ohneAnmeldung(erlaubt) && NUR_HEIMMARKE.includes(id) && marke !== HEIM_MARKE;
+}
 
 /** True when the space may show on the brand: every space of the app, a custom one only on its own org. */
 function zurMarke(space, marke) {
@@ -63,18 +77,20 @@ function verborgen(alle, erlaubt) {
 
 /**
  * Of the external spaces only the allowed ones, and of the custom ones only those of the brand `marke` (the
- * active short name, '' while there is none). With the sign-in off all but the role spaces.
+ * active short name, '' while there is none), those of NUR_HEIMMARKE only on the home brand. With the sign-in
+ * off all but the role spaces.
  */
 function erlaubteExterne(spaces, erlaubt, marke = '') {
   const passend = spaces.filter((space) => zurMarke(space, marke));
   if (ohneAnmeldung(erlaubt)) return passend.filter((space) => !istRolle(space.id));
   const darf = new Set(erlaubt);
-  return passend.filter((space) => darf.has(space.id));
+  return passend.filter((space) => darf.has(space.id) && !heimGesperrt(space.id, erlaubt, marke));
 }
 
-/** Everything hidden: switched off by the environment, not allowed, or a custom space of another brand. Each id once. */
+/** Everything hidden: switched off by the environment, not allowed, or not of the active brand (custom, NUR_HEIMMARKE). Each id once. */
 function verborgeneBereiche(env, erlaubt, alle, marke = '') {
-  return [...new Set([...hiddenSpaces(env), ...verborgen(alle, erlaubt), ...markenfremd(env, alle, marke)])];
+  const gesperrt = alle.filter((id) => heimGesperrt(id, erlaubt, marke));
+  return [...new Set([...hiddenSpaces(env), ...verborgen(alle, erlaubt), ...gesperrt, ...markenfremd(env, alle, marke)])];
 }
 
 /** Where the app opens: `wunsch` when it is shown, else the first shown space, else ''. */
@@ -83,4 +99,4 @@ function startBereich(reihenfolge, verborgene, wunsch = 'ideas') {
   return [wunsch, ...reihenfolge].find((id) => !weg.has(id)) || '';
 }
 
-module.exports = { ROLLEN_BEREICHE, mitRolle, verborgen, erlaubteExterne, verborgeneBereiche, startBereich };
+module.exports = { ROLLEN_BEREICHE, NUR_HEIMMARKE, heimGesperrt, mitRolle, verborgen, erlaubteExterne, verborgeneBereiche, startBereich };

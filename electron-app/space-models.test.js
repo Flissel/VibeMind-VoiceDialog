@@ -6,13 +6,15 @@ const path = require('node:path');
 const THREE = require('./renderer/lib/three.min.js');
 const { build, triangles, FIGURES } = require('./renderer/space-models');
 const { describeForRenderer, allSpaceIds } = require('./external-spaces');
+const { HEIM_MARKE } = require('./custom-spaces');
 const { sceneEntry } = require('./renderer/external-spaces');
 const { polishObject } = require('./renderer/scene-kit');
 const { pickSpace } = require('./renderer/space-pick');
 
 // The spaces as the renderer gets them from the main process (no address configured), with every
-// space granted: the role space Verwaltung is named only then (zugang-bereiche.js), and it needs its place too.
-const spaces = () => describeForRenderer({}, allSpaceIds({}));
+// space granted on the home brand: the role space Verwaltung and Aufträge are named only then (zugang-bereiche.js),
+// and they need their places too.
+const spaces = () => describeForRenderer({}, allSpaceIds({}), HEIM_MARKE);
 const space = (id) => spaces().find((s) => s.id === id);
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
 

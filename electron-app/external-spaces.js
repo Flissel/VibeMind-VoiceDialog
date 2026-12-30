@@ -19,7 +19,7 @@ const { cancelBody, loadOverlay, loadStatus, resolveElectronParts } = require('.
 const { applyVibeMindLook, rgbOf, ORDERS_LOOK } = require('./vibemind-look');
 const { readCustomSpaces, readCustomSpacesState, customSpacesFile, HEIM_MARKE } = require('./custom-spaces');
 const { adresseVon } = require('./zugang-einstellungen');
-const { erlaubteExterne } = require('./zugang-bereiche');
+const { NUR_HEIMMARKE, erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
 const { SALES_SCHALTER, markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
 const { KODIERTER_PFAD } = require('./kalender-ansicht');
@@ -797,16 +797,23 @@ class ExternalSpaceManager {
 
   _allowed(id) {
     // the same rule as for the page: with the sign-in off everything but the role spaces, and a custom space
-    // only on its own brand (zugang-bereiche.js)
+    // only on its own brand, Aufträge only on the home brand (zugang-bereiche.js)
     return erlaubteExterne([this.spaces.get(id) || { id }], this._erlaubt(), this._slug()).length === 1;
   }
 
-  /** A space taken away while it is on screen, or a custom space of another brand, leaves the screen. Returns its id or null. */
+  /**
+   * A space taken away while it is on screen, or a space of another brand, leaves the screen. Returns its id or
+   * null. An open view of a space of the home brand (NUR_HEIMMARKE) that is no longer allowed is also closed and
+   * forgotten, on screen or not; the return value names only the space that was on screen.
+   */
   closeDisallowed() {
-    const id = this.visibleId;
-    if (!id || this._allowed(id)) return null;
-    this._takeOff(id);
-    return id;
+    const sichtbar = this.visibleId;
+    const weg = sichtbar && !this._allowed(sichtbar) ? sichtbar : null;
+    if (weg) this._takeOff(weg);
+    for (const id of NUR_HEIMMARKE) {
+      if (this.views.has(id) && !this._allowed(id)) this._forgetView(id); // off screen by now
+    }
+    return weg;
   }
 
   /** True when `sender` is the page the app ships for this space (its own view, a local file). */

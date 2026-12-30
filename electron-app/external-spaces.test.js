@@ -7,6 +7,7 @@ const THREE = require('./renderer/lib/three.min.js');
 const {
     EXTERNAL_SPACES, resolveSpaces, describeForRenderer, authFor, einstiegFor, fromOwnPage, withAuthorization, pathTarget, parsePaths, ExternalSpaceManager, pythonMayForward,
 } = require('./external-spaces');
+const { HEIM_MARKE } = require('./custom-spaces');
 const { sceneEntry, buildGate } = require('./renderer/external-spaces');
 const { pickSpace } = require('./renderer/space-pick');
 const { appKeyForSpace } = require('./task-navigation');
@@ -2512,7 +2513,7 @@ function columnElectron(width = 1200) {
 
 function columnManager(electron, env = { ABRECHNUNG_UI_URL: 'https://abrechnung.example.test/', SALES_UI_URL: 'https://sales.example.test/' }, erlaubt = () => ['abrechnung', 'sales', 'orders']) {
     const manager = new ExternalSpaceManager(electron.window, {
-        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt, bearer: () => 'a1',
+        BrowserView: electron.BrowserView, shell: electron.shell, logger: { log() {} }, env, erlaubt, bearer: () => 'a1', marke: () => HEIM_MARKE,
     });
     manager._load = (id) => { manager.views.get(id).result = { ok: true }; };
     return manager;
