@@ -11,6 +11,7 @@ const { bild } = require('./renderer/gruppen-leiste');
 const { apply, zeigen } = require('./renderer/space-switches');
 const { describeForRenderer } = require('./external-spaces');
 const { gruppeVon, LEISTE_HOEHE } = require('./verwaltung-gruppe');
+const { appKeyForSpace } = require('./task-navigation');
 
 const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), 'utf8');
 const SOURCES = ['gruppen-leiste.js', 'external-spaces.js'].map((file) => read('renderer', file));
@@ -24,8 +25,9 @@ const space = (id, over = {}) => ({
  * A page with the strip (one built-in tab). Every write to an attribute, class or style counts in
  * `writes`, also one that sets the same value again, as a mutation record does in the browser.
  * With `observer` the records reach the MutationObserver of the page through deliver().
+ * With `navigate` (the navigateToSpace of the scene) the real space-navigator.js does the switches.
  */
-function world({ observer = false } = {}) {
+function world({ observer = false, navigate = null } = {}) {
     const page = { writes: 0 };
     const observers = [];
     const wrote = (el, name) => {
@@ -56,6 +58,7 @@ function world({ observer = false } = {}) {
             classList: {
                 add(c) { classes.add(c); wrote(el, 'class'); },
                 remove(c) { classes.delete(c); wrote(el, 'class'); },
+                toggle(c, on) { if (on !== classes.has(c)) el.classList[on ? 'add' : 'remove'](c); },
                 contains: (c) => classes.has(c),
             },
             get className() { return [...classes].join(' '); },
@@ -88,10 +91,12 @@ function world({ observer = false } = {}) {
         readyState: 'complete', head, body, createElement: element, addEventListener() {},
         getElementById: (id) => all().find((n) => n.id === id) || null,
         querySelectorAll(selector) {
-            assert.equal(selector, '.space-tab[data-space]');
-            return all().filter((n) => n.classList.contains('space-tab') && n.dataset.space);
+            if (selector === '.nav-space-btn') return [];
+            assert.ok(['.space-tab', '.space-tab[data-space]'].includes(selector), selector);
+            return all().filter((n) => n.classList.contains('space-tab') && (selector === '.space-tab' || n.dataset.space));
         },
         querySelector(selector) {
+            if (selector === '.agent-indicator') return null;
             assert.equal(selector, '.space-nav-tabs');
             return all().find((n) => n.classList.contains('space-nav-tabs')) || null;
         },
@@ -111,7 +116,8 @@ function world({ observer = false } = {}) {
     body.append(nav, content);
 
     const switches = [];
-    const app = { scene: new THREE.Scene(), spaces: { ideas: {} }, currentSpace: 'ideas' };
+    const app = { scene: new THREE.Scene(), spaces: { ideas: {} }, currentSpace: 'ideas', isNavigating: false, getSpaceInfo: () => null };
+    if (navigate) app.navigateToSpace = navigate;
     class MutationObserver {
         constructor(fn) { this.fn = fn; this.due = false; }
         observe(target, options) { this.target = target; this.options = options; observers.push(this); }
@@ -120,8 +126,9 @@ function world({ observer = false } = {}) {
         document, THREE, multiverseApp: app, ...(observer && { MutationObserver }),
         spaceNavigator: { switchSpace: (id, options) => switches.push([id, { ...options }]) },
     };
-    const context = vm.createContext({ window, console, setTimeout });
+    const context = vm.createContext({ window, document, console: { ...console, log() {} }, setTimeout, clearTimeout });
     for (const source of SOURCES) vm.runInContext(source, context);
+    if (navigate) vm.runInContext(read('renderer', 'space-navigator.js'), context);
     const { VibeExternalSpaces, VibeGruppen } = window;
     const byId = (id) => document.getElementById(id);
     return {
@@ -297,6 +304,98 @@ test('taken away while open: bar and mark go', () => {
     w.zeichnen();
     assert.equal(group.hidden, false);
     assert.equal(group.styles.display, undefined, 'the group is back with its sub-page');
+});
+
+test('the group button goes with the last sub-page taken away and comes back with it', () => {
+    const w = world({ observer: true });
+    w.add(space('verwaltung'), space('orders'));
+    w.deliver();
+    const group = w.byId('gruppe-verwaltung');
+    apply(w.app, w.document, ['verwaltung']);
+    w.deliver();
+    assert.equal(group.hidden, false, 'one sub-page is left');
+    apply(w.app, w.document, ['verwaltung', 'orders']);
+    w.deliver();
+    assert.equal(group.hidden, true);
+    zeigen(w.app, w.document, ['orders']);
+    w.deliver();
+    assert.equal(group.hidden, false);
+});
+
+/** What the page shows of the switch: the active tabs, the bar, the group button. */
+const shown = (w) => ({
+    active: w.document.querySelectorAll('.space-tab').filter((t) => t.classList.contains('active')).map((t) => t.id),
+    bar: !w.byId('gruppen-leiste').hidden,
+    group: w.byId('gruppe-verwaltung').classList.contains('active'),
+});
+
+test('a jump to orders opens the group on Aufträge', () => {
+    const moves = [];
+    const w = world({ observer: true, navigate: (id) => { moves.push(id); return true; } });
+    w.add(space('verwaltung'), space('orders'));
+    w.deliver();
+    w.window.spaceNavigator.switchSpace(appKeyForSpace('schedule'), { quick: true });
+    w.deliver();
+    assert.deepEqual(moves, ['orders']);
+    assert.deepEqual(shown(w), { active: ['tab-orders'], bar: true, group: true });
+});
+
+test('a refused jump changes nothing on screen', () => {
+    const moves = [];
+    const w = world({ observer: true, navigate: (id) => { moves.push(id); return false; } });
+    w.add(space('verwaltung'), space('orders'));
+    apply(w.app, w.document, ['orders']);
+    w.deliver();
+    w.window.spaceNavigator.switchSpace('orders', { quick: true });
+    w.deliver();
+    assert.deepEqual(moves, ['orders']);
+    assert.deepEqual(shown(w), { active: ['tab-ideas'], bar: false, group: false });
+});
+
+test('a jump wanted during a move to a hidden sub-page opens no bar', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const moves = [];
+    const w = world({ observer: true, navigate: (id) => { moves.push(id); return false; } });
+    w.add(space('verwaltung'), space('orders'));
+    w.byId('tab-orders').hidden = true;
+    w.app.isNavigating = true;
+    w.deliver();
+    w.window.spaceNavigator.switchSpace('orders');
+    w.deliver();
+    assert.deepEqual([shown(w).bar, shown(w).group], [false, false]);
+    w.app.isNavigating = false;
+    t.mock.timers.tick(100);
+    w.deliver();
+    assert.deepEqual(moves, ['orders'], 'the wish is carried out after the move');
+    assert.deepEqual([shown(w).bar, shown(w).group], [false, false]);
+});
+
+/** navigateToSpace from multiverse.js, on a stand-in for the scene. */
+function navigateFromScene(app) {
+    const source = read('renderer', 'multiverse.js');
+    const start = source.indexOf('\n    navigateToSpace(targetSpace, options = {}) {');
+    assert.ok(start > 0);
+    const method = source.slice(start, source.indexOf('\n    }\n', start) + 6);
+    const calls = [];
+    const note = (name) => (...args) => { calls.push([name, ...args]); };
+    const context = vm.createContext({
+        window: {}, document: { documentElement: { style: { setProperty: note('style') } } },
+        console: { log: note('log'), error: note('error') }, setTimeout: note('timer'),
+    });
+    Object.assign(app, { _leaveOpenBubble: note('bubble'), updateGameConsoleAgent: note('agent') });
+    Object.assign(app, vm.runInContext(`({${method}})`, context));
+    return calls;
+}
+
+test('an unknown space is refused before anything moves', () => {
+    const app = { spaces: { ideas: {} }, currentSpace: 'ideas', isNavigating: false };
+    const calls = navigateFromScene(app);
+    const before = { ...app };
+    assert.equal(app.navigateToSpace('orders', { quelle: 'tab' }), false);
+    assert.deepEqual(calls.filter(([name]) => name === 'bubble'), [], 'an open bubble stays open');
+    assert.equal(app.isNavigating, false);
+    assert.deepEqual(app, before);
+    assert.deepEqual(calls, [['error', '[Multiverse] Unknown space:', 'orders']]);
 });
 
 test('a custom space added after the group goes to the strip', () => {

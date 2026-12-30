@@ -2277,6 +2277,11 @@ class MultiverseApp {
             console.log('[Space] ' + targetSpace + ' ist abgeschaltet (space-switches.js), kein Wechsel');
             return false;
         }
+        const space = this.spaces[targetSpace];
+        if (!space) {
+            console.error('[Multiverse] Unknown space:', targetSpace);
+            return false;
+        }
 
         // H4c: every switch names where it came from (a tab, the scene, a key, the status line, the
         // Brain ...); a call without a source is a script or an unknown way. Only names, no content.
@@ -2330,13 +2335,6 @@ class MultiverseApp {
 
         // Update game console agent badge
         this.updateGameConsoleAgent(targetSpace);
-
-        const space = this.spaces[targetSpace];
-        if (!space) {
-            console.error('[Multiverse] Unknown space:', targetSpace);
-            this.isNavigating = false;
-            return false;
-        }
 
         // Hide dashboard if we're leaving projects space
         if (this.currentSpace === 'projects' && targetSpace !== 'projects') {
