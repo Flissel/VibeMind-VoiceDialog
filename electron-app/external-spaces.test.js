@@ -2531,8 +2531,8 @@ test('abrechnung has a chat column', async () => {
     const [page, chat] = views;
     assert.equal(page.options.webPreferences.partition, 'persist:space-abrechnung');
     assert.equal(chat.options.webPreferences.partition, 'persist:space-abrechnung-chat');
-    assert.deepEqual(page.bounds, { x: 0, y: 75, width: 820, height: 825 });
-    assert.deepEqual(chat.bounds, { x: 820, y: 75, width: 380, height: 825 });
+    assert.deepEqual(page.bounds, { x: 0, y: 109, width: 820, height: 791 });
+    assert.deepEqual(chat.bounds, { x: 820, y: 109, width: 380, height: 791 });
 
     assert.equal(page.options.webPreferences.preload, undefined, 'the page of the service gets no bridge');
     assert.deepEqual(chat.options.webPreferences, {
@@ -2558,8 +2558,8 @@ test('abrechnung has a chat column', async () => {
     // below the bar both move down; Ctrl+R in the column belongs to the tab
     manager.barShown = true;
     manager._updateBounds();
-    assert.deepEqual(page.bounds, { x: 0, y: 103, width: 820, height: 797 });
-    assert.deepEqual(chat.bounds, { x: 820, y: 103, width: 380, height: 797 });
+    assert.deepEqual(page.bounds, { x: 0, y: 137, width: 820, height: 763 });
+    assert.deepEqual(chat.bounds, { x: 820, y: 137, width: 380, height: 763 });
     assert.equal(manager.ownsView(chat), true);
     // typed inside the column, Ctrl+R reloads the column only (space-reload.js asks ownsColumn first)
     assert.equal(manager.ownsColumn(chat), true);
@@ -2693,7 +2693,7 @@ test('a brand switch takes the column off screen; back on the home brand a fresh
     assert.ok(neu && neu !== alt, 'a fresh column, not the old one');
     assert.equal(neu.file, path.join(__dirname, 'abrechnung-chat', 'index.html'));
     assert.equal(manager.ownsChat('abrechnung', neu.webContents), true);
-    assert.deepEqual(neu.bounds, { x: 820, y: 75, width: 380, height: 825 });
+    assert.deepEqual(neu.bounds, { x: 820, y: 109, width: 380, height: 791 });
 
     // a column off screen (another tab open) is closed on a switch too; the next opening makes a fresh one
     manager.show('sales');

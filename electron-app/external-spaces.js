@@ -23,6 +23,7 @@ const { NUR_HEIMMARKE, erlaubteExterne } = require('./zugang-bereiche');
 const { hiddenSpaces } = require('./space-switches');
 const { SALES_SCHALTER, markenfaehig, markenfaehigeListe, schalterAn } = require('./marken');
 const { KODIERTER_PFAD } = require('./kalender-ansicht');
+const { gruppeVon, LEISTE_HOEHE } = require('./verwaltung-gruppe');
 
 // env object -> custom spaces read from the file: read once per env, so the manager, the renderer
 // list and every other caller see the same spaces (process.env is one object for the whole process).
@@ -305,12 +306,15 @@ function pythonMayForward(message) {
 /**
  * What the renderer needs to draw the entry; no addresses, no key names, no org. With the sign-in on
  * (`erlaubt` is a list) only the spaces the person may use are named; of the custom spaces only those of
- * the brand `marke` (the active short name, '' while there is none: vibemind).
+ * the brand `marke` (the active short name, '' while there is none: vibemind, but a space of NUR_HEIMMARKE is
+ * hidden then with the sign-in on). A space of the group Verwaltung also carries `gruppe`
+ * (verwaltung-gruppe.js); no other space has this field.
  */
 function describeForRenderer(env = process.env, erlaubt = null, marke = '') {
-  return erlaubteExterne(resolveSpaces(env), erlaubt, marke).map(({ id, label, icon, color, position, agent, url, file }) => ({
-    id, label, icon, color, position, agent, configured: Boolean(url || file),
-  }));
+  return erlaubteExterne(resolveSpaces(env), erlaubt, marke).map(({ id, label, icon, color, position, agent, url, file }) => {
+    const gruppe = gruppeVon(id);
+    return { id, label, icon, color, position, agent, configured: Boolean(url || file), ...(gruppe && { gruppe }) };
+  });
 }
 
 /** The two local names and the local IPv6 address: the sign-in may go there over plain http. */
@@ -1568,7 +1572,8 @@ class ExternalSpaceManager {
     const entry = this.visibleId && this.views.get(this.visibleId);
     if (!entry || !this.mainWindow) return;
     const bounds = this.mainWindow.getContentBounds();
-    const top = this.topOffset + (this.barShown ? BAR_HEIGHT : 0);
+    // a sub-page of the group Verwaltung leaves room for the bar of the group, also when it is the only one allowed
+    const top = this.topOffset + (gruppeVon(this.visibleId) ? LEISTE_HOEHE : 0) + (this.barShown ? BAR_HEIGHT : 0);
     const height = bounds.height - top;
     const chat = this.column && entry.chat === this.column ? this._chatOf(this.spaces.get(this.visibleId)) : null;
     if (!chat) {
